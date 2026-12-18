@@ -4,7 +4,7 @@
   "description": "OneClickInternet Sync - Real-Time Payment & UTR Sync",
   "main": "index.js",
   "scripts": {
-    "build": "mkdir -p dist && cp index.html dist/index.html && ([ -f public/assets/aistudio/image_977379a5_8de6a0f3.jpg ] && cp public/assets/aistudio/image_977379a5_8de6a0f3.jpg dist/logo.jpg || true)",
+    "build": "mkdir -p dist && cp index.html dist/index.html && ([ -f public/assets/aistudio/image_977379a5_8de6a0f3.jpg ] && cp public/assets/aistudio/image_977379a5_8de6a0f3.jpg dist/logo.jpg || true) && ([ -f public/AdminSync.apk ] && cp public/AdminSync.apk dist/AdminSync.apk || true)",
     "android:build": "npx cap sync android && cd android && ./gradlew assembleDebug"
   },
   "dependencies": {
