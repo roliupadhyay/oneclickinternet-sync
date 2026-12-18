@@ -4,13 +4,15 @@ import android.content.Context
 import android.util.Log
 import com.example.data.model.TransactionItem
 import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 
-class OneClickRepository(context: Context) {
+class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
     // Strictly connect to the (default) Firestore database of project oneclick-internet
     private val db = FirebaseFirestore.getInstance()
 
@@ -28,28 +30,19 @@ class OneClickRepository(context: Context) {
                 }
                 val colMap = mutableMapOf<String, TransactionItem>()
                 snapshot?.documents?.forEach { doc ->
-                    val item = doc.toObject(TransactionItem::class.java)?.copy(id = doc.id, collection = col)
+                    val item = mapDocumentToTransaction(doc, col)
                     if (item != null) {
                         colMap[doc.id] = item
                     }
                 }
                 listMap[col] = colMap
 
-                // Combine all collections
                 val combined = mutableListOf<TransactionItem>()
                 collections.forEach { c ->
                     combined.addAll(listMap[c]?.values ?: emptyList())
                 }
-                // Sort newest first
                 combined.sortByDescending { it.timestamp.seconds }
                 trySend(combined)
-            }
-        }
-
-        // Seed initial data if all collections are empty
-        db.collection("payments").limit(1).get().addOnSuccessListener { snap ->
-            if (snap.isEmpty) {
-                seedInitialData()
             }
         }
 
@@ -58,72 +51,69 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    private fun seedInitialData() {
-        val now = Timestamp.now()
-        val samplePayments = listOf(
-            TransactionItem(
-                collection = "payments",
-                customerName = "Rajesh Sharma",
-                mobileNumber = "9820123456",
-                userId = "OC-78901",
-                planType = "100 Mbps - 30 Days",
-                amount = 799.0,
-                paymentMethod = "PhonePe",
-                utrId = "UPI9832749281",
-                timestamp = now,
-                status = "Paid",
-                operatorId = "oneclicknet"
-            ),
-            TransactionItem(
-                collection = "payments",
-                customerName = "Priya Patil",
-                mobileNumber = "9821987654",
-                userId = "OC-78902",
-                planType = "50 Mbps - 30 Days",
-                amount = 499.0,
-                paymentMethod = "UPI",
-                utrId = "UPI5542319842",
-                timestamp = Timestamp(now.seconds - 3600, 0),
-                status = "Pending",
-                operatorId = "oneclicknet"
-            )
-        )
+    private fun mapDocumentToTransaction(doc: DocumentSnapshot, col: String): TransactionItem? {
+        val data = doc.data ?: return null
 
-        val sampleBookings = listOf(
-            TransactionItem(
-                collection = "bookings",
-                customerName = "Amit Verma",
-                mobileNumber = "9768543210",
-                userId = "OC-NEW-01",
-                planType = "₹300 New Connection",
-                amount = 300.0,
-                paymentMethod = "PhonePe",
-                utrId = "UPI7782391023",
-                timestamp = Timestamp(now.seconds - 7200, 0),
-                status = "Pending",
-                operatorId = "oneclicknet"
-            )
-        )
+        fun str(vararg keys: String): String {
+            for (k in keys) {
+                val v = data[k]
+                if (v is String && v.isNotBlank()) return v
+            }
+            return ""
+        }
 
-        val sampleRenewals = listOf(
-            TransactionItem(
-                collection = "renewals",
-                customerName = "Sunil Gawde",
-                mobileNumber = "9920112233",
-                userId = "OC-44512",
-                planType = "200 Mbps - 90 Days",
-                amount = 2199.0,
-                paymentMethod = "Cash",
-                utrId = "CASH-REC-102",
-                timestamp = Timestamp(now.seconds - 14400, 0),
-                status = "Paid",
-                operatorId = "oneclicknet"
-            )
-        )
+        val amountRaw = data["amount"] ?: data["price"] ?: data["total"]
+        val amount = when (amountRaw) {
+            is Number -> amountRaw.toDouble()
+            is String -> amountRaw.replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
+            else -> 0.0
+        }
 
-        samplePayments.forEach { db.collection("payments").add(it) }
-        sampleBookings.forEach { db.collection("bookings").add(it) }
-        sampleRenewals.forEach { db.collection("renewals").add(it) }
+        val tsRaw = data["timestamp"] ?: data["createdAt"] ?: data["updatedAt"] ?: data["date"]
+        val timestamp = when (tsRaw) {
+            is Timestamp -> tsRaw
+            is Date -> Timestamp(tsRaw)
+            is Number -> {
+                val raw = tsRaw.toLong()
+                if (raw > 1_000_000_000_000L) Timestamp(Date(raw)) else Timestamp(raw, 0)
+            }
+            else -> Timestamp.now()
+        }
+
+        val defaultPlan = if (col == "bookings") "₹300 New Connection" else "Broadband Plan"
+        val defaultAmount = if (amount == 0.0 && col == "bookings") 300.0 else amount
+
+        return TransactionItem(
+            id = doc.id,
+            collection = col,
+            customerName = str("customerName", "name", "fullName").ifBlank { "Customer" },
+            mobileNumber = str("mobileNumber", "mobile", "phone", "phoneNumber"),
+            userId = str("userId", "customerId", "uid", "accountId").ifBlank { doc.id },
+            planType = str("planType", "planName", "plan", "serviceName", "connectionType").ifBlank { defaultPlan },
+            amount = defaultAmount,
+            paymentMethod = str("paymentMethod", "paymentMode", "method", "mode").ifBlank { "UPI" },
+            utrId = str("utrId", "utr", "transactionId", "txnId", "referenceId"),
+            timestamp = timestamp,
+            status = str("status", "paymentStatus").ifBlank { "Pending" },
+            operatorId = str("operatorId", "verifiedBy").ifBlank { "oneclicknet" }
+        )
+    }
+
+    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean {
+        var validUser = "oneclicknet"
+        var validPass = "9619"
+        try {
+            val doc = db.collection("app_config").document("operator_auth").get().await()
+            if (doc.exists()) {
+                val remoteUser = doc.getString("username")
+                val remotePass = doc.getString("password")
+                if (!remoteUser.isNullOrBlank()) validUser = remoteUser
+                if (!remotePass.isNullOrBlank()) validPass = remotePass
+            }
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Using default operator credentials", e)
+        }
+        return username.trim() == validUser && password.trim() == validPass
     }
 
     suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> {
@@ -139,7 +129,19 @@ class OneClickRepository(context: Context) {
 
     suspend fun addTransaction(item: TransactionItem): Result<Unit> {
         return try {
-            db.collection(item.collection).add(item).await()
+            val payload = hashMapOf(
+                "customerName" to item.customerName,
+                "mobileNumber" to item.mobileNumber,
+                "userId" to item.userId,
+                "planType" to item.planType,
+                "amount" to item.amount,
+                "paymentMethod" to item.paymentMethod,
+                "utrId" to item.utrId,
+                "timestamp" to item.timestamp,
+                "status" to item.status,
+                "operatorId" to item.operatorId
+            )
+            db.collection(item.collection).add(payload).await()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(e)

@@ -1,18 +1,25 @@
 package com.example.ui.dashboard
 
 import android.content.Context
-import android.media.ToneGenerator
+import android.content.Intent
 import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,17 +27,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import com.example.R
 import com.example.data.model.TransactionItem
 import com.example.data.repository.OneClickRepository
+import com.example.update.AppUpdateInfo
+import com.example.update.InAppUpdater
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -43,19 +59,46 @@ fun DashboardScreen(onLogout: () -> Unit) {
 
     var transactions by remember { mutableStateOf<List<TransactionItem>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf("All") } // All, Today, Pending, Verified, Bookings, Renewals
+    var selectedFilter by remember { mutableStateOf("All") }
+    var selectedMode by remember { mutableStateOf("All Modes") }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var newAlertMessage by remember { mutableStateOf<String?>(null) }
 
-    // Track previous count for real-time notification alert chime
+    // In-App Direct APK Update State (downloads directly inside app, never kicks out to GitHub)
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableIntStateOf(0) }
+    var downloadStatusText by remember { mutableStateOf("") }
+    var updateErrorText by remember { mutableStateOf<String?>(null) }
+
     var previousCount by remember { mutableIntStateOf(-1) }
 
+    fun triggerUpdateCheck(isManual: Boolean) {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        scope.launch {
+            val info = InAppUpdater.checkForUpdate()
+            isCheckingUpdate = false
+            if (info != null) {
+                availableUpdate = info
+                updateErrorText = null
+            } else if (isManual) {
+                Toast.makeText(
+                    context,
+                    "App is up to date (${InAppUpdater.INSTALLED_VERSION_LABEL})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
+        triggerUpdateCheck(false)
         repository.observeAllTransactions().collectLatest { list ->
             if (previousCount != -1 && list.size > previousCount) {
-                // New transaction arrived! Trigger chime & vibration & toast
                 try {
                     val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
                     tone.startTone(ToneGenerator.TONE_PROP_BEEP, 250)
@@ -66,13 +109,17 @@ fun DashboardScreen(onLogout: () -> Unit) {
                         @Suppress("DEPRECATION")
                         context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
                     }
-                    vibrator.vibrate(android.os.VibrationEffect.createOneShot(300, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
-                } catch (e: Exception) {
-                    // Ignore audio/vibrate errors on emulators
+                    vibrator.vibrate(
+                        android.os.VibrationEffect.createOneShot(
+                            300,
+                            android.os.VibrationEffect.DEFAULT_AMPLITUDE
+                        )
+                    )
+                } catch (_: Exception) {
                 }
                 val latest = list.firstOrNull()
                 val alert = if (latest != null) {
-                    "New Payment/Booking received: ₹${latest.amount} from ${latest.customerName}!"
+                    "New Payment/Booking: ₹${latest.amount.toInt()} from ${latest.customerName}"
                 } else {
                     "New transaction received in real time!"
                 }
@@ -84,89 +131,148 @@ fun DashboardScreen(onLogout: () -> Unit) {
         }
     }
 
-    // Calculations for summary cards
     val calendar = Calendar.getInstance()
     val todayDay = calendar.get(Calendar.DAY_OF_YEAR)
     val todayYear = calendar.get(Calendar.YEAR)
     val currentMonth = calendar.get(Calendar.MONTH)
     val currentYear = calendar.get(Calendar.YEAR)
 
-    val todayTotal = transactions.filter {
-        val cal = Calendar.getInstance().apply { time = it.timestamp.toDate() }
-        it.isPaid && cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
-    }.sumOf { it.amount }
+    val todayTotal = remember(transactions) {
+        transactions.filter {
+            val cal = Calendar.getInstance().apply { time = it.timestamp.toDate() }
+            it.isPaid && cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
+        }.sumOf { it.amount }
+    }
 
-    val monthTotal = transactions.filter {
-        val cal = Calendar.getInstance().apply { time = it.timestamp.toDate() }
-        it.isPaid && cal.get(Calendar.MONTH) == currentMonth && cal.get(Calendar.YEAR) == currentYear
-    }.sumOf { it.amount }
+    val monthTotal = remember(transactions) {
+        transactions.filter {
+            val cal = Calendar.getInstance().apply { time = it.timestamp.toDate() }
+            it.isPaid && cal.get(Calendar.MONTH) == currentMonth && cal.get(Calendar.YEAR) == currentYear
+        }.sumOf { it.amount }
+    }
 
-    val pendingCount = transactions.count { !it.isPaid && !it.status.equals("Failed", ignoreCase = true) }
-    val successfulCount = transactions.count { it.isPaid }
+    val pendingCount = remember(transactions) {
+        transactions.count { !it.isPaid && !it.status.equals("Failed", ignoreCase = true) }
+    }
+    val successfulCount = remember(transactions) {
+        transactions.count { it.isPaid }
+    }
 
-    // Filter & Search logic
-    val filteredTransactions = transactions.filter { item ->
-        val matchesSearch = searchQuery.isBlank() ||
+    val filteredTransactions = remember(transactions, searchQuery, selectedFilter, selectedMode) {
+        transactions.filter { item ->
+            val matchesSearch = searchQuery.isBlank() ||
                 item.customerName.contains(searchQuery, ignoreCase = true) ||
                 item.mobileNumber.contains(searchQuery, ignoreCase = true) ||
                 item.utrId.contains(searchQuery, ignoreCase = true) ||
                 item.userId.contains(searchQuery, ignoreCase = true)
 
-        val matchesTab = when (selectedFilter) {
-            "Today" -> {
-                val cal = Calendar.getInstance().apply { time = item.timestamp.toDate() }
-                cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
+            val matchesTab = when (selectedFilter) {
+                "Today" -> {
+                    val cal = Calendar.getInstance().apply { time = item.timestamp.toDate() }
+                    cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
+                }
+                "Pending" -> !item.isPaid && !item.status.equals("Failed", ignoreCase = true)
+                "Verified" -> item.isPaid
+                "Bookings" -> item.isBooking
+                "Renewals" -> item.isRenewal
+                else -> true
             }
-            "Pending" -> !item.isPaid
-            "Verified" -> item.isPaid
-            "Bookings" -> item.isBooking
-            "Renewals" -> item.isRenewal
-            else -> true
-        }
 
-        matchesSearch && matchesTab
+            val matchesMode = when (selectedMode) {
+                "PhonePe" -> item.paymentMethod.contains("PhonePe", ignoreCase = true)
+                "UPI" -> item.paymentMethod.contains("UPI", ignoreCase = true)
+                "Cash" -> item.paymentMethod.contains("Cash", ignoreCase = true)
+                else -> true
+            }
+
+            matchesSearch && matchesTab && matchesMode
+        }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_oneclick_logo),
-                            contentDescription = "Logo",
+                            contentDescription = "OneClickInternet Sync Logo",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("OneClickInternet Sync", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text("OneClick Internet Broadband Services • Real-Time Payment & UTR Sync", fontSize = 10.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "OneClickInternet Sync",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "App: ${InAppUpdater.INSTALLED_VERSION_LABEL}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = " • ",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (isCheckingUpdate) "Checking..." else "Check Update",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    modifier = Modifier.clickable { triggerUpdateCheck(true) }
+                                )
+                            }
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
                 ),
                 actions = {
-                    IconButton(onClick = { showExportDialog = true }) {
-                        Icon(Icons.Default.Download, contentDescription = "Export CSV")
+                    IconButton(
+                        onClick = { showExportDialog = true },
+                        modifier = Modifier.testTag("export_csv_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Export CSV"
+                        )
                     }
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.Default.Logout, contentDescription = "Logout")
+                    IconButton(
+                        onClick = onLogout,
+                        modifier = Modifier.testTag("logout_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = "Logout"
+                        )
                     }
                 }
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
+            ExtendedFloatingActionButton(
                 onClick = { showAddDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Record Payment", tint = MaterialTheme.colorScheme.onPrimary)
-            }
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("add_payment_button"),
+                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                text = { Text("Add Payment", fontWeight = FontWeight.SemiBold) }
+            )
         }
     ) { padding ->
         LazyColumn(
@@ -174,78 +280,87 @@ fun DashboardScreen(onLogout: () -> Unit) {
                 .fillMaxSize()
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Real-time alert banner if present
             if (newAlertMessage != null) {
                 item {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         color = MaterialTheme.colorScheme.tertiaryContainer,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = newAlertMessage!!,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.weight(1.0f),
-                                fontWeight = FontWeight.Medium
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
                             )
                             IconButton(onClick = { newAlertMessage = null }) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = MaterialTheme.colorScheme.onTertiaryContainer)
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Dismiss",
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
                             }
                         }
                     }
                 }
             }
 
-            // Summary Cards Grid
+            // Summary Cards Grid (2x2 Mobile-Fit)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         SummaryCard(
                             title = "Today Collection",
-                            value = "₹${String.format("%,.0f", todayTotal)}",
+                            value = "₹${String.format(Locale.US, "%,.0f", todayTotal)}",
                             icon = Icons.Default.Today,
-                            color = MaterialTheme.colorScheme.primaryContainer,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                         SummaryCard(
                             title = "This Month",
-                            value = "₹${String.format("%,.0f", monthTotal)}",
+                            value = "₹${String.format(Locale.US, "%,.0f", monthTotal)}",
                             icon = Icons.Default.DateRange,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.weight(1f)
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         SummaryCard(
-                            title = "Pending UTR Count",
+                            title = "Pending UTR",
                             value = "$pendingCount",
                             icon = Icons.Default.PendingActions,
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
                         SummaryCard(
-                            title = "Verified Count",
+                            title = "Verified Txns",
                             value = "$successfulCount",
                             icon = Icons.Default.CheckCircle,
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                             contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.weight(1f)
                         )
@@ -258,41 +373,97 @@ fun DashboardScreen(onLogout: () -> Unit) {
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search by Customer Name, Mobile, or UTR ID...") },
+                    placeholder = {
+                        Text(
+                            "Search Name, Mobile, UTR, User ID...",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear")
+                                Icon(Icons.Default.Clear, contentDescription = "Clear search")
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_input"),
+                    shape = RoundedCornerShape(14.dp),
                     singleLine = true
                 )
             }
 
-            // Filter Tabs
+            // Primary Filter Selection Chips (Mobile-Fit Horizontal Row)
             item {
                 val tabs = listOf("All", "Today", "Pending", "Verified", "Bookings", "Renewals")
-                ScrollableTabRow(
-                    selectedTabIndex = tabs.indexOf(selectedFilter).coerceAtLeast(0),
-                    edgePadding = 0.dp,
-                    containerColor = Color.Transparent,
-                    divider = {}
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    tabs.forEach { tab ->
-                        Tab(
-                            selected = selectedFilter == tab,
+                    items(tabs) { tab ->
+                        val isSelected = selectedFilter == tab
+                        FilterChip(
+                            selected = isSelected,
                             onClick = { selectedFilter = tab },
-                            text = { Text(tab, fontWeight = FontWeight.SemiBold) }
+                            label = {
+                                Text(
+                                    text = tab,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            },
+                            leadingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            } else null
                         )
                     }
                 }
             }
 
-            // Transaction Header Count
+            // Payment Mode Selection Chips
+            item {
+                val modes = listOf("All Modes", "PhonePe", "UPI", "Cash")
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    items(modes) { mode ->
+                        val isSelected = selectedMode == mode
+                        AssistChip(
+                            onClick = { selectedMode = mode },
+                            label = {
+                                Text(
+                                    text = mode,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                containerColor = if (isSelected)
+                                    MaterialTheme.colorScheme.primaryContainer
+                                else
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                labelColor = if (isSelected)
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
+                            border = null
+                        )
+                    }
+                }
+            }
+
+            // Section Header
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -300,42 +471,74 @@ fun DashboardScreen(onLogout: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Unified Real-Time Payment & UTR Feed (${filteredTransactions.size})",
+                        text = "Live Feed (${filteredTransactions.size})",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "(default) DB Sync",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.tertiary)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "(default) DB Live",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
             }
 
-            // Transaction List
             if (filteredTransactions.isEmpty()) {
                 item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(48.dp),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline)
+                        Column(
+                            modifier = Modifier.padding(36.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                Icons.Default.ReceiptLong,
+                                contentDescription = null,
+                                modifier = Modifier.size(44.dp),
+                                tint = MaterialTheme.colorScheme.outline
+                            )
                             Spacer(modifier = Modifier.height(8.dp))
-                            Text("No transactions found", color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                text = "No matching payments found",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             } else {
-                items(filteredTransactions, key = { it.id.ifEmpty { it.hashCode().toString() } }) { item ->
+                items(filteredTransactions, key = { "${it.collection}_${it.id}" }) { item ->
                     TransactionCard(
                         item = item,
                         onVerify = {
                             scope.launch {
-                                repository.updateTransactionStatus(item, "Paid")
-                                Toast.makeText(context, "Verified UTR & Marked Paid across collections!", Toast.LENGTH_SHORT).show()
+                                val res = repository.updateTransactionStatus(item, "Paid")
+                                if (res.isSuccess) {
+                                    Toast.makeText(
+                                        context,
+                                        "UTR Verified & Marked Paid!",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        "Update failed: ${res.exceptionOrNull()?.message}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         }
                     )
@@ -349,9 +552,21 @@ fun DashboardScreen(onLogout: () -> Unit) {
             onDismiss = { showAddDialog = false },
             onSave = { newItem ->
                 scope.launch {
-                    repository.addTransaction(newItem)
-                    showAddDialog = false
-                    Toast.makeText(context, "Payment/UTR recorded to (default) DB!", Toast.LENGTH_SHORT).show()
+                    val res = repository.addTransaction(newItem)
+                    if (res.isSuccess) {
+                        showAddDialog = false
+                        Toast.makeText(
+                            context,
+                            "Payment/UTR recorded & synced!",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Failed to save: ${res.exceptionOrNull()?.message}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         )
@@ -363,25 +578,119 @@ fun DashboardScreen(onLogout: () -> Unit) {
             onDismiss = { showExportDialog = false }
         )
     }
+
+    if (availableUpdate != null) {
+        val info = availableUpdate!!
+        AlertDialog(
+            onDismissRequest = { if (!isDownloadingUpdate) availableUpdate = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Update Available: ${info.versionLabel}",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "OneClickInternet Sync ${info.versionLabel} (${info.fileName}) is ready. Tap below to download and install directly inside the app.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (isDownloadingUpdate) {
+                        if (downloadProgress >= 0) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            text = downloadStatusText.ifBlank { "Downloading inside app..." },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (updateErrorText != null) {
+                        Text(
+                            text = updateErrorText!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDownloadingUpdate,
+                    onClick = {
+                        isDownloadingUpdate = true
+                        updateErrorText = null
+                        downloadProgress = 0
+                        downloadStatusText = "Starting direct download..."
+                        scope.launch {
+                            val result = InAppUpdater.downloadAndInstallApk(
+                                context = context,
+                                updateInfo = info,
+                                onProgress = { pct, bytesRead, totalBytes ->
+                                    downloadProgress = pct
+                                    val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
+                                    val mbTotal = if (totalBytes > 0) {
+                                        String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                                    } else {
+                                        "?"
+                                    }
+                                    downloadStatusText = if (pct >= 0) {
+                                        "Downloading $pct% ($mbRead / $mbTotal MB)"
+                                    } else {
+                                        "Downloading $mbRead MB..."
+                                    }
+                                }
+                            )
+                            isDownloadingUpdate = false
+                            if (result.isFailure) {
+                                updateErrorText =
+                                    "Download failed: ${result.exceptionOrNull()?.message ?: "Check network"}"
+                            }
+                        }
+                    }
+                ) {
+                    Text(if (isDownloadingUpdate) "Downloading..." else "Install Update Now")
+                }
+            },
+            dismissButton = {
+                if (!isDownloadingUpdate) {
+                    TextButton(onClick = { availableUpdate = null }) {
+                        Text("Later")
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
 fun SummaryCard(
     title: String,
     value: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    color: Color,
+    icon: ImageVector,
+    containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier
 ) {
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = color)
+        colors = CardDefaults.cardColors(containerColor = containerColor)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp)
-        ) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -389,23 +698,28 @@ fun SummaryCard(
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = contentColor.copy(alpha = 0.8f),
-                    fontWeight = FontWeight.Medium
+                    style = MaterialTheme.typography.labelMedium,
+                    color = contentColor.copy(alpha = 0.85f),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = contentColor,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleLarge,
                 color = contentColor,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -413,46 +727,62 @@ fun SummaryCard(
 
 @Composable
 fun TransactionCard(item: TransactionItem, onVerify: () -> Unit) {
-    val dateFormat = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+    val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
         dateFormat.format(item.timestamp.toDate())
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         "Just now"
     }
 
     val isPaid = item.isPaid
-    val statusColor = if (isPaid) Color(0xFF2E7D32) else Color(0xFFEF6C00)
-    val statusBg = if (isPaid) Color(0xFFE8F5E9) else Color(0xFFFFF3E0)
+    val isFailed = item.status.equals("Failed", ignoreCase = true)
+    val statusColor = when {
+        isPaid -> Color(0xFF34D399)
+        isFailed -> Color(0xFFF87171)
+        else -> Color(0xFFFBBF24)
+    }
+    val statusBg = when {
+        isPaid -> Color(0xFF064E3B)
+        isFailed -> Color(0xFF450A0A)
+        else -> Color(0xFF451A03)
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         imageVector = if (item.isBooking) Icons.Default.PersonAdd else Icons.Default.Wifi,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = item.customerName,
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     color = statusBg,
                     shape = RoundedCornerShape(8.dp)
@@ -471,30 +801,60 @@ fun TransactionCard(item: TransactionItem, onVerify: () -> Unit) {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
             ) {
-                Column {
-                    Text("Mobile: ${item.mobileNumber}", style = MaterialTheme.typography.bodyMedium)
-                    Text("User ID: ${item.userId}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-                    Text("Plan/Service: ${item.planType}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Mob: ${item.mobileNumber.ifBlank { "-" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "ID: ${item.userId}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = item.planType,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "₹${item.amount}",
+                        text = "₹${item.amount.toInt()}",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${item.paymentMethod} • ${item.utrId.ifEmpty { "Cash/Manual" }}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
+                        text = item.paymentMethod,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    if (item.utrId.isNotBlank()) {
+                        Text(
+                            text = item.utrId,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-            Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(modifier = Modifier.height(10.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             Spacer(modifier = Modifier.height(8.dp))
 
             Row(
@@ -502,28 +862,45 @@ fun TransactionCard(item: TransactionItem, onVerify: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = dateStr,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.outline
-                )
+                Column {
+                    Text(
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = item.collection.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
 
                 if (!isPaid) {
                     Button(
                         onClick = onVerify,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                        shape = RoundedCornerShape(8.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Verify UTR & Mark Paid", fontSize = 12.sp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Verify UTR & Mark Paid", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Verified, contentDescription = null, tint = Color(0xFF2E7D32), modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.Default.Verified,
+                            contentDescription = null,
+                            tint = Color(0xFF34D399),
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Verified & Synced", style = MaterialTheme.typography.bodySmall, color = Color(0xFF2E7D32), fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "Verified & Synced",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFF34D399),
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
@@ -531,7 +908,6 @@ fun TransactionCard(item: TransactionItem, onVerify: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
     var customerName by remember { mutableStateOf("") }
@@ -542,6 +918,8 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
     var paymentMethod by remember { mutableStateOf("PhonePe") }
     var utrId by remember { mutableStateOf("") }
     var collection by remember { mutableStateOf("payments") }
+    var status by remember { mutableStateOf("Paid") }
+    var validationError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -550,20 +928,54 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    text = "Collection",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = collection == "payments",
+                        onClick = { collection = "payments" },
+                        label = { Text("Payment", fontSize = 11.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = collection == "bookings",
+                        onClick = {
+                            collection = "bookings"
+                            planType = "₹300 New Connection"
+                            amount = "300"
+                        },
+                        label = { Text("Booking", fontSize = 11.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterChip(
+                        selected = collection == "renewals",
+                        onClick = { collection = "renewals" },
+                        label = { Text("Renewal", fontSize = 11.sp, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
                 OutlinedTextField(
                     value = customerName,
-                    onValueChange = { customerName = it },
+                    onValueChange = { customerName = it; validationError = null },
                     label = { Text("Customer Name") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
                 OutlinedTextField(
                     value = mobileNumber,
-                    onValueChange = { mobileNumber = it },
+                    onValueChange = { mobileNumber = it; validationError = null },
                     label = { Text("Mobile Number") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -585,38 +997,62 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
                     value = amount,
                     onValueChange = { amount = it },
                     label = { Text("Amount (₹)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = utrId,
-                    onValueChange = { utrId = it },
-                    label = { Text("UTR / Transaction Reference ID") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
 
+                Text(
+                    text = "Payment Mode",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("PhonePe", "UPI", "Cash").forEach { mode ->
+                        FilterChip(
+                            selected = paymentMethod == mode,
+                            onClick = { paymentMethod = mode },
+                            label = { Text(mode, fontSize = 12.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = utrId,
+                    onValueChange = { utrId = it },
+                    label = { Text("UTR / Reference ID") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+
+                Text(
+                    text = "Payment Status",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
-                        selected = collection == "payments",
-                        onClick = { collection = "payments" },
-                        label = { Text("Payment") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = collection == "bookings",
-                        onClick = { collection = "bookings"; planType = "₹300 New Connection"; amount = "300" },
-                        label = { Text("Booking") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = collection == "renewals",
-                        onClick = { collection = "renewals" },
-                        label = { Text("Renewal") },
-                        modifier = Modifier.weight(1f)
+                    listOf("Paid", "Pending").forEach { st ->
+                        FilterChip(
+                            selected = status == st,
+                            onClick = { status = st },
+                            label = { Text(st, fontSize = 12.sp) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                if (validationError != null) {
+                    Text(
+                        text = validationError!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
@@ -624,22 +1060,24 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
         confirmButton = {
             Button(
                 onClick = {
-                    if (customerName.isNotBlank() && mobileNumber.isNotBlank()) {
-                        val item = TransactionItem(
-                            collection = collection,
-                            customerName = customerName,
-                            mobileNumber = mobileNumber,
-                            userId = userId.ifEmpty { "OC-${(10000..99999).random()}" },
-                            planType = planType,
-                            amount = amount.toDoubleOrNull() ?: 499.0,
-                            paymentMethod = paymentMethod,
-                            utrId = utrId.ifEmpty { "UTR-${System.currentTimeMillis()}" },
-                            timestamp = Timestamp.now(),
-                            status = "Paid",
-                            operatorId = "oneclicknet"
-                        )
-                        onSave(item)
+                    if (customerName.isBlank() || mobileNumber.isBlank()) {
+                        validationError = "Customer Name and Mobile Number are required"
+                        return@Button
                     }
+                    val item = TransactionItem(
+                        collection = collection,
+                        customerName = customerName.trim(),
+                        mobileNumber = mobileNumber.trim(),
+                        userId = userId.trim().ifEmpty { "OC-${(10000..99999).random()}" },
+                        planType = planType.trim(),
+                        amount = amount.toDoubleOrNull() ?: 499.0,
+                        paymentMethod = paymentMethod,
+                        utrId = utrId.trim().ifEmpty { "UTR-${System.currentTimeMillis()}" },
+                        timestamp = Timestamp.now(),
+                        status = status,
+                        operatorId = "oneclicknet"
+                    )
+                    onSave(item)
                 }
             ) {
                 Text("Record & Sync")
@@ -655,12 +1093,32 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
 
 @Composable
 fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) {
-    val csvContent = remember {
+    val context = LocalContext.current
+    var scopeFilter by remember { mutableStateOf("All") }
+
+    val filteredForExport = remember(transactions, scopeFilter) {
+        val calNow = Calendar.getInstance()
+        val todayDay = calNow.get(Calendar.DAY_OF_YEAR)
+        val todayYear = calNow.get(Calendar.YEAR)
+        val curMonth = calNow.get(Calendar.MONTH)
+
+        transactions.filter { t ->
+            val tCal = Calendar.getInstance().apply { time = t.timestamp.toDate() }
+            when (scopeFilter) {
+                "Today" -> tCal.get(Calendar.DAY_OF_YEAR) == todayDay && tCal.get(Calendar.YEAR) == todayYear
+                "Month" -> tCal.get(Calendar.MONTH) == curMonth && tCal.get(Calendar.YEAR) == todayYear
+                "Pending" -> !t.isPaid
+                else -> true
+            }
+        }
+    }
+
+    val csvContent = remember(filteredForExport) {
         buildString {
             appendLine("ID,Collection,Customer Name,Mobile,User ID,Plan Type,Amount,Payment Method,UTR ID,Status,Date")
             val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
-            transactions.forEach { t ->
-                val dateStr = try { dateFormat.format(t.timestamp.toDate()) } catch (e: Exception) { "" }
+            filteredForExport.forEach { t ->
+                val dateStr = try { dateFormat.format(t.timestamp.toDate()) } catch (_: Exception) { "" }
                 appendLine("${t.id},${t.collection},\"${t.customerName}\",${t.mobileNumber},${t.userId},\"${t.planType}\",${t.amount},${t.paymentMethod},${t.utrId},${t.status},$dateStr")
             }
         }
@@ -668,28 +1126,72 @@ fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) 
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Export CSV / Excel Report", fontWeight = FontWeight.Bold) },
+        title = { Text("Export CSV Report", fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(250.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("Generated CSV records for accounting (${transactions.size} records):", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("All", "Today", "Month", "Pending").forEach { scopeOption ->
+                        FilterChip(
+                            selected = scopeFilter == scopeOption,
+                            onClick = { scopeFilter = scopeOption },
+                            label = { Text(scopeOption, fontSize = 11.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                Text(
+                    text = "Records ready: ${filteredForExport.size}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(
                     value = csvContent,
                     onValueChange = {},
                     readOnly = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .height(180.dp),
                     textStyle = MaterialTheme.typography.bodySmall
                 )
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) {
+            Button(
+                onClick = {
+                    try {
+                        val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+                        val csvFile = File(exportDir, "OneClickInternet_${scopeFilter}_Report.csv")
+                        csvFile.writeText(csvContent)
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            csvFile
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/csv"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "OneClickInternet Sync Report ($scopeFilter)")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Save or Share CSV"))
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Export error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Share / Save CSV")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
                 Text("Close")
             }
         }

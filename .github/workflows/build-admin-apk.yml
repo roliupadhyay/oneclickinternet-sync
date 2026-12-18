@@ -36,7 +36,7 @@ jobs:
           const fs = require("fs");
 
           const url = "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update";
-          
+
           https.get(url, (res) => {
             let data = "";
             res.on("data", (chunk) => data += chunk);
@@ -73,11 +73,10 @@ jobs:
 
               let html = fs.readFileSync("index.html", "utf8");
               html = html.replace(/const INSTALLED_BUILD_INDEX = [0-9]+;/g, `const INSTALLED_BUILD_INDEX = ${nextIndex};`);
-              html = html.replace(/const INSTALLED_VERSION_LABEL = \x27[^\x27]+\x27;/g, `const INSTALLED_VERSION_LABEL = '${versionLabel}';`);
+              html = html.replace(/const INSTALLED_VERSION_LABEL = \x27[^\x27]+\x27;/g, `const INSTALLED_VERSION_LABEL = \x27${versionLabel}\x27;`);
               fs.writeFileSync("index.html", html, "utf8");
             });
-          }).on("error", (err) => {
-            console.log("Error fetching Firestore config, defaulting to index 1");
+          }).on("error", () => {
             const nextIndex = 1;
             const versionLabel = "v1";
             fs.writeFileSync(".env.production", `VITE_SYNC_BUILD_INDEX=${nextIndex}\nVITE_SYNC_VERSION_LABEL=${versionLabel}\n`);
@@ -94,24 +93,135 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Write Clean Valid MainActivity.java & Configure outputFileName
+      - name: Configure Native In-App Updater, MainActivity.java & outputFileName
         run: |
+          mkdir -p android/app/src/main/res/xml
+          cat << 'EOF' > android/app/src/main/res/xml/file_paths.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <paths xmlns:android="http://schemas.android.com/apk/res/android">
+              <cache-path name="cache" path="." />
+              <files-path name="files" path="." />
+              <external-files-path name="external_files" path="." />
+          </paths>
+          EOF
+
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          if [ -f "$MANIFEST" ] && ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
+            sed -i '/<application/i \    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />' "$MANIFEST"
+          fi
+
           mkdir -p android/app/src/main/java/com/oneclick/adminsync
           cat << 'EOF' > android/app/src/main/java/com/oneclick/adminsync/MainActivity.java
           package com.oneclick.adminsync;
 
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.provider.Settings;
+          import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import androidx.core.content.FileProvider;
           import com.getcapacitor.BridgeActivity;
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.Locale;
 
           public class MainActivity extends BridgeActivity {
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   if (this.bridge != null && this.bridge.getWebView() != null) {
-                      this.bridge.getWebView().clearCache(true);
-                      this.bridge.getWebView().getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+                      WebView webView = this.bridge.getWebView();
+                      webView.clearCache(true);
+                      webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+                      webView.addJavascriptInterface(new AndroidUpdater(webView), "AndroidUpdater");
                   }
+              }
+
+              private class AndroidUpdater {
+                  private final WebView webView;
+
+                  AndroidUpdater(WebView webView) {
+                      this.webView = webView;
+                  }
+
+                  @JavascriptInterface
+                  public void downloadAndInstall(final String apkUrl, final String fileName) {
+                      new Thread(() -> {
+                          try {
+                              String currentUrl = apkUrl;
+                              HttpURLConnection conn = null;
+                              for (int i = 0; i < 8; i++) {
+                                  conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                                  conn.setInstanceFollowRedirects(false);
+                                  conn.setConnectTimeout(15000);
+                                  conn.setReadTimeout(30000);
+                                  conn.setRequestProperty("User-Agent", "OneClickInternet-Sync-Android");
+                                  int code = conn.getResponseCode();
+                                  if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                                      String loc = conn.getHeaderField("Location");
+                                      if (loc == null) break;
+                                      currentUrl = new URL(new URL(currentUrl), loc).toString();
+                                      conn.disconnect();
+                                  } else {
+                                      break;
+                                  }
+                              }
+                              if (conn == null || conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) {
+                                  throw new RuntimeException("Download failed");
+                              }
+                              long total = conn.getContentLength();
+                              File dir = new File(getCacheDir(), "updates");
+                              if (!dir.exists()) dir.mkdirs();
+                              String safe = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                              File apkFile = new File(dir, safe);
+                              try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(apkFile)) {
+                                  byte[] buf = new byte[8192];
+                                  long readTotal = 0;
+                                  int len;
+                                  while ((len = in.read(buf)) != -1) {
+                                      out.write(buf, 0, len);
+                                      readTotal += len;
+                                      final int pct = total > 0 ? (int) Math.min(100, (readTotal * 100) / total) : -1;
+                                      final String mbR = String.format(Locale.US, "%.1f", readTotal / (1024.0 * 1024.0));
+                                      final String mbT = total > 0 ? String.format(Locale.US, "%.1f", total / (1024.0 * 1024.0)) : "?";
+                                      webView.post(() -> webView.evaluateJavascript(
+                                          "window.onApkDownloadProgress && window.onApkDownloadProgress(" + pct + ",'" + mbR + "','" + mbT + "');",
+                                          null
+                                      ));
+                                  }
+                                  out.flush();
+                              }
+                              conn.disconnect();
+                              webView.post(() -> installApkFile(apkFile));
+                          } catch (Exception e) {
+                              final String msg = e.getMessage() != null ? e.getMessage().replace("'", "") : "Update error";
+                              webView.post(() -> webView.evaluateJavascript(
+                                  "window.onApkDownloadError && window.onApkDownloadError('" + msg + "');",
+                                  null
+                              ));
+                          }
+                      }).start();
+                  }
+              }
+
+              private void installApkFile(File apkFile) {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                      Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName()));
+                      perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(perm);
+                      return;
+                  }
+                  Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apkFile);
+                  Intent intent = new Intent(Intent.ACTION_VIEW);
+                  intent.setDataAndType(uri, "application/vnd.android.package-archive");
+                  intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                  startActivity(intent);
               }
           }
           EOF
@@ -143,8 +253,8 @@ jobs:
               \"fields\": {
                 \"buildIndex\": { \"integerValue\": \"${{ env.NEXT_INDEX }}\" },
                 \"versionLabel\": { \"stringValue\": \"${{ env.VERSION_LABEL }}\" },
-                \"fileName\": { \"stringValue\": \"AdminSync-${{ env.VERSION_LABEL }}.apk\" },
-                \"apkUrl\": { \"stringValue\": \"https://github.com/roliupadhyay/oneclickinternet-sync/releases/latest/download/AdminSync-${{ env.VERSION_LABEL }}.apk\" }
+                \"fileName\": { \"stringValue\": \"AdminSync.apk\" },
+                \"apkUrl\": { \"stringValue\": \"https://oneclickinternetbroadbandservices.com/AdminSync.apk\" }
               }
             }"
 
