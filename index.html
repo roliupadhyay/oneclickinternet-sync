@@ -14,6 +14,12 @@
 </head>
 <body class="bg-slate-900 text-slate-100 min-h-screen">
 
+    <!-- Version Constants -->
+    <script>
+        const INSTALLED_BUILD_INDEX = 1; // Updated by GitHub Actions
+        const INSTALLED_VERSION_LABEL = 'v1'; // Updated by GitHub Actions
+    </script>
+
     <!-- Login Screen -->
     <div id="loginScreen" class="fixed inset-0 flex items-center justify-center bg-slate-950 p-4 z-50">
         <div class="bg-slate-900 border border-slate-800 rounded-2xl p-8 max-w-md w-full shadow-2xl">
@@ -21,18 +27,19 @@
                 <div class="w-16 h-16 bg-blue-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/30 text-2xl font-bold">OC</div>
             </div>
             <h1 class="text-2xl font-bold text-center mb-1">OneClickInternet Sync</h1>
-            <p class="text-xs text-slate-400 text-center mb-6">OneClick Internet Broadband Services • Real-Time Payment & UTR Sync</p>
+            <p class="text-xs text-slate-400 text-center mb-2">OneClick Internet Broadband Services • Real-Time Payment & UTR Sync</p>
+            <p class="text-[10px] text-blue-400 text-center mb-6 font-mono" id="loginVersionBadge">Version: v1</p>
             
-            <form id="loginForm" onsubmit="handleLogin(event)" class="space-y-4">
+            <form id="loginForm" onsubmit="handleLogin(event)" class="space-y-4" autocomplete="off">
                 <div>
                     <label class="block text-xs font-medium text-slate-300 mb-1">Operator Username</label>
-                    <input type="text" id="username" required class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-blue-500" placeholder="e.g. oneclicknet">
+                    <input type="text" id="username" name="username" value="" autocomplete="off" required class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-blue-500" placeholder="Operator Username">
                 </div>
                 <div>
-                    <label class="block text-xs font-medium text-slate-300 mb-1">Operator Password PIN (DOB)</label>
-                    <input type="password" id="password" required class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-blue-500" placeholder="DDMMYYYY">
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Operator Password</label>
+                    <input type="password" id="password" name="password" value="" autocomplete="new-password" required class="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 text-sm focus:outline-none focus:border-blue-500" placeholder="Operator Password">
                 </div>
-                <div id="loginError" class="text-red-400 text-xs hidden">Invalid Credentials. Use oneclicknet / 11011993</div>
+                <div id="loginError" class="text-red-400 text-xs hidden">Invalid Credentials. Please check username and password.</div>
                 <button type="submit" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl shadow-lg shadow-blue-600/30 transition">Secure Operator Login</button>
             </form>
         </div>
@@ -45,7 +52,11 @@
                 <div class="w-10 h-10 bg-blue-600 rounded-xl flex items-center justify-center font-bold">OC</div>
                 <div>
                     <h1 class="font-bold text-base leading-tight">OneClickInternet Sync</h1>
-                    <p class="text-xs text-slate-400">Kalyan East, 421306 • Live DB Sync</p>
+                    <p class="text-xs text-slate-400 flex items-center space-x-2">
+                        <span id="headerVersionText">App: v1</span>
+                        <span>•</span>
+                        <button onclick="checkForUpdates(true)" class="text-blue-400 hover:underline font-medium">Check Update</button>
+                    </p>
                 </div>
             </div>
             <div class="flex items-center space-x-2">
@@ -108,6 +119,19 @@
                 </div>
             </div>
         </main>
+    </div>
+
+    <!-- Automatic Update Modal -->
+    <div id="updateModal" class="fixed inset-0 bg-slate-950/90 backdrop-blur-md hidden items-center justify-center p-4 z-[99999]">
+        <div class="bg-slate-900 border border-blue-500/50 rounded-2xl p-6 max-w-sm w-full shadow-2xl text-center space-y-4">
+            <div class="w-16 h-16 bg-blue-600/20 border border-blue-500/50 rounded-2xl flex items-center justify-center mx-auto text-3xl">🚀</div>
+            <h2 id="updateModalTitle" class="text-lg font-bold">AdminSync Update Available</h2>
+            <p id="updateModalDesc" class="text-xs text-slate-300">A newer version is available for OneClickInternet Sync.</p>
+            <div class="space-y-2 pt-2">
+                <a id="updateDownloadBtn" href="#" target="_blank" class="block w-full bg-blue-600 hover:bg-blue-500 text-white font-semibold py-3 rounded-xl shadow-lg shadow-blue-600/30 text-xs transition">Download & Update Now</a>
+                <button onclick="closeUpdateModal()" class="w-full bg-slate-800 hover:bg-slate-700 text-slate-400 py-2.5 rounded-xl text-xs font-semibold">Remind Me Later</button>
+            </div>
+        </div>
     </div>
 
     <!-- Record Payment / UTR Modal -->
@@ -184,19 +208,99 @@
         let currentFilter = 'All';
         let previousCount = -1;
 
-        // Session check
+        // Session check & update check on startup
         window.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('loginVersionBadge').innerText = `Version: ${INSTALLED_VERSION_LABEL}`;
+            document.getElementById('headerVersionText').innerText = `App: ${INSTALLED_VERSION_LABEL}`;
+
+            checkForUpdates(false);
+
             const isLogged = localStorage.getItem('oneclick_logged') === 'true';
             if (isLogged) {
                 showDashboard();
             }
         });
 
-        function handleLogin(e) {
+        // Check updates on resume / visibility change
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                checkForUpdates(false);
+            }
+        });
+
+        function checkForUpdates(isManual) {
+            const url = `https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?t=${Date.now()}`;
+            fetch(url)
+                .then(res => res.json())
+                .then(data => {
+                    if (data && data.fields) {
+                        const remoteBuildIndex = Number(data.fields.buildIndex?.integerValue || 0);
+                        const remoteVersionLabel = data.fields.versionLabel?.stringValue || 'v1';
+                        const remoteApkUrl = data.fields.apkUrl?.stringValue || '#';
+                        const remoteFileName = data.fields.fileName?.stringValue || 'AdminSync.apk';
+
+                        if (remoteBuildIndex > INSTALLED_BUILD_INDEX) {
+                            showUpdateModal(remoteVersionLabel, remoteApkUrl, remoteFileName);
+                        } else if (isManual) {
+                            alert(`You are already on the latest version (${INSTALLED_VERSION_LABEL})!`);
+                        }
+                    } else if (isManual) {
+                        alert('App is up to date.');
+                    }
+                })
+                .catch(err => {
+                    console.error('Update check failed:', err);
+                    if (isManual) alert('Could not check for updates. Please check connection.');
+                });
+        }
+
+        function showUpdateModal(versionLabel, apkUrl, fileName) {
+            document.getElementById('updateModalTitle').innerText = `🚀 AdminSync Update Available: ${versionLabel}`;
+            document.getElementById('updateModalDesc').innerText = `A new version (${versionLabel}) is ready to download and install.`;
+            const btn = document.getElementById('updateDownloadBtn');
+            btn.innerText = `Download & Update Now (${fileName})`;
+            btn.href = apkUrl;
+            btn.onclick = (e) => {
+                e.preventDefault();
+                try {
+                    if (window.open) {
+                        window.open(apkUrl, '_system');
+                    } else {
+                        window.location.href = apkUrl;
+                    }
+                } catch(ex) {
+                    window.location.href = apkUrl;
+                }
+            };
+            document.getElementById('updateModal').classList.remove('hidden');
+            document.getElementById('updateModal').classList.add('flex');
+        }
+
+        function closeUpdateModal() {
+            document.getElementById('updateModal').classList.remove('flex');
+            document.getElementById('updateModal').classList.add('hidden');
+        }
+
+        async function handleLogin(e) {
             e.preventDefault();
             const u = document.getElementById('username').value.trim();
             const p = document.getElementById('password').value.trim();
-            if (u === 'oneclicknet' && p === '11011993') {
+
+            let validUser = "oneclicknet";
+            let validPass = "9619";
+
+            try {
+                const doc = await db.collection('app_config').doc('operator_auth').get();
+                if (doc.exists) {
+                    const data = doc.data();
+                    if (data.username) validUser = data.username;
+                    if (data.password) validPass = data.password;
+                }
+            } catch(ex) {
+                console.warn('Failed to fetch remote operator auth, using defaults', ex);
+            }
+
+            if (u === validUser && p === validPass) {
                 localStorage.setItem('oneclick_logged', 'true');
                 showDashboard();
             } else {
@@ -228,7 +332,6 @@
                     });
                     dataMap[col] = colData;
 
-                    // Combine
                     let combined = [];
                     collections.forEach(c => {
                         combined = combined.concat(Object.values(dataMap[c]));

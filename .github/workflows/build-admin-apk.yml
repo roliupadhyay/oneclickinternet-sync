@@ -29,6 +29,35 @@ jobs:
       - name: Install Dependencies
         run: npm install --legacy-peer-deps
 
+      - name: Fetch and Increment Version from Firebase Firestore
+        run: |
+          RES=$(curl -s "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update")
+          CURRENT_INDEX=$(echo "$RES" | grep -o '"integerValue": *"[0-9]*"' | head -n 1 | grep -o '[0-9]*')
+          if [ -z "$CURRENT_INDEX" ]; then
+            CURRENT_INDEX=0
+          fi
+          NEXT_INDEX=$(( CURRENT_INDEX + 1 ))
+
+          if [ "$NEXT_INDEX" -le 100 ]; then
+            VERSION_LABEL="v${NEXT_INDEX}"
+          else
+            MINOR=$(( NEXT_INDEX - 100 ))
+            MAJOR=$(( (MINOR - 1) / 100 + 1 ))
+            PATCH=$(printf "%02d" $(( (MINOR - 1) % 100 + 1 )))
+            VERSION_LABEL="v${MAJOR}.${PATCH}"
+          fi
+
+          echo "CURRENT_INDEX=$CURRENT_INDEX"
+          echo "NEXT_INDEX=$NEXT_INDEX"
+          echo "VERSION_LABEL=$VERSION_LABEL"
+
+          echo "NEXT_INDEX=$NEXT_INDEX" >> $GITHUB_ENV
+          echo "VERSION_LABEL=$VERSION_LABEL" >> $GITHUB_ENV
+
+          # Inject version into index.html
+          sed -i "s/const INSTALLED_BUILD_INDEX = 1;/const INSTALLED_BUILD_INDEX = ${NEXT_INDEX};/g" index.html
+          sed -i "s/const INSTALLED_VERSION_LABEL = 'v1';/const INSTALLED_VERSION_LABEL = '${VERSION_LABEL}';/g" index.html
+
       - name: Build Web App
         run: npm run build
 
@@ -37,12 +66,20 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Configure outputFileName in android/app/build.gradle
+      - name: Clear Android WebView Cache & Configure outputFileName
         run: |
+          # Clear cache logic in MainActivity if present
+          MAIN_ACTIVITY="android/app/src/main/java/com/oneclick/adminsync/MainActivity.java"
+          if [ -f "$MAIN_ACTIVITY" ]; then
+            if ! grep -q "clearCache" "$MAIN_ACTIVITY"; then
+              sed -i '/public class MainActivity extends BridgeActivity {/a \ \   @Override\n  public void onCreate(Bundle savedInstanceState) {\n      super.onCreate(savedInstanceState);\n      try {\n          this.bridge.getWebView().clearCache(true);\n      } catch (Exception e) {}\n  }' "$MAIN_ACTIVITY" || true
+            fi
+          fi
+
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ]; then
             if ! grep -q "outputFileName" "$BUILD_GRADLE"; then
-              echo "android { applicationVariants.all { variant -> variant.outputs.all { outputFileName = \"AdminSync.apk\" } } }" >> "$BUILD_GRADLE"
+              echo "android { applicationVariants.all { variant -> variant.outputs.all { outputFileName = \"AdminSync-${{ env.VERSION_LABEL }}.apk\" } } }" >> "$BUILD_GRADLE"
             fi
           fi
 
@@ -52,18 +89,34 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Stage APK
+      - name: Stage APKs
         run: |
           mkdir -p release-output
+          find android/app/build/outputs/apk -name "*.apk" -exec cp {} release-output/AdminSync-${{ env.VERSION_LABEL }}.apk \;
           find android/app/build/outputs/apk -name "*.apk" -exec cp {} release-output/AdminSync.apk \;
+
+      - name: Patch Firebase Firestore with New Version
+        run: |
+          curl -s -X PATCH "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=fileName&updateMask.fieldPaths=apkUrl" \
+            -H "Content-Type: application/json" \
+            -d "{
+              \"fields\": {
+                \"buildIndex\": { \"integerValue\": \"${{ env.NEXT_INDEX }}\" },
+                \"versionLabel\": { \"stringValue\": \"${{ env.VERSION_LABEL }}\" },
+                \"fileName\": { \"stringValue\": \"AdminSync-${{ env.VERSION_LABEL }}.apk\" },
+                \"apkUrl\": { \"stringValue\": \"https://github.com/roliupadhyay/oneclickinternet-sync/releases/latest/download/AdminSync-${{ env.VERSION_LABEL }}.apk\" }
+              }
+            }"
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push'
         with:
-          files: release-output/AdminSync.apk
-          tag_name: v1.0.${{ github.run_number }}
-          name: AdminSync Release v1.0.${{ github.run_number }}
+          files: |
+            release-output/AdminSync-${{ env.VERSION_LABEL }}.apk
+            release-output/AdminSync.apk
+          tag_name: ${{ env.VERSION_LABEL }}
+          name: AdminSync Release ${{ env.VERSION_LABEL }}
           make_latest: true
           draft: false
           prerelease: false
