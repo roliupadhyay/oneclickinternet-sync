@@ -1,0 +1,71 @@
+name: Build AdminSync APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Dependencies
+        run: npm install
+
+      - name: Build Web App
+        run: npm run build
+
+      - name: Add Capacitor Android & Sync
+        run: |
+          npx cap add android || true
+          npx cap sync android
+
+      - name: Configure outputFileName in android/app/build.gradle
+        run: |
+          BUILD_GRADLE="android/app/build.gradle"
+          if [ -f "$BUILD_GRADLE" ]; then
+            if ! grep -q "outputFileName" "$BUILD_GRADLE"; then
+              echo "android { applicationVariants.all { variant -> variant.outputs.all { outputFileName = \"AdminSync.apk\" } } }" >> "$BUILD_GRADLE"
+            fi
+          fi
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Stage APK
+        run: |
+          mkdir -p release-output
+          find android/app/build/outputs/apk -name "*.apk" -exec cp {} release-output/AdminSync.apk \;
+
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'push'
+        with:
+          files: release-output/AdminSync.apk
+          tag_name: v1.0.${{ github.run_number }}
+          name: AdminSync Release v1.0.${{ github.run_number }}
+          make_latest: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

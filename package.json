@@ -1,0 +1,15 @@
+{
+  "name": "oneclickinternet-sync",
+  "version": "1.0.0",
+  "description": "OneClickInternet Sync - Real-Time Payment & UTR Sync",
+  "main": "index.js",
+  "scripts": {
+    "build": "mkdir -p dist && cp index.html dist/index.html",
+    "android:build": "npx cap sync android && cd android && ./gradlew assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.0.0",
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "entities": {
+    "Payment": {
+      "collection": "payments",
+      "fields": {
+        "customerName": "string",
+        "mobileNumber": "string",
+        "userId": "string",
+        "planType": "string",
+        "amount": "number",
+        "paymentMethod": "string",
+        "utrId": "string",
+        "timestamp": "timestamp",
+        "status": "string",
+        "operatorId": "string"
+      }
+    },
+    "Booking": {
+      "collection": "bookings",
+      "fields": {
+        "customerName": "string",
+        "mobileNumber": "string",
+        "userId": "string",
+        "planType": "string",
+        "amount": "number",
+        "paymentMethod": "string",
+        "utrId": "string",
+        "timestamp": "timestamp",
+        "status": "string",
+        "operatorId": "string"
+      }
+    },
+    "Renewal": {
+      "collection": "renewals",
+      "fields": {
+        "customerName": "string",
+        "mobileNumber": "string",
+        "userId": "string",
+        "planType": "string",
+        "amount": "number",
+        "paymentMethod": "string",
+        "utrId": "string",
+        "timestamp": "timestamp",
+        "status": "string",
+        "operatorId": "string"
+      }
+    }
+  }
+}
