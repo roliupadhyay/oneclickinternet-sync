@@ -29,34 +29,65 @@ jobs:
       - name: Install Dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Fetch and Increment Version from Firebase Firestore
+      - name: Fetch and Increment Version from Firebase Firestore (Safe Fallback)
         run: |
-          RES=$(curl -s "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update")
-          CURRENT_INDEX=$(echo "$RES" | grep -o '"integerValue": *"[0-9]*"' | head -n 1 | grep -o '[0-9]*')
-          if [ -z "$CURRENT_INDEX" ]; then
-            CURRENT_INDEX=0
-          fi
-          NEXT_INDEX=$(( CURRENT_INDEX + 1 ))
+          node -e '
+          const https = require("https");
+          const fs = require("fs");
 
-          if [ "$NEXT_INDEX" -le 100 ]; then
-            VERSION_LABEL="v${NEXT_INDEX}"
-          else
-            MINOR=$(( NEXT_INDEX - 100 ))
-            MAJOR=$(( (MINOR - 1) / 100 + 1 ))
-            PATCH=$(printf "%02d" $(( (MINOR - 1) % 100 + 1 )))
-            VERSION_LABEL="v${MAJOR}.${PATCH}"
-          fi
+          const url = "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update";
+          
+          https.get(url, (res) => {
+            let data = "";
+            res.on("data", (chunk) => data += chunk);
+            res.on("end", () => {
+              let currentIndex = 0;
+              try {
+                const json = JSON.parse(data);
+                if (json && json.fields && json.fields.buildIndex) {
+                  currentIndex = parseInt(json.fields.buildIndex.integerValue || "0", 10);
+                }
+              } catch(e) {
+                console.log("Document not found or error parsing, defaulting to 0");
+              }
 
-          echo "CURRENT_INDEX=$CURRENT_INDEX"
-          echo "NEXT_INDEX=$NEXT_INDEX"
-          echo "VERSION_LABEL=$VERSION_LABEL"
+              const nextIndex = currentIndex + 1;
+              let versionLabel = "";
+              if (nextIndex <= 100) {
+                versionLabel = "v" + nextIndex;
+              } else {
+                const minor = nextIndex - 100;
+                const major = Math.floor((minor - 1) / 100) + 1;
+                const patch = String(((minor - 1) % 100) + 1).padStart(2, "0");
+                versionLabel = `v${major}.${patch}`;
+              }
 
-          echo "NEXT_INDEX=$NEXT_INDEX" >> $GITHUB_ENV
-          echo "VERSION_LABEL=$VERSION_LABEL" >> $GITHUB_ENV
+              console.log(`CURRENT_INDEX=${currentIndex}`);
+              console.log(`NEXT_INDEX=${nextIndex}`);
+              console.log(`VERSION_LABEL=${versionLabel}`);
 
-          # Inject version into index.html
-          sed -i "s/const INSTALLED_BUILD_INDEX = 1;/const INSTALLED_BUILD_INDEX = ${NEXT_INDEX};/g" index.html
-          sed -i "s/const INSTALLED_VERSION_LABEL = 'v1';/const INSTALLED_VERSION_LABEL = '${VERSION_LABEL}';/g" index.html
+              // Write env file
+              fs.writeFileSync(".env.production", `VITE_SYNC_BUILD_INDEX=${nextIndex}\nVITE_SYNC_VERSION_LABEL=${versionLabel}\n`);
+
+              // Write to GitHub env
+              fs.appendFileSync(process.env.GITHUB_ENV, `NEXT_INDEX=${nextIndex}\n`);
+              fs.appendFileSync(process.env.GITHUB_ENV, `VERSION_LABEL=${versionLabel}\n`);
+
+              // Inject into index.html
+              let html = fs.readFileSync("index.html", "utf8");
+              html = html.replace(/const INSTALLED_BUILD_INDEX = [0-9]+;/g, `const INSTALLED_BUILD_INDEX = ${nextIndex};`);
+              html = html.replace(/const INSTALLED_VERSION_LABEL = \x27[^\x27]+\x27;/g, `const INSTALLED_VERSION_LABEL = '${versionLabel}';`);
+              fs.writeFileSync("index.html", html, "utf8");
+            });
+          }).on("error", (err) => {
+            console.log("Error fetching Firestore config, defaulting to index 1");
+            const nextIndex = 1;
+            const versionLabel = "v1";
+            fs.writeFileSync(".env.production", `VITE_SYNC_BUILD_INDEX=${nextIndex}\nVITE_SYNC_VERSION_LABEL=${versionLabel}\n`);
+            fs.appendFileSync(process.env.GITHUB_ENV, `NEXT_INDEX=${nextIndex}\n`);
+            fs.appendFileSync(process.env.GITHUB_ENV, `VERSION_LABEL=${versionLabel}\n`);
+          });
+          '
 
       - name: Build Web App
         run: npm run build
@@ -68,7 +99,6 @@ jobs:
 
       - name: Clear Android WebView Cache & Configure outputFileName
         run: |
-          # Clear cache logic in MainActivity if present
           MAIN_ACTIVITY="android/app/src/main/java/com/oneclick/adminsync/MainActivity.java"
           if [ -f "$MAIN_ACTIVITY" ]; then
             if ! grep -q "clearCache" "$MAIN_ACTIVITY"; then
