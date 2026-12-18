@@ -66,14 +66,11 @@ jobs:
               console.log(`NEXT_INDEX=${nextIndex}`);
               console.log(`VERSION_LABEL=${versionLabel}`);
 
-              // Write env file
               fs.writeFileSync(".env.production", `VITE_SYNC_BUILD_INDEX=${nextIndex}\nVITE_SYNC_VERSION_LABEL=${versionLabel}\n`);
 
-              // Write to GitHub env
               fs.appendFileSync(process.env.GITHUB_ENV, `NEXT_INDEX=${nextIndex}\n`);
               fs.appendFileSync(process.env.GITHUB_ENV, `VERSION_LABEL=${versionLabel}\n`);
 
-              // Inject into index.html
               let html = fs.readFileSync("index.html", "utf8");
               html = html.replace(/const INSTALLED_BUILD_INDEX = [0-9]+;/g, `const INSTALLED_BUILD_INDEX = ${nextIndex};`);
               html = html.replace(/const INSTALLED_VERSION_LABEL = \x27[^\x27]+\x27;/g, `const INSTALLED_VERSION_LABEL = '${versionLabel}';`);
@@ -97,14 +94,27 @@ jobs:
           npx cap add android || true
           npx cap sync android
 
-      - name: Clear Android WebView Cache & Configure outputFileName
+      - name: Write Clean Valid MainActivity.java & Configure outputFileName
         run: |
-          MAIN_ACTIVITY="android/app/src/main/java/com/oneclick/adminsync/MainActivity.java"
-          if [ -f "$MAIN_ACTIVITY" ]; then
-            if ! grep -q "clearCache" "$MAIN_ACTIVITY"; then
-              sed -i '/public class MainActivity extends BridgeActivity {/a \ \   @Override\n  public void onCreate(Bundle savedInstanceState) {\n      super.onCreate(savedInstanceState);\n      try {\n          this.bridge.getWebView().clearCache(true);\n      } catch (Exception e) {}\n  }' "$MAIN_ACTIVITY" || true
-            fi
-          fi
+          mkdir -p android/app/src/main/java/com/oneclick/adminsync
+          cat << 'EOF' > android/app/src/main/java/com/oneclick/adminsync/MainActivity.java
+          package com.oneclick.adminsync;
+
+          import android.os.Bundle;
+          import android.webkit.WebSettings;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (this.bridge != null && this.bridge.getWebView() != null) {
+                      this.bridge.getWebView().clearCache(true);
+                      this.bridge.getWebView().getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
+                  }
+              }
+          }
+          EOF
 
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ]; then
