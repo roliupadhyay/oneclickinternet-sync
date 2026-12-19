@@ -229,7 +229,7 @@ jobs:
           BUILD_GRADLE="android/app/build.gradle"
           if [ -f "$BUILD_GRADLE" ]; then
             if ! grep -q "outputFileName" "$BUILD_GRADLE"; then
-              echo "android { applicationVariants.all { variant -> variant.outputs.all { outputFileName = \"AdminSync-${{ env.VERSION_LABEL }}.apk\" } } }" >> "$BUILD_GRADLE"
+              echo "android { applicationVariants.all { variant -> variant.outputs.all { outputFileName = \"AdminSync.apk\" } } }" >> "$BUILD_GRADLE"
             fi
           fi
 
