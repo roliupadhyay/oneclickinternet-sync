@@ -106,22 +106,42 @@ jobs:
           EOF
 
           MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ] && ! grep -q "REQUEST_INSTALL_PACKAGES" "$MANIFEST"; then
-            sed -i '/<application/i \    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />' "$MANIFEST"
+          if [ -f "$MANIFEST" ]; then
+            for PERM in "REQUEST_INSTALL_PACKAGES" "POST_NOTIFICATIONS" "VIBRATE" "WAKE_LOCK"; do
+              if ! grep -q "$PERM" "$MANIFEST"; then
+                sed -i "/<application/i \    <uses-permission android:name=\"android.permission.$PERM\" />" "$MANIFEST"
+              fi
+            done
           fi
 
           mkdir -p android/app/src/main/java/com/oneclick/adminsync
           cat << 'EOF' > android/app/src/main/java/com/oneclick/adminsync/MainActivity.java
           package com.oneclick.adminsync;
 
+          import android.Manifest;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
           import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.media.AudioAttributes;
+          import android.media.RingtoneManager;
           import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
+          import android.os.PowerManager;
+          import android.os.VibrationEffect;
+          import android.os.Vibrator;
           import android.provider.Settings;
           import android.webkit.JavascriptInterface;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.app.NotificationCompat;
+          import androidx.core.app.NotificationManagerCompat;
+          import androidx.core.content.ContextCompat;
           import androidx.core.content.FileProvider;
           import com.getcapacitor.BridgeActivity;
           import java.io.File;
@@ -132,14 +152,95 @@ jobs:
           import java.util.Locale;
 
           public class MainActivity extends BridgeActivity {
+              private static final String ALERT_CHANNEL_ID = "admin_sync_alerts";
+              private static final long[] VIB_PATTERN = new long[]{0, 350, 150, 350, 150, 450};
+
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  createAlertChannel();
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                          ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1001);
+                      }
+                  }
                   if (this.bridge != null && this.bridge.getWebView() != null) {
                       WebView webView = this.bridge.getWebView();
                       webView.clearCache(true);
                       webView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
                       webView.addJavascriptInterface(new AndroidUpdater(webView), "AndroidUpdater");
+                      webView.addJavascriptInterface(new AndroidNotifier(this), "AndroidNotifier");
+                  }
+              }
+
+              private void createAlertChannel() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm == null) return;
+                      Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                      AudioAttributes attrs = new AudioAttributes.Builder()
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                          .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                          .build();
+                      NotificationChannel ch = new NotificationChannel(ALERT_CHANNEL_ID, "Customer Requests & Live Alerts", NotificationManager.IMPORTANCE_HIGH);
+                      ch.setDescription("High-priority lock-screen alerts for Address Update, Wi-Fi Password, MAC Reset & Payments");
+                      ch.enableLights(true);
+                      ch.enableVibration(true);
+                      ch.setVibrationPattern(VIB_PATTERN);
+                      ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                      ch.setSound(soundUri, attrs);
+                      nm.createNotificationChannel(ch);
+                  }
+              }
+
+              private class AndroidNotifier {
+                  private final Context ctx;
+                  AndroidNotifier(Context ctx) { this.ctx = ctx; }
+
+                  @JavascriptInterface
+                  public void showLockScreenNotification(final String title, final String body, final String channelId) {
+                      try {
+                          Vibrator vib = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+                          if (vib != null && vib.hasVibrator()) {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                  vib.vibrate(VibrationEffect.createWaveform(VIB_PATTERN, -1));
+                              } else {
+                                  vib.vibrate(VIB_PATTERN, -1);
+                              }
+                          }
+                          PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                          if (pm != null && !pm.isInteractive()) {
+                              PowerManager.WakeLock wl = pm.newWakeLock(
+                                  PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP | PowerManager.ON_AFTER_RELEASE,
+                                  "OneClickAdminSync:AlertWakeLock"
+                              );
+                              wl.setReferenceCounted(false);
+                              wl.acquire(4000L);
+                          }
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                              ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                              return;
+                          }
+                          String targetChannel = (channelId != null && !channelId.isEmpty()) ? channelId : ALERT_CHANNEL_ID;
+                          int id = (int) (System.currentTimeMillis() & 0x7FFFFFFF);
+                          Intent intent = new Intent(ctx, MainActivity.class);
+                          intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                          PendingIntent pi = PendingIntent.getActivity(ctx, id, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                          Notification notif = new NotificationCompat.Builder(ctx, targetChannel)
+                              .setSmallIcon(ctx.getApplicationInfo().icon)
+                              .setContentTitle(title)
+                              .setContentText(body)
+                              .setStyle(new NotificationCompat.BigTextStyle().bigText(body))
+                              .setPriority(NotificationCompat.PRIORITY_MAX)
+                              .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                              .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                              .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+                              .setVibrate(VIB_PATTERN)
+                              .setAutoCancel(true)
+                              .setContentIntent(pi)
+                              .build();
+                          NotificationManagerCompat.from(ctx).notify(id, notif);
+                      } catch (Exception ignored) {}
                   }
               }
 

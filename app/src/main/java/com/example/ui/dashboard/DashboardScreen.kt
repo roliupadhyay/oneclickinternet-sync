@@ -1,12 +1,14 @@
 package com.example.ui.dashboard
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
-import android.media.ToneGenerator
-import android.os.Vibrator
-import android.os.VibratorManager
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.R
+import com.example.data.model.CustomerActivityItem
+import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.repository.OneClickRepository
+import com.example.notifications.AdminAlertNotifier
 import com.example.update.AppUpdateInfo
 import com.example.update.InAppUpdater
 import com.google.firebase.Timestamp
@@ -52,15 +57,25 @@ import java.util.*
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DashboardScreen(onLogout: () -> Unit) {
+fun DashboardScreen(
+    initialTab: String? = null,
+    onTabHandled: () -> Unit = {},
+    onLogout: () -> Unit
+) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
     val scope = rememberCoroutineScope()
 
+    var activeSection by remember { mutableStateOf("payments") } // "payments" or "requests"
     var transactions by remember { mutableStateOf<List<TransactionItem>>(emptyList()) }
+    var serviceRequests by remember { mutableStateOf<List<ServiceRequestItem>>(emptyList()) }
+    var customerActivities by remember { mutableStateOf<List<CustomerActivityItem>>(emptyList()) }
+    var completingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var selectedMode by remember { mutableStateOf("All Modes") }
+    var requestFilter by remember { mutableStateOf("All") }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -75,6 +90,30 @@ fun DashboardScreen(onLogout: () -> Unit) {
     var updateErrorText by remember { mutableStateOf<String?>(null) }
 
     var previousCount by remember { mutableIntStateOf(-1) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* handled gracefully; in-app banner still works even if denied */ }
+
+    LaunchedEffect(initialTab) {
+        if (initialTab == "requests") {
+            activeSection = "requests"
+            onTabHandled()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        AdminAlertNotifier.ensureChannel(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
 
     fun triggerUpdateCheck(isManual: Boolean) {
         if (isCheckingUpdate) return
@@ -97,37 +136,63 @@ fun DashboardScreen(onLogout: () -> Unit) {
 
     LaunchedEffect(Unit) {
         triggerUpdateCheck(false)
-        repository.observeAllTransactions().collectLatest { list ->
-            if (previousCount != -1 && list.size > previousCount) {
-                try {
-                    val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100)
-                    tone.startTone(ToneGenerator.TONE_PROP_BEEP, 250)
-                    val vibrator = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                        val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-                        vm.defaultVibrator
+
+        // 1. Real-time Payments, Bookings & Renewals
+        launch {
+            repository.observeAllTransactions().collectLatest { list ->
+                if (previousCount != -1 && list.size > previousCount) {
+                    val latest = list.firstOrNull()
+                    val title = if (latest?.isBooking == true) {
+                        "🆕 New ₹300 Connection Booking"
+                    } else if (latest?.isRenewal == true) {
+                        "♻️ New Plan Renewal"
                     } else {
-                        @Suppress("DEPRECATION")
-                        context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                        "💰 New Payment Received"
                     }
-                    vibrator.vibrate(
-                        android.os.VibrationEffect.createOneShot(
-                            300,
-                            android.os.VibrationEffect.DEFAULT_AMPLITUDE
-                        )
+                    val alert = if (latest != null) {
+                        "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
+                    } else {
+                        "New transaction received in real time!"
+                    }
+                    AdminAlertNotifier.notifyTransaction(
+                        context = context,
+                        title = title,
+                        body = alert,
+                        notificationKey = latest?.id ?: System.currentTimeMillis().toString()
                     )
-                } catch (_: Exception) {
+                    newAlertMessage = "$title • $alert"
+                    Toast.makeText(context, "$title: $alert", Toast.LENGTH_LONG).show()
                 }
-                val latest = list.firstOrNull()
-                val alert = if (latest != null) {
-                    "New Payment/Booking: ₹${latest.amount.toInt()} from ${latest.customerName}"
-                } else {
-                    "New transaction received in real time!"
-                }
-                newAlertMessage = alert
-                Toast.makeText(context, alert, Toast.LENGTH_LONG).show()
+                previousCount = list.size
+                transactions = list
             }
-            previousCount = list.size
-            transactions = list
+        }
+
+        // 2. Real-time Customer Service Requests (Address, Wi-Fi Password, MAC Reset)
+        launch {
+            repository.observeServiceRequests().collect { update ->
+                serviceRequests = update.items
+                update.newlyAdded.forEach { req ->
+                    AdminAlertNotifier.notifyServiceRequest(context, req)
+                    newAlertMessage = "${req.notificationTitle} • ${req.notificationBody}"
+                    Toast.makeText(
+                        context,
+                        "${req.notificationTitle}: ${req.notificationBody}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        // 3. Real-time Customer Activities (Login, Booking, Renewal, etc.)
+        launch {
+            repository.observeCustomerActivities().collect { update ->
+                customerActivities = update.items
+                update.newlyAdded.forEach { act ->
+                    AdminAlertNotifier.notifyCustomerActivity(context, act)
+                    newAlertMessage = "📌 ${act.displayTitle} • ${act.displayBody}"
+                }
+            }
         }
     }
 
@@ -156,6 +221,9 @@ fun DashboardScreen(onLogout: () -> Unit) {
     }
     val successfulCount = remember(transactions) {
         transactions.count { it.isPaid }
+    }
+    val pendingServiceRequestsCount = remember(serviceRequests) {
+        serviceRequests.count { !it.isCompleted }
     }
 
     val filteredTransactions = remember(transactions, searchQuery, selectedFilter, selectedMode) {
@@ -265,14 +333,16 @@ fun DashboardScreen(onLogout: () -> Unit) {
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = { showAddDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("add_payment_button"),
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text("Add Payment", fontWeight = FontWeight.SemiBold) }
-            )
+            if (activeSection == "payments") {
+                ExtendedFloatingActionButton(
+                    onClick = { showAddDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("add_payment_button"),
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("Add Payment", fontWeight = FontWeight.SemiBold) }
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -320,6 +390,169 @@ fun DashboardScreen(onLogout: () -> Unit) {
                 }
             }
 
+            // Primary Section Switcher Tabs
+            item(key = "section_tabs") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { activeSection = "payments" }
+                            .testTag("tab_payments"),
+                        color = if (activeSection == "payments")
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Payments,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (activeSection == "payments")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Payments & UTR",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (activeSection == "payments")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { activeSection = "requests" }
+                            .testTag("tab_requests_activity"),
+                        color = if (activeSection == "requests")
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SupportAgent,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (activeSection == "requests")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Requests",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                color = if (activeSection == "requests")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (pendingServiceRequestsCount > 0) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.error,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "$pendingServiceRequestsCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeSection == "requests") {
+                item(key = "req_search_bar") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Search customer, ID, address, Wi-Fi...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("requests_search_input"),
+                        shape = RoundedCornerShape(14.dp),
+                        singleLine = true
+                    )
+                }
+
+                customerRequestsAndActivityItems(
+                    requests = serviceRequests,
+                    activities = customerActivities,
+                    searchQuery = searchQuery,
+                    requestFilter = requestFilter,
+                    completingIds = completingRequestIds,
+                    onFilterChange = { requestFilter = it },
+                    onMarkCompleted = { req ->
+                        scope.launch {
+                            completingRequestIds = completingRequestIds + req.id
+                            val res = repository.markServiceRequestCompleted(req.id)
+                            completingRequestIds = completingRequestIds - req.id
+                            if (res.isSuccess) {
+                                Toast.makeText(
+                                    context,
+                                    "Request marked Completed! Customer notified live.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Update failed: ${res.exceptionOrNull()?.message}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                )
+            } else {
             // Summary Cards Grid (2x2 Mobile-Fit)
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -543,6 +776,7 @@ fun DashboardScreen(onLogout: () -> Unit) {
                         }
                     )
                 }
+            }
             }
         }
     }

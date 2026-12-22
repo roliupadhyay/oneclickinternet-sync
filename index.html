@@ -136,31 +136,100 @@
                 </div>
             </div>
 
-            <!-- Search Input -->
-            <div class="w-full">
-                <input type="text" id="searchInput" oninput="renderFeed()" placeholder="Search Name, Mobile, UTR, Service, or User ID..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+            <!-- Primary Portal Mode Tabs -->
+            <div class="grid grid-cols-2 gap-2.5">
+                <button id="portalTabPayments" onclick="setPortalTab('payments')" class="px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition">
+                    <span>💰</span>
+                    <span class="truncate">Payments & UTR</span>
+                </button>
+                <button id="portalTabRequests" onclick="setPortalTab('requests')" class="px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-2 transition">
+                    <span>🛎️</span>
+                    <span class="truncate">Customer Requests & Live Activity</span>
+                    <span id="pendingRequestsBadge" class="hidden bg-red-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">0</span>
+                </button>
             </div>
 
-            <!-- Category Filter Selection -->
-            <div class="space-y-2">
+            <!-- PAYMENTS & TRANSACTIONS SECTION -->
+            <div id="paymentsSection" class="space-y-4">
+                <!-- Search Input -->
+                <div class="w-full">
+                    <input type="text" id="searchInput" oninput="renderFeed()" placeholder="Search Name, Mobile, UTR, Service, or User ID..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Category Filter Selection -->
+                <div class="space-y-2">
+                    <div class="flex items-center space-x-2 overflow-x-auto no-scrollbar pb-0.5">
+                        <button onclick="setFilter('All')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white" data-filter="All">All Activities</button>
+                        <button onclick="setFilter('payments')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="payments">Payments & UTR</button>
+                        <button onclick="setFilter('bookings')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="bookings">₹300 Bookings</button>
+                        <button onclick="setFilter('renewals')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="renewals">Renewals</button>
+                        <button onclick="setFilter('customers')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="customers">Customers</button>
+                        <button onclick="setFilter('tickets')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="tickets">Support Tickets</button>
+                    </div>
+                </div>
+
+                <!-- Transaction & Event Feed -->
+                <div class="space-y-2.5">
+                    <div class="flex justify-between items-center">
+                        <h2 id="feedHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Real-Time Multi-Collection Alert Feed</h2>
+                        <span class="text-[11px] text-emerald-400 flex items-center shrink-0"><span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse mr-1.5"></span> (default) DB Live</span>
+                    </div>
+                    <div id="transactionFeed" class="space-y-2.5">
+                        <!-- Dynamic Feed Items -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- CUSTOMER REQUESTS & LIVE ACTIVITY SECTION -->
+            <div id="requestsSection" class="hidden space-y-4">
+                <!-- Requests Summary Counters -->
+                <div class="grid grid-cols-3 gap-2.5 sm:gap-4">
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Pending Requests</p>
+                        <h3 id="reqPendingCount" class="text-lg sm:text-xl font-bold mt-1 text-amber-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Completed</p>
+                        <h3 id="reqCompletedCount" class="text-lg sm:text-xl font-bold mt-1 text-emerald-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Live Activities</p>
+                        <h3 id="activityTotalCount" class="text-lg sm:text-xl font-bold mt-1 text-blue-400">0</h3>
+                    </div>
+                </div>
+
+                <!-- Requests Search -->
+                <div class="w-full">
+                    <input type="text" id="requestSearchInput" oninput="renderRequestsAndActivity()" placeholder="Search customer, user ID, mobile, new address, or Wi-Fi password..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Request Filters -->
                 <div class="flex items-center space-x-2 overflow-x-auto no-scrollbar pb-0.5">
-                    <button onclick="setFilter('All')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white" data-filter="All">All Activities</button>
-                    <button onclick="setFilter('payments')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="payments">Payments & UTR</button>
-                    <button onclick="setFilter('bookings')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="bookings">₹300 Bookings</button>
-                    <button onclick="setFilter('renewals')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="renewals">Renewals</button>
-                    <button onclick="setFilter('customers')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="customers">Customers</button>
-                    <button onclick="setFilter('tickets')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="tickets">Support Tickets</button>
+                    <button onclick="setRequestFilter('All')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white" data-req-filter="All">All</button>
+                    <button onclick="setRequestFilter('Pending')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="Pending">Pending</button>
+                    <button onclick="setRequestFilter('Completed')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="Completed">Completed</button>
+                    <button onclick="setRequestFilter('address')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="address">🏠 Address</button>
+                    <button onclick="setRequestFilter('wifi')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="wifi">🔑 Wi-Fi</button>
+                    <button onclick="setRequestFilter('mac')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="mac">🔄 MAC Reset</button>
+                    <button onclick="setRequestFilter('activity')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="activity">📌 Activity</button>
                 </div>
-            </div>
 
-            <!-- Transaction & Event Feed -->
-            <div class="space-y-2.5">
-                <div class="flex justify-between items-center">
-                    <h2 id="feedHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Real-Time Multi-Collection Alert Feed</h2>
-                    <span class="text-[11px] text-emerald-400 flex items-center shrink-0"><span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse mr-1.5"></span> (default) DB Live</span>
+                <!-- Incoming Service Requests -->
+                <div id="serviceRequestsWrapper" class="space-y-2.5">
+                    <div class="flex justify-between items-center">
+                        <h2 id="serviceRequestsHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Service Requests (0)</h2>
+                        <span class="text-[11px] text-emerald-400 flex items-center shrink-0"><span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse mr-1.5"></span> service_requests Live</span>
+                    </div>
+                    <div id="serviceRequestsFeed" class="space-y-2.5"></div>
                 </div>
-                <div id="transactionFeed" class="space-y-2.5">
-                    <!-- Dynamic Feed Items -->
+
+                <!-- Customer Activities Feed -->
+                <div id="customerActivitiesWrapper" class="space-y-2.5 pt-2">
+                    <div class="flex justify-between items-center">
+                        <h2 id="customerActivitiesHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Live Customer Activity (0)</h2>
+                        <span class="text-[11px] text-blue-400 font-mono">customer_activities</span>
+                    </div>
+                    <div id="customerActivitiesFeed" class="space-y-2"></div>
                 </div>
             </div>
         </main>
@@ -305,7 +374,21 @@
         db.settings({ experimentalForceLongPolling: true });
 
         let allTransactions = [];
+        let allServiceRequests = [];
+        let allCustomerActivities = [];
         let currentFilter = 'All';
+        let currentPortalTab = 'payments';
+        let currentRequestFilter = 'All';
+        let listenersInitialized = false;
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
+        }
 
         window.addEventListener('DOMContentLoaded', () => {
             document.getElementById('loginVersionBadge').innerText = `Version: ${INSTALLED_VERSION_LABEL}`;
@@ -507,6 +590,10 @@
 
         function triggerAlert(title, message) {
             playAlertSound();
+            if (navigator.vibrate) {
+                try { navigator.vibrate([350, 150, 350, 150, 450]); } catch (e) {}
+            }
+
             const banner = document.getElementById('alertBanner');
             document.getElementById('alertBannerTitle').innerText = title;
             document.getElementById('alertBannerText').innerText = message;
@@ -515,8 +602,19 @@
             setTimeout(() => {
                 banner.classList.remove('translate-y-0', 'opacity-100');
                 banner.classList.add('translate-y-[-200%]', 'opacity-0');
-            }, 6000);
+            }, 6500);
 
+            // 1. Native Android Lock-Screen Notification bridge (sound + vibration + WakeLock)
+            if (window.AndroidNotifier && typeof window.AndroidNotifier.showLockScreenNotification === 'function') {
+                try {
+                    window.AndroidNotifier.showLockScreenNotification(String(title), String(message), 'admin_sync_alerts');
+                    return;
+                } catch (e) {
+                    console.warn('AndroidNotifier error:', e);
+                }
+            }
+
+            // 2. Capacitor LocalNotifications fallback
             if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LocalNotifications) {
                 window.Capacitor.Plugins.LocalNotifications.schedule({
                     notifications: [{
@@ -527,10 +625,286 @@
                         channelId: 'admin_sync_alerts'
                     }]
                 }).catch(e => console.warn('Local notifications error:', e));
+                return;
+            }
+
+            // 3. Web Notification API fallback for Website Operator Portal
+            if ('Notification' in window && Notification.permission === 'granted') {
+                try {
+                    new Notification(title, { body: message, icon: './logo.jpg' });
+                } catch (e) {}
             }
         }
 
+        function requestWebNotificationPermission() {
+            if ('Notification' in window && Notification.permission === 'default') {
+                Notification.requestPermission().catch(() => {});
+            }
+            if (window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.LocalNotifications) {
+                window.Capacitor.Plugins.LocalNotifications.requestPermissions().catch(() => {});
+            }
+        }
+
+        function setPortalTab(tab) {
+            currentPortalTab = tab;
+            const payBtn = document.getElementById('portalTabPayments');
+            const reqBtn = document.getElementById('portalTabRequests');
+            const paySec = document.getElementById('paymentsSection');
+            const reqSec = document.getElementById('requestsSection');
+
+            if (tab === 'requests') {
+                paySec.classList.add('hidden');
+                reqSec.classList.remove('hidden');
+                payBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-2 transition';
+                reqBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition';
+                renderRequestsAndActivity();
+            } else {
+                reqSec.classList.add('hidden');
+                paySec.classList.remove('hidden');
+                payBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition';
+                reqBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-2 transition';
+            }
+        }
+
+        function setRequestFilter(filter) {
+            currentRequestFilter = filter;
+            document.querySelectorAll('.req-filter-btn').forEach(btn => {
+                if (btn.getAttribute('data-req-filter') === filter) {
+                    btn.className = 'req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white';
+                } else {
+                    btn.className = 'req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300';
+                }
+            });
+            renderRequestsAndActivity();
+        }
+
+        function normalizeServiceRequest(doc) {
+            const d = doc.data() || {};
+            const rawType = String(d.type || d.requestType || d.category || d.action || d.title || d.subject || '').trim();
+            const newAddress = String(d.newAddress || d.address || d.requestedAddress || d.updatedAddress || '').trim();
+            const newWifiPassword = String(d.newWifiPassword || d.wifiPassword || d.newPassword || d.password || d.requestedPassword || '').trim();
+            const lower = rawType.toLowerCase();
+
+            let reqKind = 'other';
+            if (lower.includes('address') || (newAddress && !lower)) reqKind = 'address';
+            else if (lower.includes('wifi') || lower.includes('password') || (newWifiPassword && !lower)) reqKind = 'wifi';
+            else if (lower.includes('mac')) reqKind = 'mac';
+
+            const customerName = String(d.customerName || d.name || d.fullName || d.userName || 'Customer').trim();
+            const userId = String(d.userId || d.customerId || d.uid || d.accountId || doc.id).trim();
+            const mobile = String(d.mobile || d.mobileNumber || d.phone || d.phoneNumber || '').trim();
+            const details = String(d.details || d.description || d.message || d.note || d.reason || d.value || '').trim();
+            const status = String(d.status || d.requestStatus || 'Pending').trim();
+            const timestamp = d.timestamp || d.createdAt || d.updatedAt || d.date || d.requestedAt || null;
+
+            let alertTitle = `📋 Service Request: ${rawType || 'Customer Request'}`;
+            let alertBody = `${customerName} (${userId}) submitted a request: ${details || rawType || 'View details'}`;
+            if (reqKind === 'address') {
+                alertTitle = '🏠 Address Update Request';
+                alertBody = `${customerName} (${userId}) requested new address: ${newAddress || details || 'Not specified'}`;
+            } else if (reqKind === 'wifi') {
+                alertTitle = '🔑 Wi-Fi Password Change Request';
+                alertBody = `${customerName} (${userId}) requested Wi-Fi Password: ${newWifiPassword || details || 'Not specified'}`;
+            } else if (reqKind === 'mac') {
+                alertTitle = '🔄 MAC Reset Request';
+                alertBody = `${customerName} (${userId} • ${mobile || 'N/A'}) requested MAC Address Reset`;
+            }
+
+            return {
+                id: doc.id,
+                kind: reqKind,
+                rawType,
+                customerName,
+                userId,
+                mobile,
+                newAddress,
+                newWifiPassword,
+                details,
+                status,
+                timestamp,
+                alertTitle,
+                alertBody,
+                isCompleted: ['completed', 'done', 'resolved'].includes(status.toLowerCase())
+            };
+        }
+
+        function normalizeCustomerActivity(doc) {
+            const d = doc.data() || {};
+            const activityType = String(d.type || d.activityType || d.action || d.event || d.category || 'Activity').trim();
+            const customerName = String(d.customerName || d.name || d.fullName || d.userName || 'Customer').trim();
+            const userId = String(d.userId || d.customerId || d.uid || d.accountId || '').trim();
+            const mobile = String(d.mobile || d.mobileNumber || d.phone || d.phoneNumber || '').trim();
+            const amount = Number(String(d.amount ?? d.price ?? d.total ?? 0).replace(/[^0-9.]/g, '')) || 0;
+            const description = String(d.description || d.message || d.details || d.note || d.info || '').trim();
+            const lower = activityType.toLowerCase();
+            let title = String(d.title || d.heading || d.label || d.summary || '').trim();
+            if (!title) {
+                if (lower.includes('login')) title = 'Customer Login';
+                else if (lower.includes('book')) title = 'New Booking';
+                else if (lower.includes('renew')) title = 'Plan Renewal';
+                else if (lower.includes('pay')) title = 'Payment Activity';
+                else if (lower.includes('address')) title = 'Address Update';
+                else if (lower.includes('wifi') || lower.includes('password')) title = 'Wi-Fi Password Request';
+                else if (lower.includes('mac')) title = 'MAC Reset Request';
+                else title = activityType;
+            }
+            return {
+                id: doc.id,
+                activityType,
+                title,
+                customerName,
+                userId,
+                mobile,
+                amount,
+                description,
+                timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || null
+            };
+        }
+
+        function renderRequestsAndActivity() {
+            const search = (document.getElementById('requestSearchInput')?.value || '').toLowerCase();
+            const pendingCount = allServiceRequests.filter(r => !r.isCompleted).length;
+            const completedCount = allServiceRequests.filter(r => r.isCompleted).length;
+
+            document.getElementById('reqPendingCount').innerText = pendingCount;
+            document.getElementById('reqCompletedCount').innerText = completedCount;
+            document.getElementById('activityTotalCount').innerText = allCustomerActivities.length;
+
+            const badge = document.getElementById('pendingRequestsBadge');
+            if (pendingCount > 0) {
+                badge.innerText = pendingCount;
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+
+            const reqWrapper = document.getElementById('serviceRequestsWrapper');
+            const actWrapper = document.getElementById('customerActivitiesWrapper');
+            reqWrapper.style.display = currentRequestFilter === 'activity' ? 'none' : 'block';
+            actWrapper.style.display = (currentRequestFilter === 'All' || currentRequestFilter === 'activity') ? 'block' : 'none';
+
+            const filteredReqs = allServiceRequests.filter(r => {
+                const matchesSearch = !search ||
+                    r.customerName.toLowerCase().includes(search) ||
+                    r.userId.toLowerCase().includes(search) ||
+                    r.mobile.toLowerCase().includes(search) ||
+                    r.newAddress.toLowerCase().includes(search) ||
+                    r.newWifiPassword.toLowerCase().includes(search) ||
+                    r.details.toLowerCase().includes(search);
+
+                let matchesFilter = true;
+                if (currentRequestFilter === 'Pending') matchesFilter = !r.isCompleted;
+                else if (currentRequestFilter === 'Completed') matchesFilter = r.isCompleted;
+                else if (['address', 'wifi', 'mac'].includes(currentRequestFilter)) matchesFilter = r.kind === currentRequestFilter;
+                return matchesSearch && matchesFilter;
+            });
+
+            document.getElementById('serviceRequestsHeading').innerText = `Service Requests (${filteredReqs.length})`;
+            const reqFeed = document.getElementById('serviceRequestsFeed');
+            if (filteredReqs.length === 0) {
+                reqFeed.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl text-center text-slate-500 text-xs">No matching service requests</div>`;
+            } else {
+                reqFeed.innerHTML = filteredReqs.map(r => {
+                    const dateStr = getTxDate(r).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                    let detailHtml = '';
+                    if (r.kind === 'address') {
+                        detailHtml = `<div class="text-[11px] text-slate-400">New Address Requested:</div><div class="text-xs font-semibold text-slate-100 mt-0.5">${escapeHtml(r.newAddress || r.details || 'Not specified')}</div>`;
+                    } else if (r.kind === 'wifi') {
+                        detailHtml = `<div class="text-[11px] text-slate-400">Requested Wi-Fi Password:</div><div class="text-xs font-bold font-mono text-orange-300 mt-0.5">${escapeHtml(r.newWifiPassword || r.details || 'Not specified')}</div>`;
+                    } else if (r.kind === 'mac') {
+                        detailHtml = `<div class="text-xs font-semibold text-purple-300">MAC Address Reset requested for this account</div>`;
+                    } else {
+                        detailHtml = `<div class="text-xs text-slate-200">${escapeHtml(r.details || r.rawType || 'Service request submitted')}</div>`;
+                    }
+
+                    const safeId = escapeHtml(r.id);
+                    return `
+                        <div class="bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-2xl space-y-2.5">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="font-bold text-sm text-slate-100">${escapeHtml(r.alertTitle)}</div>
+                                    <div class="text-xs text-slate-400 mt-0.5">${escapeHtml(r.customerName)} • <b class="text-slate-200">${escapeHtml(r.userId)}</b>${r.mobile ? ` • ${escapeHtml(r.mobile)}` : ''}</div>
+                                </div>
+                                <span class="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase ${r.isCompleted ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}">${r.isCompleted ? 'COMPLETED' : 'PENDING'}</span>
+                            </div>
+                            <div class="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3">
+                                ${detailHtml}
+                            </div>
+                            <div class="flex items-center justify-between pt-1 gap-2">
+                                <span class="text-[10px] text-slate-500">${escapeHtml(dateStr)}</span>
+                                ${!r.isCompleted ? `
+                                    <button type="button" data-complete-id="${safeId}" onclick="markServiceRequestCompleted(this.getAttribute('data-complete-id'), this)" class="bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md transition">
+                                        ✅ Mark Completed
+                                    </button>
+                                ` : `
+                                    <span class="text-xs text-emerald-400 font-semibold">✓ Completed & Synced</span>
+                                `}
+                            </div>
+                        </div>
+                    `;
+                }).join('');
+            }
+
+            const filteredActs = allCustomerActivities.filter(a => {
+                if (!search) return true;
+                return a.customerName.toLowerCase().includes(search) ||
+                    a.userId.toLowerCase().includes(search) ||
+                    a.title.toLowerCase().includes(search) ||
+                    a.description.toLowerCase().includes(search) ||
+                    a.mobile.toLowerCase().includes(search);
+            });
+
+            document.getElementById('customerActivitiesHeading').innerText = `Live Customer Activity (${filteredActs.length})`;
+            const actFeed = document.getElementById('customerActivitiesFeed');
+            if (filteredActs.length === 0) {
+                actFeed.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-6 rounded-2xl text-center text-slate-500 text-xs">No customer activities yet</div>`;
+            } else {
+                actFeed.innerHTML = filteredActs.map(a => {
+                    const dateStr = getTxDate(a).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                    const detail = a.description || (a.amount > 0 ? `Amount: ₹${a.amount}` : a.mobile ? `Mobile: ${a.mobile}` : a.title);
+                    return `
+                        <div class="bg-slate-900 border border-slate-800 p-3 rounded-2xl flex items-start justify-between gap-2">
+                            <div class="min-w-0">
+                                <div class="flex items-center flex-wrap gap-1.5">
+                                    <span class="font-bold text-xs text-slate-100">${escapeHtml(a.title)}</span>
+                                    <span class="text-[10px] bg-blue-500/15 text-blue-300 px-2 py-0.5 rounded font-mono uppercase">${escapeHtml(a.activityType)}</span>
+                                </div>
+                                <div class="text-xs text-slate-300 mt-0.5">${escapeHtml(a.customerName)}${a.userId ? ` (${escapeHtml(a.userId)})` : ''} • ${escapeHtml(detail)}</div>
+                                <div class="text-[10px] text-slate-500 mt-1">${escapeHtml(dateStr)}</div>
+                            </div>
+                            ${a.amount > 0 ? `<div class="shrink-0 text-sm font-bold text-emerald-400">₹${a.amount}</div>` : ''}
+                        </div>
+                    `;
+                }).join('');
+            }
+        }
+
+        function markServiceRequestCompleted(id, btnEl) {
+            if (!id) return;
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.innerText = 'Updating...';
+            }
+            db.collection('service_requests').doc(id).update({
+                status: 'Completed',
+                completedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                completedBy: 'oneclicknet'
+            }).then(() => {
+                // UI refreshes automatically via onSnapshot
+            }).catch(err => {
+                if (btnEl) {
+                    btnEl.disabled = false;
+                    btnEl.innerText = '✅ Mark Completed';
+                }
+                alert('Error updating status: ' + err.message);
+            });
+        }
+
         function initListeners() {
+            if (listenersInitialized) return;
+            listenersInitialized = true;
+            requestWebNotificationPermission();
+
             const collections = ['payments', 'bookings', 'renewals', 'customers', 'tickets'];
             const dataMap = { payments: {}, bookings: {}, renewals: {}, customers: {}, tickets: {} };
             const loadedInitial = { payments: false, bookings: false, renewals: false, customers: false, tickets: false };
@@ -567,6 +941,46 @@
                 }, err => {
                     console.error(`Firestore error on ${col}:`, err);
                 });
+            });
+
+            // Real-time listener for service_requests (Address Update, Wi-Fi Password Change, MAC Reset)
+            let reqInitialized = false;
+            db.collection('service_requests').onSnapshot(snapshot => {
+                snapshot.docChanges().forEach(change => {
+                    if (reqInitialized && change.type === 'added') {
+                        const req = normalizeServiceRequest(change.doc);
+                        triggerAlert(req.alertTitle, req.alertBody);
+                    }
+                });
+                const list = [];
+                snapshot.forEach(doc => list.push(normalizeServiceRequest(doc)));
+                list.sort((a, b) => (getTxDate(b).getTime()) - (getTxDate(a).getTime()));
+                allServiceRequests = list;
+                reqInitialized = true;
+                renderRequestsAndActivity();
+            }, err => {
+                console.error('Firestore error on service_requests:', err);
+            });
+
+            // Real-time listener for customer_activities (Login, Booking, Renewal, etc.)
+            let actInitialized = false;
+            db.collection('customer_activities').onSnapshot(snapshot => {
+                snapshot.docChanges().forEach(change => {
+                    if (actInitialized && change.type === 'added') {
+                        const act = normalizeCustomerActivity(change.doc);
+                        const idPart = act.userId ? ` (${act.userId})` : '';
+                        const detail = act.description || (act.amount > 0 ? `₹${act.amount}` : act.mobile || act.title);
+                        triggerAlert(`📌 ${act.title}`, `${act.customerName}${idPart} • ${detail}`);
+                    }
+                });
+                const list = [];
+                snapshot.forEach(doc => list.push(normalizeCustomerActivity(doc)));
+                list.sort((a, b) => (getTxDate(b).getTime()) - (getTxDate(a).getTime()));
+                allCustomerActivities = list;
+                actInitialized = true;
+                renderRequestsAndActivity();
+            }, err => {
+                console.error('Firestore error on customer_activities:', err);
             });
         }
 

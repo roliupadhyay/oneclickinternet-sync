@@ -10,5 +10,20 @@ service cloud.firestore {
     match /renewals/{renewalId} {
       allow read, write: if true;
     }
+    match /service_requests/{requestId} {
+      allow read, write: if true;
+    }
+    match /customer_activities/{activityId} {
+      allow read, write: if true;
+    }
+    match /customers/{customerId} {
+      allow read, write: if true;
+    }
+    match /tickets/{ticketId} {
+      allow read, write: if true;
+    }
+    match /app_config/{docId} {
+      allow read, write: if true;
+    }
   }
 }
