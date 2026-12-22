@@ -30,6 +30,10 @@
             scrollbar-width: none;
         }
         @media print {
+            @page {
+                size: A4 portrait;
+                margin: 10mm;
+            }
             body * {
                 visibility: hidden !important;
             }
@@ -778,6 +782,41 @@
         function isTxPaid(t) {
             const s = String(t.status || '').toLowerCase();
             return ['paid', 'active', 'success', 'completed', 'verified'].includes(s);
+        }
+
+        function convertIndianWords(num) {
+            if (!num) return 'Zero';
+            const ones = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+                'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+            const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+            const twoDigits = (n) => n === 0 ? '' : (n < 20 ? ones[n] : tens[Math.floor(n / 10)] + (n % 10 ? ' ' + ones[n % 10] : ''));
+            const threeDigits = (n) => {
+                const h = Math.floor(n / 100), r = n % 100;
+                return [h > 0 ? ones[h] + ' Hundred' : '', twoDigits(r)].filter(Boolean).join(' ');
+            };
+            const parts = [];
+            let n = Math.floor(num);
+            const crore = Math.floor(n / 10000000); n %= 10000000;
+            const lakh = Math.floor(n / 100000); n %= 100000;
+            const thousand = Math.floor(n / 1000);
+            const hundred = n % 1000;
+            if (crore > 0) parts.push(convertIndianWords(crore) + ' Crore');
+            if (lakh > 0) parts.push(twoDigits(lakh) + ' Lakh');
+            if (thousand > 0) parts.push(twoDigits(thousand) + ' Thousand');
+            if (hundred > 0) parts.push(threeDigits(hundred));
+            return parts.join(' ').trim();
+        }
+
+        function amountInWords(amount) {
+            const val = Number(amount || 0);
+            if (!(val > 0)) return 'Rupees Zero Only';
+            const totalPaise = Math.round(val * 100);
+            const rupees = Math.floor(totalPaise / 100);
+            const paise = totalPaise % 100;
+            const rWords = convertIndianWords(rupees);
+            return paise > 0
+                ? `Rupees ${rWords} and ${convertIndianWords(paise)} Paise Only`
+                : `Rupees ${rWords} Only`;
         }
 
         function normalizeDoc(doc, col) {
@@ -1644,63 +1683,90 @@
             const validity = getInvoiceValidity(t);
             const paid = isTxPaid(t);
             const amtFormatted = '₹' + Number(t.amount || 0).toLocaleString('en-IN');
+            const amtWords = amountInWords(t.amount);
             const refId = t.utrId || t.id || invNo;
             const desc = t.description && t.description.toLowerCase() !== t.planType.toLowerCase()
                 ? `${t.planType} — ${t.description}`
                 : t.planType;
 
             document.getElementById('invoicePrintArea').innerHTML = `
-                <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200">
+                <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b-2 border-[#0284C7]">
                     <div>
                         <h2 class="text-base sm:text-lg font-extrabold text-[#0F172A] tracking-tight">ONECLICK INTERNET BROADBAND SERVICES</h2>
-                        <p class="text-xs text-slate-600 mt-0.5">High-Speed FTTH Fiber &amp; IPTV • Kalyan East, Maharashtra - 421306</p>
+                        <p class="text-xs text-slate-600 mt-0.5">Kalyan East - 421306 • High-Speed FTTH Fiber &amp; IPTV</p>
                         <p class="text-xs text-slate-600">Helpline: <b class="text-[#0F172A]">+91 7208749934</b> • <span class="text-[#0284C7] font-semibold">oneclickinternetbroadbandservices.com</span></p>
                     </div>
-                    <span class="px-3 py-1 rounded-full text-xs font-extrabold border ${paid ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-amber-50 text-amber-700 border-amber-300'}">${paid ? 'PAID' : escapeHtml(String(t.status || 'PENDING').toUpperCase())}</span>
+                    <div class="text-right">
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7] mb-1">Standard A4 Official Receipt</div>
+                        <span class="inline-block px-3 py-1 rounded-full text-xs font-extrabold border ${paid ? 'bg-emerald-50 text-emerald-700 border-emerald-400' : 'bg-amber-50 text-amber-700 border-amber-400'}">${paid ? 'PAID' : escapeHtml(String(t.status || 'PENDING').toUpperCase())}</span>
+                    </div>
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
-                        <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Invoice Details</div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">Receipt / Invoice No.</span><b class="text-[#0F172A]">${escapeHtml(invNo)}</b></div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">Billing Date &amp; Time</span><span class="text-[#0F172A] text-right">${escapeHtml(dateStr)}</span></div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">Payment Mode</span><b class="text-[#0F172A]">${escapeHtml(t.paymentMethod)}</b></div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">Transaction / Ref ID</span><span class="text-[#0F172A] font-mono text-[11px] break-all text-right">${escapeHtml(refId)}</span></div>
+                    <div class="bg-white border border-slate-400 rounded-lg overflow-hidden">
+                        <div class="bg-[#F0F9FF] border-b border-slate-400 px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Billed To</div>
+                        <div class="p-3.5 space-y-1.5">
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">Customer Name</span><b class="text-[#0F172A] text-right">${escapeHtml(t.customerName)}</b></div>
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">User ID</span><span class="text-[#0F172A] font-mono">${escapeHtml(t.userId || '-')}</span></div>
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">Mobile Number</span><span class="text-[#0F172A]">${escapeHtml(t.mobileNumber || '-')}</span></div>
+                            <div class="flex justify-between gap-2"><span class="text-slate-500 shrink-0">Full Address</span><span class="text-[#0F172A] text-right">${escapeHtml(addr)}</span></div>
+                        </div>
                     </div>
-                    <div class="bg-white border border-slate-200 rounded-xl p-3.5 space-y-1.5">
-                        <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Billed To</div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">Customer Name</span><b class="text-[#0F172A] text-right">${escapeHtml(t.customerName)}</b></div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">User ID</span><span class="text-[#0F172A] font-mono">${escapeHtml(t.userId || '-')}</span></div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500">Mobile Number</span><span class="text-[#0F172A]">${escapeHtml(t.mobileNumber || '-')}</span></div>
-                        <div class="flex justify-between gap-2"><span class="text-slate-500 shrink-0">Full Address</span><span class="text-[#0F172A] text-right">${escapeHtml(addr)}</span></div>
+                    <div class="bg-slate-50 border border-slate-400 rounded-lg overflow-hidden">
+                        <div class="bg-[#F0F9FF] border-b border-slate-400 px-3.5 py-2 text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Invoice Details</div>
+                        <div class="p-3.5 space-y-1.5">
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">Receipt / Invoice No.</span><b class="text-[#0F172A]">${escapeHtml(invNo)}</b></div>
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">Billing Date &amp; Time</span><span class="text-[#0F172A] text-right">${escapeHtml(dateStr)}</span></div>
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">Payment Mode</span><b class="text-[#0F172A]">${escapeHtml(t.paymentMethod)}</b></div>
+                            <div class="flex justify-between gap-2"><span class="text-slate-500">Transaction / Ref ID</span><span class="text-[#0F172A] font-mono text-[11px] break-all text-right">${escapeHtml(refId)}</span></div>
+                        </div>
                     </div>
                 </div>
 
-                <div class="border border-slate-300 rounded-xl overflow-hidden">
-                    <table class="w-full text-xs">
-                        <thead class="bg-[#F0F9FF] border-b border-[#0284C7] text-[#0F172A]">
+                <div class="border border-slate-400 rounded-lg overflow-hidden">
+                    <table class="w-full text-xs border-collapse">
+                        <thead class="bg-[#F0F9FF] border-b border-slate-400 text-[#0F172A]">
                             <tr>
-                                <th class="text-left px-3.5 py-2.5 font-bold">Plan / Service Description</th>
-                                <th class="text-left px-3 py-2.5 font-bold">Speed / Validity</th>
-                                <th class="text-right px-3.5 py-2.5 font-bold">Amount</th>
+                                <th class="text-left px-3.5 py-2.5 font-bold border-r border-slate-300">Plan / Service Description</th>
+                                <th class="text-left px-3.5 py-2.5 font-bold border-r border-slate-300">Speed / Validity</th>
+                                <th class="text-right px-3.5 py-2.5 font-bold">Amount (INR)</th>
                             </tr>
                         </thead>
-                        <tbody class="divide-y divide-slate-200 text-[#0F172A]">
+                        <tbody class="divide-y divide-slate-300 text-[#0F172A]">
                             <tr>
-                                <td class="px-3.5 py-3 font-bold">${escapeHtml(desc)}</td>
-                                <td class="px-3.5 py-3 text-slate-600">${escapeHtml(validity)}</td>
+                                <td class="px-3.5 py-3 font-bold border-r border-slate-300">${escapeHtml(desc)}</td>
+                                <td class="px-3.5 py-3 text-slate-600 border-r border-slate-300">${escapeHtml(validity)}</td>
                                 <td class="px-3.5 py-3 text-right font-bold">${escapeHtml(amtFormatted)}</td>
                             </tr>
                             <tr>
-                                <td colspan="2" class="px-3.5 py-2 text-slate-600">GST: Not Applicable (No Extra GST)</td>
+                                <td class="px-3.5 py-2 text-slate-600 border-r border-slate-300">GST (Taxation): Not Applicable (No Extra GST)</td>
+                                <td class="px-3.5 py-2 text-slate-600 border-r border-slate-300">Exempt</td>
                                 <td class="px-3.5 py-2 text-right text-slate-600">₹0</td>
                             </tr>
-                            <tr class="bg-[#F0F9FF] border-t border-[#0284C7]">
-                                <td colspan="2" class="px-3.5 py-3 font-extrabold text-sm text-[#0F172A]">TOTAL AMOUNT</td>
+                            <tr class="bg-[#F0F9FF] border-t border-slate-400">
+                                <td colspan="2" class="px-3.5 py-3 font-extrabold text-sm text-[#0F172A] border-r border-slate-300">GRAND TOTAL (No Extra GST)</td>
                                 <td class="px-3.5 py-3 text-right font-extrabold text-base text-[#0284C7]">${escapeHtml(amtFormatted)}</td>
                             </tr>
                         </tbody>
                     </table>
+                </div>
+
+                <div class="bg-slate-50 border border-slate-400 rounded-lg px-3.5 py-2.5 text-xs">
+                    <span class="text-slate-500">Amount in Words:</span>
+                    <b class="text-[#0F172A] ml-1">${escapeHtml(amtWords)}</b>
+                </div>
+
+                <div class="flex flex-wrap items-end justify-between gap-4 pt-2">
+                    <div class="text-[11px] text-slate-600 space-y-0.5">
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Declaration &amp; Support</div>
+                        <p>• All plans carry No Extra GST.</p>
+                        <p>• Helpline: +91 7208749934 (Kalyan East - 421306)</p>
+                    </div>
+                    <div class="border border-slate-400 rounded-lg px-5 py-2.5 text-center bg-white ml-auto">
+                        <div class="text-[10px] font-semibold text-slate-700">For OneClick Internet Broadband Services</div>
+                        <div class="h-6 border-b border-slate-400 w-36 mx-auto mb-1"></div>
+                        <div class="text-[11px] font-bold text-[#0F172A]">Authorised Signatory</div>
+                    </div>
                 </div>
 
                 <div class="pt-3 border-t border-slate-200 text-center text-[11px] text-slate-500">
@@ -1742,10 +1808,11 @@
                 `Customer: ${t.customerName} (${t.userId})`,
                 `Service: ${t.planType}${t.description ? ' - ' + t.description : ''}`,
                 `Validity: ${getInvoiceValidity(t)}`,
-                `Total Amount: ₹${Number(t.amount || 0).toLocaleString('en-IN')} (No Extra GST)`,
+                `Grand Total: ₹${Number(t.amount || 0).toLocaleString('en-IN')} (No Extra GST)`,
+                `Amount in Words: ${amountInWords(t.amount)}`,
                 `Payment Mode: ${t.paymentMethod} | Status: ${isTxPaid(t) ? 'PAID' : t.status}`,
                 `Ref ID: ${t.utrId || t.id || invNo}`,
-                'Kalyan East, Maharashtra - 421306 | +91 7208749934',
+                'Kalyan East - 421306 | Helpline: +91 7208749934',
                 'oneclickinternetbroadbandservices.com'
             ].join('\n');
             const url = waPhone
@@ -1760,165 +1827,222 @@
                 : idOrTx;
             if (!t) return;
             const { jsPDF } = window.jspdf;
-            const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+            // Strictly Standard A4 Size: 210mm x 297mm (595 x 842 pt)
+            const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
             const invNo = getInvoiceNo(t);
             const dateStr = getTxDate(t).toLocaleString('en-IN');
             const addr = getInvoiceAddress(t);
             const validity = getInvoiceValidity(t);
             const paid = isTxPaid(t);
             const refId = String(t.utrId || t.id || invNo);
+            const amtWords = amountInWords(t.amount);
             const desc = t.description && t.description.toLowerCase() !== t.planType.toLowerCase()
                 ? `${t.planType} - ${t.description}`
                 : t.planType;
 
-            // Crisp pure white background (#FFFFFF) — never dark-mode ink-heavy headers
+            // Crisp pure white A4 background (#FFFFFF) & outer frame
             doc.setFillColor(255, 255, 255);
             doc.rect(0, 0, 210, 297, 'F');
-            doc.setDrawColor(226, 232, 240);
-            doc.roundedRect(10, 10, 190, 277, 3, 3, 'S');
-            doc.setFillColor(2, 132, 199); // #0284C7 accent strip
-            doc.rect(10, 10, 190, 2.5, 'F');
+            doc.setDrawColor(203, 213, 225);
+            doc.rect(8, 8, 194, 281, 'S');
+            doc.setFillColor(2, 132, 199); // #0284C7 corporate letterhead bar
+            doc.rect(8, 8, 194, 2.5, 'F');
 
-            // Header
-            doc.setTextColor(15, 23, 42); // #0F172A
+            // 1. Top Letterhead
+            doc.setTextColor(15, 23, 42);
             doc.setFontSize(14);
             doc.setFont('helvetica', 'bold');
-            doc.text('ONECLICK INTERNET BROADBAND SERVICES', 16, 26);
+            doc.text('ONECLICK INTERNET BROADBAND SERVICES', 14, 21);
+
+            doc.setTextColor(2, 132, 199);
+            doc.setFontSize(8.5);
+            doc.text('OFFICIAL PAYMENT RECEIPT', 196, 20, { align: 'right' });
 
             doc.setFontSize(8.5);
             doc.setFont('helvetica', 'normal');
             doc.setTextColor(71, 85, 105);
-            doc.text('High-Speed FTTH Fiber & IPTV | Kalyan East, Maharashtra - 421306', 16, 32);
-            doc.text('Helpline: +91 7208749934', 16, 37);
+            doc.text('Kalyan East - 421306  |  High-Speed FTTH Fiber & IPTV', 14, 27);
+            doc.text('Kalyan East, Maharashtra - 421306  |  Helpline: +91 7208749934  |', 14, 32);
             doc.setTextColor(2, 132, 199);
             doc.setFont('helvetica', 'bold');
-            doc.text('oneclickinternetbroadbandservices.com', 56, 37);
+            doc.text('oneclickinternetbroadbandservices.com', 108, 32);
 
-            // PAID / status badge
+            doc.setDrawColor(2, 132, 199);
+            doc.setLineWidth(0.5);
+            doc.line(14, 36, 196, 36);
+            doc.setLineWidth(0.2);
+
+            // Invoice Title & Green PAID Badge
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(12);
+            doc.setFont('helvetica', 'bold');
+            doc.text('TAX / SERVICE INVOICE', 14, 45);
+
             const badgeText = paid ? 'PAID' : String(t.status || 'PENDING').toUpperCase();
             doc.setFillColor(paid ? 236 : 255, paid ? 253 : 251, paid ? 245 : 235);
-            doc.setDrawColor(paid ? 110 : 252, paid ? 231 : 211, paid ? 183 : 77);
-            doc.roundedRect(166, 20, 28, 9, 4, 4, 'FD');
+            doc.setDrawColor(paid ? 16 : 245, paid ? 185 : 158, paid ? 129 : 11);
+            doc.roundedRect(168, 39, 28, 8.5, 4, 4, 'FD');
             doc.setTextColor(paid ? 4 : 180, paid ? 120 : 83, paid ? 87 : 9);
             doc.setFontSize(9);
             doc.setFont('helvetica', 'bold');
-            doc.text(badgeText, 180, 26, { align: 'center' });
+            doc.text(badgeText, 182, 44.7, { align: 'center' });
 
-            // Divider
-            doc.setDrawColor(203, 213, 225);
-            doc.line(16, 43, 194, 43);
-
-            // Title
-            doc.setTextColor(15, 23, 42);
-            doc.setFontSize(12);
-            doc.setFont('helvetica', 'bold');
-            doc.text('OFFICIAL PAYMENT RECEIPT / INVOICE', 16, 52);
-
-            // Two-column cards: Invoice Meta + Billed To
-            doc.setFillColor(248, 250, 252);
-            doc.setDrawColor(203, 213, 225);
-            doc.roundedRect(16, 57, 86, 46, 2, 2, 'FD');
+            // 2. Two-Column Section: Billed To (Left) & Invoice Details (Right)
+            const boxY = 51;
+            const boxH = 48;
             doc.setFillColor(255, 255, 255);
-            doc.roundedRect(108, 57, 86, 46, 2, 2, 'FD');
+            doc.setDrawColor(148, 163, 184);
+            doc.rect(14, boxY, 88, boxH, 'FD');
+            doc.setFillColor(248, 250, 252);
+            doc.rect(108, boxY, 88, boxH, 'FD');
+
+            doc.setFillColor(240, 249, 255);
+            doc.rect(14, boxY, 88, 8, 'FD');
+            doc.rect(108, boxY, 88, 8, 'FD');
 
             doc.setTextColor(2, 132, 199);
             doc.setFontSize(8);
             doc.setFont('helvetica', 'bold');
-            doc.text('INVOICE DETAILS', 20, 64);
-            doc.text('BILLED TO', 112, 64);
+            doc.text('BILLED TO', 18, boxY + 5.5);
+            doc.text('INVOICE DETAILS', 112, boxY + 5.5);
 
-            doc.setFontSize(8.5);
+            doc.setFontSize(8.2);
             doc.setTextColor(100, 116, 139);
             doc.setFont('helvetica', 'normal');
-            doc.text('Invoice / Receipt No.:', 20, 71);
-            doc.text('Billing Date & Time:', 20, 79);
-            doc.text('Payment Mode:', 20, 87);
-            doc.text('Transaction / Ref ID:', 20, 95);
+            doc.text('Customer Name:', 18, boxY + 15);
+            doc.text('User ID / Acct:', 18, boxY + 23);
+            doc.text('Mobile No.:', 18, boxY + 31);
+            doc.text('Address:', 18, boxY + 39);
 
             doc.setTextColor(15, 23, 42);
             doc.setFont('helvetica', 'bold');
-            doc.text(invNo, 54, 71);
+            doc.text(String(t.customerName || 'Customer').slice(0, 28), 44, boxY + 15);
             doc.setFont('helvetica', 'normal');
-            doc.text(String(dateStr).slice(0, 26), 54, 79);
-            doc.setFont('helvetica', 'bold');
-            doc.text(String(t.paymentMethod || 'UPI'), 54, 87);
-            doc.setFont('helvetica', 'normal');
-            doc.text(refId.slice(0, 24), 54, 95);
+            doc.text(String(t.userId || '-').slice(0, 26), 44, boxY + 23);
+            doc.text(String(t.mobileNumber || '-'), 44, boxY + 31);
+            doc.text(doc.splitTextToSize(addr, 55).slice(0, 2), 44, boxY + 39);
 
             doc.setTextColor(100, 116, 139);
-            doc.text('Customer Name:', 112, 71);
-            doc.text('User ID:', 112, 79);
-            doc.text('Mobile:', 112, 87);
-            doc.text('Address:', 112, 95);
+            doc.text('Invoice No.:', 112, boxY + 15);
+            doc.text('Date & Time:', 112, boxY + 23);
+            doc.text('Pay Mode:', 112, boxY + 31);
+            doc.text('Txn / Ref ID:', 112, boxY + 39);
 
             doc.setTextColor(15, 23, 42);
             doc.setFont('helvetica', 'bold');
-            doc.text(String(t.customerName || 'Customer').slice(0, 28), 137, 71);
+            doc.text(invNo, 136, boxY + 15);
             doc.setFont('helvetica', 'normal');
-            doc.text(String(t.userId || '-').slice(0, 26), 137, 79);
-            doc.text(String(t.mobileNumber || '-'), 137, 87);
-            doc.text(doc.splitTextToSize(addr, 54).slice(0, 2), 137, 95);
-
-            // Itemized Table
-            doc.setFillColor(240, 249, 255); // #F0F9FF
-            doc.rect(16, 114, 178, 10, 'F');
-            doc.setDrawColor(2, 132, 199);
-            doc.line(16, 114, 194, 114);
-            doc.line(16, 124, 194, 124);
-
-            doc.setTextColor(15, 23, 42);
-            doc.setFontSize(9);
+            doc.text(String(dateStr).slice(0, 25), 136, boxY + 23);
             doc.setFont('helvetica', 'bold');
-            doc.text('Plan / Service Description', 20, 120.5);
-            doc.text('Speed / Validity Period', 112, 120.5);
-            doc.text('Amount (INR)', 190, 120.5, { align: 'right' });
-
-            const descLines = doc.splitTextToSize(String(desc || 'Broadband Service'), 86);
-            const rowHeight = Math.max(12, descLines.length * 5 + 6);
-            doc.setTextColor(15, 23, 42);
-            doc.setFont('helvetica', 'bold');
-            doc.text(descLines, 20, 131);
+            doc.text(String(t.paymentMethod || 'UPI'), 136, boxY + 31);
             doc.setFont('helvetica', 'normal');
-            doc.text(doc.splitTextToSize(String(validity), 46).slice(0, 2), 112, 131);
-            doc.setFont('helvetica', 'bold');
-            doc.text(`Rs. ${Number(t.amount || 0).toLocaleString('en-IN')}`, 190, 131, { align: 'right' });
+            doc.text(refId.slice(0, 24), 136, boxY + 39);
 
-            let y = 124 + rowHeight;
-            doc.setDrawColor(226, 232, 240);
-            doc.line(16, y, 194, y);
-            y += 8;
-
-            doc.setFont('helvetica', 'normal');
-            doc.setTextColor(71, 85, 105);
-            doc.text('GST: Not Applicable (No Extra GST)', 20, y);
-            doc.text('Rs. 0', 190, y, { align: 'right' });
-            y += 6;
+            // 3. Bordered Table with No Extra GST + Grand Total
+            const tTop = 107;
+            const col2 = 122;
+            const col3 = 166;
+            const tRight = 196;
 
             doc.setFillColor(240, 249, 255);
-            doc.rect(16, y, 178, 12, 'F');
-            doc.setDrawColor(2, 132, 199);
-            doc.line(16, y, 194, y);
-            doc.line(16, y + 12, 194, y + 12);
+            doc.setDrawColor(148, 163, 184);
+            doc.rect(14, tTop, tRight - 14, 10, 'FD');
 
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(8.8);
+            doc.setFont('helvetica', 'bold');
+            doc.text('Plan / Service Description', 18, tTop + 6.5);
+            doc.text('Speed / Validity', col2 + 3, tTop + 6.5);
+            doc.text('Amount (INR)', tRight - 4, tTop + 6.5, { align: 'right' });
+
+            const descLines = doc.splitTextToSize(String(desc || 'Broadband Service'), 98);
+            const valLines = doc.splitTextToSize(String(validity), 38).slice(0, 3);
+            const rowHeight = Math.max(14, Math.max(descLines.length, valLines.length) * 5 + 8);
+            const itemBottom = tTop + 10 + rowHeight;
+
+            doc.setTextColor(15, 23, 42);
+            doc.setFont('helvetica', 'bold');
+            doc.text(descLines, 18, tTop + 17);
+            doc.setFont('helvetica', 'normal');
+            doc.text(valLines, col2 + 3, tTop + 17);
+            doc.setFont('helvetica', 'bold');
+            doc.text(`Rs. ${Number(t.amount || 0).toLocaleString('en-IN')}`, tRight - 4, tTop + 17, { align: 'right' });
+
+            // GST Row
+            const gstBottom = itemBottom + 10;
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(71, 85, 105);
+            doc.text('GST (Taxation): Not Applicable (No Extra GST)', 18, itemBottom + 6.5);
+            doc.text('Exempt', col2 + 3, itemBottom + 6.5);
+            doc.text('Rs. 0', tRight - 4, itemBottom + 6.5, { align: 'right' });
+
+            // Grand Total Row
+            const grandBottom = gstBottom + 12;
+            doc.setFillColor(240, 249, 255);
+            doc.rect(14, gstBottom, tRight - 14, 12, 'F');
             doc.setTextColor(15, 23, 42);
             doc.setFontSize(10.5);
             doc.setFont('helvetica', 'bold');
-            doc.text('TOTAL AMOUNT', 20, y + 7.5);
+            doc.text('GRAND TOTAL (No Extra GST)', 18, gstBottom + 8);
             doc.setTextColor(2, 132, 199);
             doc.setFontSize(12);
-            doc.text(`Rs. ${Number(t.amount || 0).toLocaleString('en-IN')}`, 190, y + 7.5, { align: 'right' });
+            doc.text(`Rs. ${Number(t.amount || 0).toLocaleString('en-IN')}`, tRight - 4, gstBottom + 8, { align: 'right' });
 
-            // Footer
+            // Draw full bordered table grid
+            doc.setDrawColor(148, 163, 184);
+            doc.rect(14, tTop, tRight - 14, grandBottom - tTop, 'S');
+            doc.line(14, itemBottom, tRight, itemBottom);
+            doc.line(14, gstBottom, tRight, gstBottom);
+            doc.line(col2, tTop, col2, gstBottom);
+            doc.line(col3, tTop, col3, grandBottom);
+
+            // 4. Amount in Words Box
+            const wordsY = grandBottom + 5;
+            const wordsLines = doc.splitTextToSize(amtWords, 138).slice(0, 2);
+            const wordsH = 8 + wordsLines.length * 5;
+            doc.setFillColor(248, 250, 252);
+            doc.setDrawColor(148, 163, 184);
+            doc.rect(14, wordsY, tRight - 14, wordsH, 'FD');
+            doc.setFontSize(8.2);
+            doc.setTextColor(100, 116, 139);
+            doc.setFont('helvetica', 'normal');
+            doc.text('Amount in Words:', 18, wordsY + 6.5);
+            doc.setTextColor(15, 23, 42);
+            doc.setFont('helvetica', 'bold');
+            doc.text(wordsLines, 48, wordsY + 6.5);
+
+            // 5. Authorised Signatory & Footer
+            const sigY = 238;
+            doc.setTextColor(2, 132, 199);
+            doc.setFontSize(8);
+            doc.setFont('helvetica', 'bold');
+            doc.text('DECLARATION & SUPPORT', 14, sigY + 5);
+            doc.setTextColor(71, 85, 105);
+            doc.setFont('helvetica', 'normal');
+            doc.text('• All broadband plans carry No Extra GST.', 14, sigY + 11);
+            doc.text('• Support: +91 7208749934 (Kalyan East - 421306)', 14, sigY + 16);
+            doc.text('• Portal: oneclickinternetbroadbandservices.com', 14, sigY + 21);
+
+            doc.setFillColor(255, 255, 255);
+            doc.setDrawColor(148, 163, 184);
+            doc.rect(128, sigY, 68, 24, 'FD');
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(8);
+            doc.setFont('helvetica', 'bold');
+            doc.text('For OneClick Internet Broadband Services', 162, sigY + 5.5, { align: 'center' });
+            doc.line(138, sigY + 16, 186, sigY + 16);
+            doc.text('Authorised Signatory', 162, sigY + 21, { align: 'center' });
+
             doc.setDrawColor(226, 232, 240);
-            doc.line(16, 260, 194, 260);
+            doc.line(14, 270, 196, 270);
             doc.setTextColor(15, 23, 42);
             doc.setFontSize(8.5);
             doc.setFont('helvetica', 'bold');
-            doc.text('This is a computer-generated official receipt from OneClick Internet Broadband Services.', 105, 267, { align: 'center' });
+            doc.text('This is a computer-generated official receipt from OneClick Internet Broadband Services.', 105, 276, { align: 'center' });
             doc.setTextColor(100, 116, 139);
-            doc.setFontSize(8);
+            doc.setFontSize(7.8);
             doc.setFont('helvetica', 'normal');
-            doc.text('Kalyan East, Maharashtra - 421306  |  Helpline: +91 7208749934  |  oneclickinternetbroadbandservices.com', 105, 273, { align: 'center' });
+            doc.text('Kalyan East, Maharashtra - 421306  |  Helpline: +91 7208749934  |  oneclickinternetbroadbandservices.com', 105, 282, { align: 'center' });
 
             doc.save(`OneClick_Invoice_${invNo}.pdf`);
         }

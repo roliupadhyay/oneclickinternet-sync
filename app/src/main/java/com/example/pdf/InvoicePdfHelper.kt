@@ -30,11 +30,13 @@ import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToLong
 
 object InvoicePdfHelper {
-    private const val PAGE_WIDTH = 595 // A4 pt
-    private const val PAGE_HEIGHT = 842 // A4 pt
-    private const val MARGIN = 36f
+    // Strictly Standard A4 Size: 595 x 842 points (210mm x 297mm at 72 DPI)
+    private const val PAGE_WIDTH = 595
+    private const val PAGE_HEIGHT = 842
+    private const val MARGIN = 32f
 
     private val COLOR_BG_WHITE = Color.parseColor("#FFFFFF")
     private val COLOR_TEXT_DARK = Color.parseColor("#0F172A")
@@ -44,13 +46,14 @@ object InvoicePdfHelper {
     private val COLOR_ACCENT_TINT = Color.parseColor("#F0F9FF")
     private val COLOR_CARD_BG = Color.parseColor("#F8FAFC")
     private val COLOR_BORDER = Color.parseColor("#CBD5E1")
+    private val COLOR_BORDER_DARK = Color.parseColor("#94A3B8")
     private val COLOR_BORDER_LIGHT = Color.parseColor("#E2E8F0")
     private val COLOR_PAID_TEXT = Color.parseColor("#047857")
     private val COLOR_PAID_BG = Color.parseColor("#ECFDF5")
-    private val COLOR_PAID_BORDER = Color.parseColor("#6EE7B7")
+    private val COLOR_PAID_BORDER = Color.parseColor("#10B981")
     private val COLOR_PENDING_TEXT = Color.parseColor("#B45309")
     private val COLOR_PENDING_BG = Color.parseColor("#FFFBEB")
-    private val COLOR_PENDING_BORDER = Color.parseColor("#FCD34D")
+    private val COLOR_PENDING_BORDER = Color.parseColor("#F59E0B")
 
     private val dateFormat = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US)
 
@@ -66,14 +69,78 @@ object InvoicePdfHelper {
         dateFormat.format(Date())
     }
 
+    fun amountInWords(amount: Double): String {
+        if (amount <= 0.0) return "Rupees Zero Only"
+        val totalPaise = (amount * 100.0).roundToLong()
+        val rupees = totalPaise / 100L
+        val paise = (totalPaise % 100L).toInt()
+        val rupeeWords = convertNumberToIndianWords(rupees)
+        return if (paise > 0) {
+            "Rupees $rupeeWords and ${convertNumberToIndianWords(paise.toLong())} Paise Only"
+        } else {
+            "Rupees $rupeeWords Only"
+        }
+    }
+
+    private fun convertNumberToIndianWords(number: Long): String {
+        if (number == 0L) return "Zero"
+        val ones = arrayOf(
+            "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine",
+            "Ten", "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen",
+            "Seventeen", "Eighteen", "Nineteen"
+        )
+        val tens = arrayOf(
+            "", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"
+        )
+
+        fun twoDigits(n: Int): String = when {
+            n == 0 -> ""
+            n < 20 -> ones[n]
+            else -> {
+                val t = tens[n / 10]
+                val o = ones[n % 10]
+                if (o.isEmpty()) t else "$t $o"
+            }
+        }
+
+        fun threeDigits(n: Int): String {
+            val h = n / 100
+            val rem = n % 100
+            return buildString {
+                if (h > 0) append("${ones[h]} Hundred")
+                if (rem > 0) {
+                    if (isNotEmpty()) append(" ")
+                    append(twoDigits(rem))
+                }
+            }
+        }
+
+        val parts = mutableListOf<String>()
+        var n = number
+        val crores = (n / 10_000_000L).toInt()
+        n %= 10_000_000L
+        val lakhs = (n / 100_000L).toInt()
+        n %= 100_000L
+        val thousands = (n / 1_000L).toInt()
+        val hundreds = (n % 1_000L).toInt()
+
+        if (crores > 0) parts.add("${convertNumberToIndianWords(crores.toLong())} Crore")
+        if (lakhs > 0) parts.add("${twoDigits(lakhs)} Lakh")
+        if (thousands > 0) parts.add("${twoDigits(thousands)} Thousand")
+        if (hundreds > 0) parts.add(threeDigits(hundreds))
+
+        return parts.joinToString(" ").trim()
+    }
+
     fun generateInvoicePdf(context: Context, item: TransactionItem): Result<File> {
         return try {
             val document = PdfDocument()
+            // Strictly A4: 595 x 842 pt (210mm x 297mm)
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
             val page = document.startPage(pageInfo)
             val canvas = page.canvas
 
-            drawInvoicePage(canvas, item)
+            drawCorporateA4Invoice(canvas, item)
 
             document.finishPage(page)
 
@@ -90,34 +157,32 @@ object InvoicePdfHelper {
         }
     }
 
-    private fun drawInvoicePage(canvas: Canvas, item: TransactionItem) {
+    private fun drawCorporateA4Invoice(canvas: Canvas, item: TransactionItem) {
         val contentWidth = PAGE_WIDTH - MARGIN * 2
 
-        // Crisp pure white background (#FFFFFF)
+        // Crisp #FFFFFF White Background
         val bgPaint = Paint().apply { color = COLOR_BG_WHITE; style = Paint.Style.FILL }
         canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), bgPaint)
 
-        // Subtle outer invoice frame
-        val framePaint = Paint().apply {
-            color = COLOR_BORDER_LIGHT
+        // Outer Corporate A4 Frame
+        val outerBorderPaint = Paint().apply {
+            color = COLOR_BORDER
             style = Paint.Style.STROKE
-            strokeWidth = 1f
+            strokeWidth = 1.1f
         }
-        canvas.drawRoundRect(RectF(20f, 20f, PAGE_WIDTH - 20f, PAGE_HEIGHT - 20f), 8f, 8f, framePaint)
+        canvas.drawRect(18f, 18f, PAGE_WIDTH - 18f, PAGE_HEIGHT - 18f, outerBorderPaint)
 
-        // Top #0284C7 accent strip (never dark-mode ink-heavy header)
-        val accentBarPaint = Paint().apply { color = COLOR_ACCENT_BLUE; style = Paint.Style.FILL }
-        canvas.drawRect(20f, 20f, PAGE_WIDTH - 20f, 26f, accentBarPaint)
+        // Top #0284C7 Letterhead Accent Strip
+        val accentPaint = Paint().apply { color = COLOR_ACCENT_BLUE; style = Paint.Style.FILL }
+        canvas.drawRect(18f, 18f, PAGE_WIDTH - 18f, 24f, accentPaint)
 
-        var y = 60f
-
-        // Brand Header
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // Typography Paints
+        val letterheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_DARK
             textSize = 15.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val letterheadSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_MUTED
             textSize = 9.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
@@ -127,52 +192,14 @@ object InvoicePdfHelper {
             textSize = 9.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-
-        canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", MARGIN, y, titlePaint)
-
-        // Status Badge (PAID / PENDING / FAILED) on right
-        val badgeText = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT)
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (item.isPaid) COLOR_PAID_TEXT else COLOR_PENDING_TEXT
-            textSize = 10f
+        val docTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_TEXT_DARK
+            textSize = 12.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        val badgeWidth = badgePaint.measureText(badgeText) + 28f
-        val badgeRect = RectF(PAGE_WIDTH - MARGIN - badgeWidth, y - 16f, PAGE_WIDTH - MARGIN, y + 8f)
-        val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (item.isPaid) COLOR_PAID_BG else COLOR_PENDING_BG
-            style = Paint.Style.FILL
-        }
-        val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (item.isPaid) COLOR_PAID_BORDER else COLOR_PENDING_BORDER
-            style = Paint.Style.STROKE
-            strokeWidth = 1f
-        }
-        canvas.drawRoundRect(badgeRect, 12f, 12f, badgeFill)
-        canvas.drawRoundRect(badgeRect, 12f, 12f, badgeStroke)
-        canvas.drawText(
-            badgeText,
-            badgeRect.left + (badgeRect.width() - badgePaint.measureText(badgeText)) / 2f,
-            badgeRect.centerY() + 3.5f,
-            badgePaint
-        )
-
-        y += 16f
-        canvas.drawText("High-Speed FTTH Fiber & IPTV • Kalyan East, Maharashtra - 421306", MARGIN, y, subtitlePaint)
-        y += 14f
-        canvas.drawText("Helpline: +91 7208749934", MARGIN, y, subtitlePaint)
-        val helplineWidth = subtitlePaint.measureText("Helpline: +91 7208749934  •  ")
-        canvas.drawText(" • ", MARGIN + subtitlePaint.measureText("Helpline: +91 7208749934"), y, subtitlePaint)
-        canvas.drawText("oneclickinternetbroadbandservices.com", MARGIN + helplineWidth, y, linkPaint)
-
-        y += 16f
-        val dividerPaint = Paint().apply { color = COLOR_BORDER; strokeWidth = 1f }
-        canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, dividerPaint)
-
-        y += 22f
         val sectionTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_ACCENT_BLUE
-            textSize = 9.5f
+            textSize = 9f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -180,206 +207,303 @@ object InvoicePdfHelper {
             textSize = 8.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
-        val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val valueBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_DARK
-            textSize = 10f
+            textSize = 9.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         val valueNormalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_DARK
-            textSize = 9.5f
+            textSize = 9.2f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
 
-        // Heading
-        val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_TEXT_DARK
-            textSize = 13f
+        // 1. TOP LETTERHEAD: ONECLICK INTERNET BROADBAND SERVICES • Kalyan East - 421306
+        var y = 52f
+        canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", MARGIN, y, letterheadPaint)
+
+        // Right-aligned Tax/Payment Receipt Label
+        val tagRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_ACCENT_BLUE
+            textSize = 9.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        canvas.drawText("OFFICIAL PAYMENT RECEIPT", PAGE_WIDTH - MARGIN, y - 2f, tagRightPaint)
+
+        y += 15f
+        canvas.drawText("Kalyan East - 421306  •  High-Speed FTTH Fiber & IPTV", MARGIN, y, letterheadSubPaint)
+        y += 13f
+        val linePrefix = "Kalyan East, Maharashtra - 421306  •  Helpline: +91 7208749934  •  "
+        canvas.drawText(linePrefix, MARGIN, y, letterheadSubPaint)
+        canvas.drawText("oneclickinternetbroadbandservices.com", MARGIN + letterheadSubPaint.measureText(linePrefix), y, linkPaint)
+
+        y += 14f
+        val dividerPaint = Paint().apply { color = COLOR_ACCENT_BLUE; strokeWidth = 1.5f }
+        canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, dividerPaint)
+
+        // Invoice Header Strip + Status Badge
+        y += 22f
+        canvas.drawText("TAX / SERVICE INVOICE", MARGIN, y, docTitlePaint)
+        val badgeText = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT)
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (item.isPaid) COLOR_PAID_TEXT else COLOR_PENDING_TEXT
+            textSize = 10f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        canvas.drawText("OFFICIAL PAYMENT RECEIPT / INVOICE", MARGIN, y, headingPaint)
-        y += 14f
-
-        // Two-column top cards: Invoice Meta + Billed To
-        val cardGap = 14f
-        val colWidth = (contentWidth - cardGap) / 2f
-        val cardTop = y
-        val cardHeight = 132f
-
-        // Left Card: Invoice Meta
-        val metaRect = RectF(MARGIN, cardTop, MARGIN + colWidth, cardTop + cardHeight)
-        val cardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_CARD_BG; style = Paint.Style.FILL }
-        val cardStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_BORDER
-            style = Paint.Style.STROKE
-            strokeWidth = 0.8f
+        val badgeW = badgeTextPaint.measureText(badgeText) + 28f
+        val badgeRect = RectF(PAGE_WIDTH - MARGIN - badgeW, y - 16f, PAGE_WIDTH - MARGIN, y + 6f)
+        val badgeFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (item.isPaid) COLOR_PAID_BG else COLOR_PENDING_BG
+            style = Paint.Style.FILL
         }
-        canvas.drawRoundRect(metaRect, 6f, 6f, cardFill)
-        canvas.drawRoundRect(metaRect, 6f, 6f, cardStroke)
+        val badgeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (item.isPaid) COLOR_PAID_BORDER else COLOR_PENDING_BORDER
+            style = Paint.Style.STROKE
+            strokeWidth = 1.1f
+        }
+        canvas.drawRoundRect(badgeRect, 11f, 11f, badgeFill)
+        canvas.drawRoundRect(badgeRect, 11f, 11f, badgeStroke)
+        canvas.drawText(
+            badgeText,
+            badgeRect.left + (badgeRect.width() - badgeTextPaint.measureText(badgeText)) / 2f,
+            badgeRect.centerY() + 3.5f,
+            badgeTextPaint
+        )
 
-        var my = cardTop + 18f
-        canvas.drawText("INVOICE DETAILS", metaRect.left + 12f, my, sectionTitlePaint)
-        my += 18f
-        drawMetaRow(canvas, metaRect.left + 12f, my, "Invoice / Receipt No.", item.displayInvoiceNo, labelPaint, valuePaint)
-        my += 26f
-        drawMetaRow(canvas, metaRect.left + 12f, my, "Billing Date & Time", formatDate(item), labelPaint, valueNormalPaint)
-        my += 26f
-        drawMetaRow(canvas, metaRect.left + 12f, my, "Payment Mode", item.paymentMethod, labelPaint, valuePaint)
-        my += 26f
+        // 2. TWO-COLUMN SECTION: BILLED TO (Left) & INVOICE DETAILS (Right)
+        y += 16f
+        val colGap = 14f
+        val colWidth = (contentWidth - colGap) / 2f
+        val boxTop = y
+        val boxHeight = 136f
+
+        val cardBgPaint = Paint().apply { color = COLOR_CARD_BG; style = Paint.Style.FILL }
+        val cardWhitePaint = Paint().apply { color = COLOR_BG_WHITE; style = Paint.Style.FILL }
+        val boxBorderPaint = Paint().apply {
+            color = COLOR_BORDER_DARK
+            style = Paint.Style.STROKE
+            strokeWidth = 0.9f
+        }
+        val boxHeaderFill = Paint().apply { color = COLOR_ACCENT_TINT; style = Paint.Style.FILL }
+
+        // Left Column: Billed To
+        val leftRect = RectF(MARGIN, boxTop, MARGIN + colWidth, boxTop + boxHeight)
+        canvas.drawRect(leftRect, cardWhitePaint)
+        canvas.drawRect(MARGIN, boxTop, MARGIN + colWidth, boxTop + 24f, boxHeaderFill)
+        canvas.drawRect(leftRect, boxBorderPaint)
+        canvas.drawLine(MARGIN, boxTop + 24f, MARGIN + colWidth, boxTop + 24f, boxBorderPaint)
+        canvas.drawText("BILLED TO", MARGIN + 10f, boxTop + 15.5f, sectionTitlePaint)
+
+        var ly = boxTop + 40f
+        drawMetaRow(canvas, MARGIN + 10f, ly, "Customer Name", trimToWidth(item.customerName, valueBoldPaint, colWidth - 20f), labelPaint, valueBoldPaint)
+        ly += 25f
+        drawMetaRow(canvas, MARGIN + 10f, ly, "User ID / Account", trimToWidth(item.userId.ifBlank { "-" }, valueNormalPaint, colWidth - 20f), labelPaint, valueNormalPaint)
+        ly += 25f
+        drawMetaRow(canvas, MARGIN + 10f, ly, "Mobile Number", item.mobileNumber.ifBlank { "-" }, labelPaint, valueNormalPaint)
+        ly += 25f
+        canvas.drawText("Installation / Billing Address", MARGIN + 10f, ly, labelPaint)
+        val addrLines = wrapText(item.displayAddress, valueNormalPaint, colWidth - 20f).take(2)
+        var ay = ly + 11f
+        addrLines.forEach { line ->
+            canvas.drawText(line, MARGIN + 10f, ay, valueNormalPaint)
+            ay += 11f
+        }
+
+        // Right Column: Invoice Details
+        val rightLeft = MARGIN + colWidth + colGap
+        val rightRect = RectF(rightLeft, boxTop, PAGE_WIDTH - MARGIN, boxTop + boxHeight)
+        canvas.drawRect(rightRect, cardBgPaint)
+        canvas.drawRect(rightLeft, boxTop, PAGE_WIDTH - MARGIN, boxTop + 24f, boxHeaderFill)
+        canvas.drawRect(rightRect, boxBorderPaint)
+        canvas.drawLine(rightLeft, boxTop + 24f, PAGE_WIDTH - MARGIN, boxTop + 24f, boxBorderPaint)
+        canvas.drawText("INVOICE DETAILS", rightLeft + 10f, boxTop + 15.5f, sectionTitlePaint)
+
+        var ry = boxTop + 40f
+        drawMetaRow(canvas, rightLeft + 10f, ry, "Invoice / Receipt No.", item.displayInvoiceNo, labelPaint, valueBoldPaint)
+        ry += 25f
+        drawMetaRow(canvas, rightLeft + 10f, ry, "Billing Date & Time", formatDate(item), labelPaint, valueNormalPaint)
+        ry += 25f
+        drawMetaRow(canvas, rightLeft + 10f, ry, "Payment Mode", item.paymentMethod, labelPaint, valueBoldPaint)
+        ry += 25f
         drawMetaRow(
             canvas,
-            metaRect.left + 12f,
-            my,
+            rightLeft + 10f,
+            ry,
             "Transaction / Ref ID",
-            trimToWidth(item.displayRefId, valueNormalPaint, colWidth - 24f),
+            trimToWidth(item.displayRefId, valueNormalPaint, colWidth - 20f),
             labelPaint,
             valueNormalPaint
         )
 
-        // Right Card: Billed To
-        val billRect = RectF(MARGIN + colWidth + cardGap, cardTop, PAGE_WIDTH - MARGIN, cardTop + cardHeight)
-        val whiteCardFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_BG_WHITE; style = Paint.Style.FILL }
-        canvas.drawRoundRect(billRect, 6f, 6f, whiteCardFill)
-        canvas.drawRoundRect(billRect, 6f, 6f, cardStroke)
+        // 3. BORDERED ITEMIZED TABLE WITH NO EXTRA GST & GRAND TOTAL
+        y = boxTop + boxHeight + 22f
+        val tableTop = y
+        val col1X = MARGIN // Description
+        val col2X = MARGIN + 300f // Speed / Validity
+        val col3X = MARGIN + 432f // Amount
+        val tableRight = PAGE_WIDTH - MARGIN
 
-        var by = cardTop + 18f
-        canvas.drawText("BILLED TO", billRect.left + 12f, by, sectionTitlePaint)
-        by += 18f
-        drawMetaRow(canvas, billRect.left + 12f, by, "Customer Name", trimToWidth(item.customerName, valuePaint, colWidth - 24f), labelPaint, valuePaint)
-        by += 26f
-        drawMetaRow(canvas, billRect.left + 12f, by, "User ID", trimToWidth(item.userId.ifBlank { "-" }, valueNormalPaint, colWidth - 24f), labelPaint, valueNormalPaint)
-        by += 26f
-        drawMetaRow(canvas, billRect.left + 12f, by, "Mobile Number", item.mobileNumber.ifBlank { "-" }, labelPaint, valueNormalPaint)
-        by += 26f
-        canvas.drawText("Address", billRect.left + 12f, by, labelPaint)
-        val addressLines = wrapText(item.displayAddress, valueNormalPaint, colWidth - 24f).take(2)
-        var ay = by + 11f
-        addressLines.forEach { line ->
-            canvas.drawText(line, billRect.left + 12f, ay, valueNormalPaint)
-            ay += 11f
-        }
-
-        y = cardTop + cardHeight + 28f
-
-        // Itemized Table
-        val tableHeaderHeight = 30f
-        val tableHeaderRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + tableHeaderHeight)
-        val tintFill = Paint().apply { color = COLOR_ACCENT_TINT; style = Paint.Style.FILL }
-        canvas.drawRect(tableHeaderRect, tintFill)
-        val accentLinePaint = Paint().apply { color = COLOR_ACCENT_BLUE; strokeWidth = 1.5f }
-        canvas.drawLine(MARGIN, tableHeaderRect.top, PAGE_WIDTH - MARGIN, tableHeaderRect.top, accentLinePaint)
-        canvas.drawLine(MARGIN, tableHeaderRect.bottom, PAGE_WIDTH - MARGIN, tableHeaderRect.bottom, accentLinePaint)
-
-        val colDescX = MARGIN + 10f
-        val colValidityX = MARGIN + 295f
-        val colAmountRightX = PAGE_WIDTH - MARGIN - 10f
-
+        val thHeight = 28f
+        canvas.drawRect(col1X, tableTop, tableRight, tableTop + thHeight, boxHeaderFill)
         val thPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_DARK
-            textSize = 9.5f
+            textSize = 9.2f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        canvas.drawText("Plan / Service Description", colDescX, y + 19f, thPaint)
-        canvas.drawText("Speed / Validity Period", colValidityX, y + 19f, thPaint)
-        val amtHeader = "Amount (INR)"
-        canvas.drawText(amtHeader, colAmountRightX - thPaint.measureText(amtHeader), y + 19f, thPaint)
+        canvas.drawText("Plan / Service Description", col1X + 10f, tableTop + 18f, thPaint)
+        canvas.drawText("Speed / Validity", col2X + 8f, tableTop + 18f, thPaint)
+        val amtHead = "Amount (INR)"
+        canvas.drawText(amtHead, tableRight - 10f - thPaint.measureText(amtHead), tableTop + 18f, thPaint)
 
-        y += tableHeaderHeight
+        y = tableTop + thHeight
+        val descLines = wrapText(item.displayDescription, valueBoldPaint, 280f).take(4)
+        val valLines = wrapText(item.displayValidity, valueNormalPaint, 118f).take(3)
+        val lineCount = maxOf(descLines.size, valLines.size, 1)
+        val itemRowHeight = 20f + lineCount * 14f
 
-        // Item Row
-        val descLines = wrapText(item.displayDescription, valuePaint, 270f).take(4)
-        val validityLines = wrapText(item.displayValidity, valueNormalPaint, 130f).take(2)
-        val rowLinesCount = maxOf(descLines.size, validityLines.size, 1)
-        val rowHeight = 22f + rowLinesCount * 14f
-
-        val lightDivider = Paint().apply { color = COLOR_BORDER_LIGHT; strokeWidth = 0.8f }
-        var dy = y + 20f
+        var dy = y + 18f
         descLines.forEach { line ->
-            canvas.drawText(line, colDescX, dy, valuePaint)
+            canvas.drawText(line, col1X + 10f, dy, valueBoldPaint)
             dy += 14f
         }
-        var vy = y + 20f
-        validityLines.forEach { line ->
-            canvas.drawText(line, colValidityX, vy, valueNormalPaint)
+        var vy = y + 18f
+        valLines.forEach { line ->
+            canvas.drawText(line, col2X + 8f, vy, valueNormalPaint)
             vy += 14f
         }
-        val itemAmtText = formatInr(item.amount)
-        canvas.drawText(itemAmtText, colAmountRightX - valuePaint.measureText(itemAmtText), y + 20f, valuePaint)
+        val itemAmt = formatInr(item.amount)
+        canvas.drawText(itemAmt, tableRight - 10f - valueBoldPaint.measureText(itemAmt), y + 18f, valueBoldPaint)
 
-        y += rowHeight
-        canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, lightDivider)
+        val itemBottomY = y + itemRowHeight
 
-        // GST Row
-        val gstRowHeight = 30f
-        canvas.drawText("GST: Not Applicable (No Extra GST)", colDescX, y + 19f, subtitlePaint)
-        val zeroText = "₹0"
-        canvas.drawText(zeroText, colAmountRightX - subtitlePaint.measureText(zeroText), y + 19f, subtitlePaint)
-        y += gstRowHeight
-
-        // Total Row
-        val totalHeight = 38f
-        val totalRect = RectF(MARGIN, y, PAGE_WIDTH - MARGIN, y + totalHeight)
-        canvas.drawRect(totalRect, tintFill)
-        canvas.drawLine(MARGIN, totalRect.top, PAGE_WIDTH - MARGIN, totalRect.top, accentLinePaint)
-        canvas.drawLine(MARGIN, totalRect.bottom, PAGE_WIDTH - MARGIN, totalRect.bottom, accentLinePaint)
-
-        val totalLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_TEXT_DARK
-            textSize = 11.5f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        val totalValuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = COLOR_ACCENT_BLUE
-            textSize = 13f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        }
-        canvas.drawText("TOTAL AMOUNT PAID", colDescX, y + 24f, totalLabelPaint)
-        val totalText = formatInr(item.amount)
-        canvas.drawText(totalText, colAmountRightX - totalValuePaint.measureText(totalText), y + 24f, totalValuePaint)
-
-        y += totalHeight + 22f
-
-        // Payment Confirmation Note
-        val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        // GST Row: No Extra GST
+        val gstRowHeight = 28f
+        val gstBottomY = itemBottomY + gstRowHeight
+        val gstPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_MUTED
             textSize = 9f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
-        val noteText = if (item.isPaid) {
-            "Thank you! Payment of ${formatInr(item.amount)} received via ${item.paymentMethod} (Ref: ${item.displayRefId})."
-        } else {
-            "Status: ${item.status}. Total payable amount: ${formatInr(item.amount)} (No Extra GST)."
+        canvas.drawText("GST (Taxation): Not Applicable (No Extra GST)", col1X + 10f, itemBottomY + 18f, gstPaint)
+        canvas.drawText("Exempt", col2X + 8f, itemBottomY + 18f, gstPaint)
+        val zeroStr = "₹0"
+        canvas.drawText(zeroStr, tableRight - 10f - gstPaint.measureText(zeroStr), itemBottomY + 18f, gstPaint)
+
+        // Grand Total Row
+        val grandTotalHeight = 36f
+        val grandBottomY = gstBottomY + grandTotalHeight
+        canvas.drawRect(col1X, gstBottomY, tableRight, grandBottomY, boxHeaderFill)
+        val grandLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_TEXT_DARK
+            textSize = 11.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
-        wrapText(noteText, notePaint, contentWidth).forEach { line ->
-            canvas.drawText(line, MARGIN, y, notePaint)
+        val grandAmountPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_ACCENT_BLUE
+            textSize = 13.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        canvas.drawText("GRAND TOTAL (No Extra GST)", col1X + 10f, gstBottomY + 23f, grandLabelPaint)
+        val grandStr = formatInr(item.amount)
+        canvas.drawText(grandStr, tableRight - 10f - grandAmountPaint.measureText(grandStr), gstBottomY + 23f, grandAmountPaint)
+
+        // Draw Complete Table Grid Borders
+        canvas.drawRect(col1X, tableTop, tableRight, grandBottomY, boxBorderPaint)
+        canvas.drawLine(col1X, tableTop + thHeight, tableRight, tableTop + thHeight, boxBorderPaint)
+        canvas.drawLine(col1X, itemBottomY, tableRight, itemBottomY, boxBorderPaint)
+        canvas.drawLine(col1X, gstBottomY, tableRight, gstBottomY, boxBorderPaint)
+        // Column vertical borders
+        canvas.drawLine(col2X, tableTop, col2X, gstBottomY, boxBorderPaint)
+        canvas.drawLine(col3X, tableTop, col3X, grandBottomY, boxBorderPaint)
+
+        // 4. AMOUNT IN WORDS BOX
+        y = grandBottomY + 12f
+        val wordsLabel = "Amount in Words:"
+        val wordsText = amountInWords(item.amount)
+        val wordsLines = wrapText(wordsText, valueBoldPaint, contentWidth - 115f).take(2)
+        val wordsBoxHeight = 20f + maxOf(wordsLines.size, 1) * 14f
+        val wordsRect = RectF(MARGIN, y, tableRight, y + wordsBoxHeight)
+        canvas.drawRect(wordsRect, cardBgPaint)
+        canvas.drawRect(wordsRect, boxBorderPaint)
+        canvas.drawText(wordsLabel, MARGIN + 10f, y + 20f, labelPaint)
+        var wy = y + 20f
+        wordsLines.forEach { line ->
+            canvas.drawText(line, MARGIN + 96f, wy, valueBoldPaint)
+            wy += 14f
+        }
+
+        // Payment confirmation note below Amount in Words
+        y = wordsRect.bottom + 18f
+        val noteText = if (item.isPaid) {
+            "Received ${formatInr(item.amount)} (${wordsText}) via ${item.paymentMethod} • Ref ID: ${item.displayRefId}."
+        } else {
+            "Payment Status: ${item.status} • Total Payable: ${formatInr(item.amount)} (${wordsText})."
+        }
+        wrapText(noteText, letterheadSubPaint, contentWidth).take(2).forEach { line ->
+            canvas.drawText(line, MARGIN, y, letterheadSubPaint)
             y += 13f
         }
 
-        // Bottom Footer anchored near bottom of A4 page
-        val footerY = PAGE_HEIGHT - 68f
-        canvas.drawLine(MARGIN, footerY - 16f, PAGE_WIDTH - MARGIN, footerY - 16f, lightDivider)
+        // 5. AUTHORISED SIGNATORY & FOOTER (Anchored neatly near bottom of A4 page)
+        val sigSectionTop = PAGE_HEIGHT - 138f
+        val sigBoxWidth = 190f
+        val sigBoxLeft = PAGE_WIDTH - MARGIN - sigBoxWidth
+
+        // Left side: Terms / Receipt Declaration
+        canvas.drawText("DECLARATION & SUPPORT", MARGIN, sigSectionTop + 14f, sectionTitlePaint)
+        val declPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_TEXT_MUTED
+            textSize = 8.3f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+        canvas.drawText("• All broadband plans carry No Extra GST.", MARGIN, sigSectionTop + 29f, declPaint)
+        canvas.drawText("• Support: +91 7208749934 (Kalyan East)", MARGIN, sigSectionTop + 42f, declPaint)
+        canvas.drawText("• Portal: oneclickinternetbroadbandservices.com", MARGIN, sigSectionTop + 55f, declPaint)
+
+        // Right side: Authorised Signatory Block
+        val sigRect = RectF(sigBoxLeft, sigSectionTop, PAGE_WIDTH - MARGIN, sigSectionTop + 66f)
+        canvas.drawRect(sigRect, cardWhitePaint)
+        canvas.drawRect(sigRect, boxBorderPaint)
+        val sigHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_TEXT_DARK
+            textSize = 8.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val sigCenterX = sigRect.centerX()
+        canvas.drawText("For OneClick Internet Broadband Services", sigCenterX, sigSectionTop + 14f, sigHeaderPaint)
+        val sigLinePaint = Paint().apply { color = COLOR_BORDER_DARK; strokeWidth = 0.8f }
+        canvas.drawLine(sigBoxLeft + 24f, sigSectionTop + 44f, PAGE_WIDTH - MARGIN - 24f, sigSectionTop + 44f, sigLinePaint)
+        canvas.drawText("Authorised Signatory", sigCenterX, sigSectionTop + 57f, sigHeaderPaint)
+
+        // Bottom Footer Line
+        val footerLineY = PAGE_HEIGHT - 56f
+        val lightDivider = Paint().apply { color = COLOR_BORDER_LIGHT; strokeWidth = 0.9f }
+        canvas.drawLine(MARGIN, footerLineY, PAGE_WIDTH - MARGIN, footerLineY, lightDivider)
+
         val footerPrimaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_DARK
-            textSize = 9f
+            textSize = 8.8f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
         val footerSecondaryPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_SUBTLE
-            textSize = 8.5f
+            textSize = 8f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
             textAlign = Paint.Align.CENTER
         }
         canvas.drawText(
             "This is a computer-generated official receipt from OneClick Internet Broadband Services.",
             PAGE_WIDTH / 2f,
-            footerY,
+            footerLineY + 15f,
             footerPrimaryPaint
         )
         canvas.drawText(
             "Kalyan East, Maharashtra - 421306  •  Helpline: +91 7208749934  •  oneclickinternetbroadbandservices.com",
             PAGE_WIDTH / 2f,
-            footerY + 14f,
+            footerLineY + 28f,
             footerSecondaryPaint
         )
     }
@@ -414,7 +538,7 @@ object InvoicePdfHelper {
                 color = COLOR_TEXT_DARK
                 textSize = 8.2f
             }
-            val divider = Paint().apply { color = COLOR_BORDER_LIGHT; strokeWidth = 0.8f }
+            val divider = Paint().apply { color = COLOR_BORDER_DARK; strokeWidth = 0.8f }
             val accentLine = Paint().apply { color = COLOR_ACCENT_BLUE; strokeWidth = 1.2f }
             val tint = Paint().apply { color = COLOR_ACCENT_TINT; style = Paint.Style.FILL }
 
@@ -426,13 +550,14 @@ object InvoicePdfHelper {
                 val canvas = page.canvas
 
                 canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), bgPaint)
-                canvas.drawRect(20f, 20f, PAGE_WIDTH - 20f, 25f, accentBarPaint)
+                canvas.drawRect(18f, 18f, PAGE_WIDTH - 18f, PAGE_HEIGHT - 18f, divider)
+                canvas.drawRect(18f, 18f, PAGE_WIDTH - 18f, 24f, accentBarPaint)
 
-                var y = 52f
+                var y = 48f
                 canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", MARGIN, y, titlePaint)
                 y += 14f
                 canvas.drawText(
-                    "Collection & Billing Summary ($filterLabel) • Kalyan East, Maharashtra - 421306 • +91 7208749934",
+                    "Collection & Billing Summary ($filterLabel) • Kalyan East - 421306 • +91 7208749934",
                     MARGIN,
                     y,
                     subPaint
@@ -446,17 +571,18 @@ object InvoicePdfHelper {
                 )
                 y += 16f
 
-                // Header Row
-                canvas.drawRect(MARGIN, y, PAGE_WIDTH - MARGIN, y + 24f, tint)
-                canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, accentLine)
-                canvas.drawLine(MARGIN, y + 24f, PAGE_WIDTH - MARGIN, y + 24f, accentLine)
-                canvas.drawText("Invoice", MARGIN + 6f, y + 15f, thPaint)
-                canvas.drawText("Customer", MARGIN + 78f, y + 15f, thPaint)
-                canvas.drawText("Description", MARGIN + 195f, y + 15f, thPaint)
-                canvas.drawText("Mode", MARGIN + 365f, y + 15f, thPaint)
-                canvas.drawText("Amount", MARGIN + 418f, y + 15f, thPaint)
-                canvas.drawText("Status", MARGIN + 478f, y + 15f, thPaint)
-                y += 24f
+                // Bordered Header Row
+                val tTop = y
+                canvas.drawRect(MARGIN, tTop, PAGE_WIDTH - MARGIN, tTop + 24f, tint)
+                canvas.drawLine(MARGIN, tTop, PAGE_WIDTH - MARGIN, tTop, accentLine)
+                canvas.drawLine(MARGIN, tTop + 24f, PAGE_WIDTH - MARGIN, tTop + 24f, accentLine)
+                canvas.drawText("Invoice", MARGIN + 6f, tTop + 15f, thPaint)
+                canvas.drawText("Customer", MARGIN + 78f, tTop + 15f, thPaint)
+                canvas.drawText("Description", MARGIN + 195f, tTop + 15f, thPaint)
+                canvas.drawText("Mode", MARGIN + 365f, tTop + 15f, thPaint)
+                canvas.drawText("Amount", MARGIN + 418f, tTop + 15f, thPaint)
+                canvas.drawText("Status", MARGIN + 478f, tTop + 15f, thPaint)
+                y = tTop + 24f
 
                 rows.forEach { t ->
                     canvas.drawText(trimToWidth(t.displayInvoiceNo, cellPaint, 68f), MARGIN + 6f, y + 16f, cellPaint)
@@ -469,15 +595,19 @@ object InvoicePdfHelper {
                     canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, divider)
                 }
 
+                // Side borders of summary table
+                canvas.drawLine(MARGIN, tTop, MARGIN, y, divider)
+                canvas.drawLine(PAGE_WIDTH - MARGIN, tTop, PAGE_WIDTH - MARGIN, y, divider)
+
                 val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = COLOR_TEXT_SUBTLE
                     textSize = 8f
                     textAlign = Paint.Align.CENTER
                 }
                 canvas.drawText(
-                    "This is a computer-generated official receipt summary from OneClick Internet Broadband Services • Page ${pageIndex + 1} of ${chunks.size}",
+                    "Authorised Signatory — OneClick Internet Broadband Services • Standard A4 Page ${pageIndex + 1} of ${chunks.size}",
                     PAGE_WIDTH / 2f,
-                    PAGE_HEIGHT - 36f,
+                    PAGE_HEIGHT - 34f,
                     footerPaint
                 )
 
@@ -508,14 +638,14 @@ object InvoicePdfHelper {
                 resolver.openOutputStream(uri)?.use { out ->
                     FileInputStream(pdfFile).use { input -> input.copyTo(out) }
                 }
-                Result.success("Saved to Downloads/OneClickInvoices/$displayName")
+                Result.success("Saved A4 PDF to Downloads/OneClickInvoices/$displayName")
             } else {
                 val targetDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                     ?: File(context.filesDir, "downloads")
                 targetDir.mkdirs()
                 val dest = File(targetDir, displayName)
                 pdfFile.copyTo(dest, overwrite = true)
-                Result.success("Saved: ${dest.name}")
+                Result.success("Saved A4 PDF: ${dest.name}")
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -572,7 +702,11 @@ object InvoicePdfHelper {
                 }
             }
         }
-        printManager.print(jobName, adapter, null)
+        val printAttrs = PrintAttributes.Builder()
+            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+            .build()
+        printManager.print(jobName, adapter, printAttrs)
     }
 
     fun shareInvoiceOnWhatsApp(context: Context, item: TransactionItem) {
@@ -590,10 +724,11 @@ object InvoicePdfHelper {
                 appendLine("Customer: ${item.customerName} (${item.userId})")
                 appendLine("Service: ${item.displayDescription}")
                 appendLine("Validity: ${item.displayValidity}")
-                appendLine("Total Amount: ${formatInr(item.amount)} (No Extra GST)")
+                appendLine("Grand Total: ${formatInr(item.amount)} (No Extra GST)")
+                appendLine("Amount in Words: ${amountInWords(item.amount)}")
                 appendLine("Mode: ${item.paymentMethod} • Status: ${item.status.uppercase(Locale.ROOT)}")
                 appendLine("Ref ID: ${item.displayRefId}")
-                append("Helpline: +91 7208749934 • oneclickinternetbroadbandservices.com")
+                append("Kalyan East - 421306 • Helpline: +91 7208749934")
             }
 
             val waIntent = Intent(Intent.ACTION_SEND).apply {
@@ -630,7 +765,7 @@ object InvoicePdfHelper {
         valuePaint: Paint
     ) {
         canvas.drawText(label, x, y, labelPaint)
-        canvas.drawText(value, x, y + 12f, valuePaint)
+        canvas.drawText(value, x, y + 11.5f, valuePaint)
     }
 
     private fun trimToWidth(text: String, paint: Paint, maxWidth: Float): String {

@@ -30,7 +30,7 @@ import com.example.data.model.TransactionItem
 import com.example.pdf.InvoicePdfHelper
 import java.util.Locale
 
-// Exact official light-mode invoice palette matching oneclickinternetbroadbandservices.com
+// Exact official light-mode A4 corporate invoice palette matching oneclickinternetbroadbandservices.com
 private val InvoiceWhite = Color(0xFFFFFFFF)
 private val InvoiceSlateDark = Color(0xFF0F172A)
 private val InvoiceSlateMuted = Color(0xFF475569)
@@ -38,14 +38,14 @@ private val InvoiceSlateSubtle = Color(0xFF64748B)
 private val InvoiceSkyAccent = Color(0xFF0284C7)
 private val InvoiceSkyTint = Color(0xFFF0F9FF)
 private val InvoiceCardBg = Color(0xFFF8FAFC)
-private val InvoiceBorder = Color(0xFFCBD5E1)
+private val InvoiceBorder = Color(0xFF94A3B8)
 private val InvoiceBorderLight = Color(0xFFE2E8F0)
 private val InvoicePaidBg = Color(0xFFECFDF5)
 private val InvoicePaidText = Color(0xFF047857)
-private val InvoicePaidBorder = Color(0xFF6EE7B7)
+private val InvoicePaidBorder = Color(0xFF10B981)
 private val InvoicePendingBg = Color(0xFFFFFBEB)
 private val InvoicePendingText = Color(0xFFB45309)
-private val InvoicePendingBorder = Color(0xFFFCD34D)
+private val InvoicePendingBorder = Color(0xFFF59E0B)
 private val WhatsAppGreen = Color(0xFF16A34A)
 
 @Composable
@@ -56,6 +56,7 @@ fun InvoicePreviewDialog(
     val context = LocalContext.current
     val dateStr = remember(item) { InvoicePdfHelper.formatDate(item) }
     val amountStr = remember(item) { InvoicePdfHelper.formatInr(item.amount) }
+    val amountWords = remember(item) { InvoicePdfHelper.amountInWords(item.amount) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -70,7 +71,7 @@ fun InvoicePreviewDialog(
             shadowElevation = 12.dp
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Top #0284C7 brand bar (crisp white invoice design)
+                // Top #0284C7 corporate letterhead bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -87,9 +88,9 @@ fun InvoicePreviewDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Official Receipt Preview",
+                        text = "Official A4 Invoice Preview (595 × 842 pt)",
                         color = InvoiceSlateSubtle,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     IconButton(
@@ -104,7 +105,7 @@ fun InvoicePreviewDialog(
                     }
                 }
 
-                // Scrollable Crisp White Invoice Body
+                // Scrollable Crisp White Corporate Invoice Body
                 Column(
                     modifier = Modifier
                         .weight(1f, fill = false)
@@ -112,7 +113,7 @@ fun InvoicePreviewDialog(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Header
+                    // Top Letterhead
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -126,22 +127,16 @@ fun InvoicePreviewDialog(
                                 fontWeight = FontWeight.ExtraBold,
                                 lineHeight = 18.sp
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "High-Speed FTTH Fiber & IPTV • Kalyan East, Maharashtra - 421306",
-                                color = InvoiceSlateMuted,
-                                fontSize = 11.sp,
-                                lineHeight = 14.sp
-                            )
-                            Text(
-                                text = "Helpline: +91 7208749934",
+                                text = "Kalyan East - 421306 • High-Speed FTTH Fiber & IPTV",
                                 color = InvoiceSlateMuted,
                                 fontSize = 11.sp
                             )
                             Text(
-                                text = "oneclickinternetbroadbandservices.com",
+                                text = "Helpline: +91 7208749934 • oneclickinternetbroadbandservices.com",
                                 color = InvoiceSkyAccent,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
@@ -161,61 +156,81 @@ fun InvoicePreviewDialog(
                         }
                     }
 
-                    HorizontalDivider(color = InvoiceBorder)
-
-                    // Invoice Meta Card
-                    Surface(
-                        color = InvoiceCardBg,
-                        border = BorderStroke(1.dp, InvoiceBorderLight),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "INVOICE DETAILS",
-                                color = InvoiceSkyAccent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            InvoiceRow("Receipt / Invoice No.", item.displayInvoiceNo, boldValue = true)
-                            InvoiceRow("Billing Date & Time", dateStr)
-                            InvoiceRow("Payment Mode", item.paymentMethod, boldValue = true)
-                            InvoiceRow("Transaction / Ref ID", item.displayRefId)
-                        }
-                    }
+                    HorizontalDivider(color = InvoiceSkyAccent, thickness = 1.5.dp)
 
                     // Billed To Card
                     Surface(
                         color = InvoiceWhite,
-                        border = BorderStroke(1.dp, InvoiceBorderLight),
-                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, InvoiceBorder),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "BILLED TO",
-                                color = InvoiceSkyAccent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            InvoiceRow("Customer Name", item.customerName, boldValue = true)
-                            InvoiceRow("User ID", item.userId.ifBlank { "-" })
-                            InvoiceRow("Mobile Number", item.mobileNumber.ifBlank { "-" })
-                            InvoiceRow("Full Address", item.displayAddress)
+                        Column {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(InvoiceSkyTint)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "BILLED TO",
+                                    color = InvoiceSkyAccent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            HorizontalDivider(color = InvoiceBorder)
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                InvoiceRow("Customer Name", item.customerName, boldValue = true)
+                                InvoiceRow("User ID", item.userId.ifBlank { "-" })
+                                InvoiceRow("Mobile Number", item.mobileNumber.ifBlank { "-" })
+                                InvoiceRow("Full Address", item.displayAddress)
+                            }
                         }
                     }
 
-                    // Itemized Table
+                    // Invoice Details Card
+                    Surface(
+                        color = InvoiceCardBg,
+                        border = BorderStroke(1.dp, InvoiceBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(InvoiceSkyTint)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "INVOICE DETAILS",
+                                    color = InvoiceSkyAccent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            HorizontalDivider(color = InvoiceBorder)
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                InvoiceRow("Receipt / Invoice No.", item.displayInvoiceNo, boldValue = true)
+                                InvoiceRow("Billing Date & Time", dateStr)
+                                InvoiceRow("Payment Mode", item.paymentMethod, boldValue = true)
+                                InvoiceRow("Transaction / Ref ID", item.displayRefId)
+                            }
+                        }
+                    }
+
+                    // Bordered Itemized Table with No Extra GST + Grand Total
                     Surface(
                         color = InvoiceWhite,
                         border = BorderStroke(1.dp, InvoiceBorder),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column {
@@ -240,7 +255,7 @@ fun InvoicePreviewDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            HorizontalDivider(color = InvoiceSkyAccent)
+                            HorizontalDivider(color = InvoiceBorder)
 
                             Row(
                                 modifier = Modifier
@@ -272,7 +287,7 @@ fun InvoicePreviewDialog(
                                 )
                             }
 
-                            HorizontalDivider(color = InvoiceBorderLight)
+                            HorizontalDivider(color = InvoiceBorder)
 
                             Row(
                                 modifier = Modifier
@@ -281,7 +296,7 @@ fun InvoicePreviewDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "GST: Not Applicable (No Extra GST)",
+                                    text = "GST (Taxation): Not Applicable (No Extra GST)",
                                     color = InvoiceSlateMuted,
                                     fontSize = 11.sp
                                 )
@@ -292,7 +307,7 @@ fun InvoicePreviewDialog(
                                 )
                             }
 
-                            HorizontalDivider(color = InvoiceSkyAccent)
+                            HorizontalDivider(color = InvoiceBorder)
 
                             Row(
                                 modifier = Modifier
@@ -303,9 +318,9 @@ fun InvoicePreviewDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "TOTAL AMOUNT",
+                                    text = "GRAND TOTAL (No Extra GST)",
                                     color = InvoiceSlateDark,
-                                    fontSize = 12.sp,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
@@ -313,6 +328,66 @@ fun InvoicePreviewDialog(
                                     color = InvoiceSkyAccent,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+
+                    // Amount in Words
+                    Surface(
+                        color = InvoiceCardBg,
+                        border = BorderStroke(1.dp, InvoiceBorder),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "Amount in Words",
+                                color = InvoiceSlateSubtle,
+                                fontSize = 10.sp
+                            )
+                            Text(
+                                text = amountWords,
+                                color = InvoiceSlateDark,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Authorised Signatory Block
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Surface(
+                            color = InvoiceWhite,
+                            border = BorderStroke(1.dp, InvoiceBorder),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "For OneClick Internet Broadband Services",
+                                    color = InvoiceSlateDark,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(120.dp)
+                                        .height(1.dp)
+                                        .background(InvoiceBorder)
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Authorised Signatory",
+                                    color = InvoiceSlateDark,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
@@ -356,7 +431,7 @@ fun InvoicePreviewDialog(
                         ) {
                             Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Print", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("Print A4", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
 
                         Button(
@@ -392,7 +467,7 @@ fun InvoicePreviewDialog(
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("PDF", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("A4 PDF", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
 
                         Button(
