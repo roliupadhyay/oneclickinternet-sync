@@ -29,6 +29,26 @@
             -ms-overflow-style: none;
             scrollbar-width: none;
         }
+        @media print {
+            body * {
+                visibility: hidden !important;
+            }
+            #invoicePrintArea, #invoicePrintArea * {
+                visibility: visible !important;
+            }
+            #invoicePrintArea {
+                position: fixed !important;
+                left: 0 !important;
+                top: 0 !important;
+                width: 100% !important;
+                background: #ffffff !important;
+                color: #0f172a !important;
+                border: none !important;
+                box-shadow: none !important;
+                padding: 20px !important;
+                z-index: 999999 !important;
+            }
+        }
     </style>
 </head>
 <body class="bg-slate-950 text-slate-100 min-h-[100dvh] overflow-x-hidden">
@@ -100,6 +120,9 @@
                 </div>
             </div>
             <div class="flex items-center space-x-1.5 shrink-0">
+                <button onclick="openCustomBillModal()" class="hidden sm:inline-flex bg-sky-600 hover:bg-sky-500 text-white px-3 py-2 rounded-xl text-xs font-bold shadow-md">
+                    ➕ Create Extra Bill
+                </button>
                 <button onclick="generateSummaryPdf()" class="hidden sm:inline-flex bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-xl text-xs font-semibold">
                     Summary PDF
                 </button>
@@ -137,15 +160,20 @@
             </div>
 
             <!-- Primary Portal Mode Tabs -->
-            <div class="grid grid-cols-2 gap-2.5">
-                <button id="portalTabPayments" onclick="setPortalTab('payments')" class="px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition">
+            <div class="grid grid-cols-3 gap-2">
+                <button id="portalTabPayments" onclick="setPortalTab('payments')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-1.5 transition min-h-[48px]">
                     <span>💰</span>
                     <span class="truncate">Payments & UTR</span>
                 </button>
-                <button id="portalTabRequests" onclick="setPortalTab('requests')" class="px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-2 transition">
+                <button id="portalTabCustomers" onclick="setPortalTab('customers')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]">
+                    <span>👥</span>
+                    <span class="truncate">All Customers</span>
+                    <span id="pendingEntriesBadge" class="hidden bg-amber-500 text-slate-950 text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">0</span>
+                </button>
+                <button id="portalTabRequests" onclick="setPortalTab('requests')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]">
                     <span>🛎️</span>
-                    <span class="truncate">Customer Requests & Live Activity</span>
-                    <span id="pendingRequestsBadge" class="hidden bg-red-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-full">0</span>
+                    <span class="truncate">Requests & Activity</span>
+                    <span id="pendingRequestsBadge" class="hidden bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">0</span>
                 </button>
             </div>
 
@@ -232,18 +260,67 @@
                     <div id="customerActivitiesFeed" class="space-y-2"></div>
                 </div>
             </div>
+
+            <!-- ALL CUSTOMERS & NEW ENTRIES SECTION -->
+            <div id="customersSection" class="hidden space-y-4">
+                <!-- Unified Entries Summary Grid (2x2 mobile, 4-col desktop) -->
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4">
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Total Entries</p>
+                        <h3 id="entryTotalCount" class="text-lg sm:text-xl font-bold mt-1 text-blue-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Partial Leads</p>
+                        <h3 id="entryPartialCount" class="text-lg sm:text-xl font-bold mt-1 text-amber-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Website</p>
+                        <h3 id="entryWebsiteCount" class="text-lg sm:text-xl font-bold mt-1 text-cyan-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Fiber App</p>
+                        <h3 id="entryFiberAppCount" class="text-lg sm:text-xl font-bold mt-1 text-emerald-400">0</h3>
+                    </div>
+                </div>
+
+                <!-- Search Input -->
+                <div class="w-full">
+                    <input type="text" id="customerSearchInput" oninput="renderCustomerEntries()" placeholder="Search Name, Mobile, Email, Area, Address, KYC Doc, Source..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Unified Entry Filter Chips -->
+                <div class="flex items-center space-x-2 overflow-x-auto no-scrollbar pb-0.5">
+                    <button onclick="setEntryFilter('All')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 text-white min-h-[44px]" data-entry-filter="All">All</button>
+                    <button onclick="setEntryFilter('Website')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="Website">🌐 Website</button>
+                    <button onclick="setEntryFilter('Fiber App')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="Fiber App">📱 Fiber App</button>
+                    <button onclick="setEntryFilter('bookings')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="bookings">Bookings</button>
+                    <button onclick="setEntryFilter('customers')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="customers">Customers</button>
+                    <button onclick="setEntryFilter('partial_leads')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="partial_leads">Partial Leads</button>
+                    <button onclick="setEntryFilter('Paid')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="Paid">Paid</button>
+                    <button onclick="setEntryFilter('Pending')" class="entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-entry-filter="Pending">Pending</button>
+                </div>
+
+                <!-- Unified Feed -->
+                <div class="space-y-2.5">
+                    <div class="flex justify-between items-center gap-2">
+                        <h2 id="customerEntriesHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">All Customers & New Entries (0)</h2>
+                        <span class="text-[11px] text-emerald-400 flex items-center shrink-0"><span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse mr-1.5"></span> bookings • customers • partial_leads</span>
+                    </div>
+                    <div id="customerEntriesFeed" class="space-y-3"></div>
+                </div>
+            </div>
         </main>
 
         <!-- Mobile Sticky Bottom Action Bar -->
-        <div class="sm:hidden fixed bottom-0 inset-x-0 bg-slate-900/95 backdrop-blur border-t border-slate-800 px-3 pt-2.5 safe-bottom z-40 grid grid-cols-3 gap-2">
-            <button onclick="openAddModal()" class="bg-blue-600 active:bg-blue-700 text-white py-3 rounded-xl text-xs font-semibold shadow-lg shadow-blue-600/25">
-                + Record
+        <div class="sm:hidden fixed bottom-0 inset-x-0 bg-slate-900/95 backdrop-blur border-t border-slate-800 px-2.5 pt-2.5 safe-bottom z-40 grid grid-cols-3 gap-2">
+            <button onclick="openCustomBillModal()" class="bg-sky-600 active:bg-sky-700 text-white py-3 rounded-xl text-[11px] font-bold shadow-lg shadow-sky-600/25 min-h-[44px]">
+                ➕ Extra Bill
             </button>
-            <button onclick="generateSummaryPdf()" class="bg-emerald-600 active:bg-emerald-700 text-white py-3 rounded-xl text-xs font-semibold">
+            <button onclick="generateSummaryPdf()" class="bg-emerald-600 active:bg-emerald-700 text-white py-3 rounded-xl text-[11px] font-semibold min-h-[44px]">
                 Summary PDF
             </button>
-            <button onclick="openExportModal()" class="bg-slate-800 active:bg-slate-700 text-slate-200 border border-slate-700 py-3 rounded-xl text-xs font-semibold">
-                Export CSV
+            <button onclick="openAddModal()" class="bg-slate-800 active:bg-slate-700 text-slate-200 border border-slate-700 py-3 rounded-xl text-[11px] font-semibold min-h-[44px]">
+                + Record UTR
             </button>
         </div>
     </div>
@@ -358,6 +435,122 @@
         </div>
     </div>
 
+    <!-- Exclusive Create Extra / Custom Bill Modal (AdminSync Only) -->
+    <div id="customBillModal" class="fixed inset-0 bg-slate-950/85 backdrop-blur-sm hidden items-center justify-center p-4 z-50 overflow-y-auto">
+        <div class="bg-slate-900 border border-sky-500/40 rounded-2xl p-5 max-w-lg w-full shadow-2xl my-auto space-y-3">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <h2 class="text-base font-bold text-slate-100">➕ Create Extra / Custom Bill</h2>
+                    <p class="text-[11px] text-sky-400">AdminSync Exclusive • Syncs to Customer "View Bill" & Website</p>
+                </div>
+                <button type="button" onclick="closeCustomBillModal()" class="text-slate-400 hover:text-white px-2 py-1 text-lg leading-none">×</button>
+            </div>
+            <form id="customBillForm" onsubmit="handleCreateCustomBill(event)" class="space-y-3">
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Select Existing Customer (Optional)</label>
+                    <select id="cbCustomerSelect" onchange="onPickExistingCustomer()" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                        <option value="">-- Enter Manually or Pick Customer --</option>
+                    </select>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">Customer Name *</label>
+                        <input type="text" id="cbName" required placeholder="Full Name" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">Mobile Number *</label>
+                        <input type="tel" id="cbMobile" required placeholder="9876543210" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                    </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">User ID</label>
+                        <input type="text" id="cbUserId" placeholder="OC-12345" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">Status</label>
+                        <select id="cbStatus" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                            <option value="Paid">Paid</option>
+                            <option value="Pending">Pending</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Full Address (421306)</label>
+                    <input type="text" id="cbAddress" placeholder="Kalyan East, Maharashtra - 421306" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1.5">Quick Item Presets</label>
+                    <div class="flex flex-wrap gap-1.5">
+                        <button type="button" onclick="applyCustomBillPreset('Router / ONT Device', 1200, 0)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600/30 border border-slate-700 text-[11px] font-medium">Router / ONT</button>
+                        <button type="button" onclick="applyCustomBillPreset('Connection Shifting', 500, 0)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600/30 border border-slate-700 text-[11px] font-medium">Shifting</button>
+                        <button type="button" onclick="applyCustomBillPreset('Extra Fiber Cable', 300, 0)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600/30 border border-slate-700 text-[11px] font-medium">Extra Fiber Cable</button>
+                        <button type="button" onclick="applyCustomBillPreset('Custom Broadband Plan', 699, 30)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600/30 border border-slate-700 text-[11px] font-medium">Custom Plan</button>
+                        <button type="button" onclick="applyCustomBillPreset('', '', 0)" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600/30 border border-slate-700 text-[11px] font-medium">Custom Item</button>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Item / Service Description *</label>
+                    <input type="text" id="cbItem" required value="Router / ONT Device" placeholder="e.g. Dual Band ONT Router" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Extra Note / Speed Detail (Optional)</label>
+                    <input type="text" id="cbDescription" placeholder="Shown on PDF receipt" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                </div>
+                <div class="grid grid-cols-3 gap-2">
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">Amount (₹) *</label>
+                        <input type="number" id="cbAmount" required min="1" step="any" value="1200" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">Validity Days</label>
+                        <input type="number" id="cbValidity" min="0" value="0" placeholder="0 = One-Time" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-slate-300 mb-1">Payment Mode</label>
+                        <select id="cbMode" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                            <option value="Cash">Cash</option>
+                            <option value="UPI">UPI</option>
+                            <option value="PayU">PayU</option>
+                        </select>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Transaction / Ref ID (Optional)</label>
+                    <input type="text" id="cbRefId" placeholder="Auto-generated if blank" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                </div>
+                <p class="text-[11px] text-sky-400 font-medium">GST: Not Applicable (No Extra GST)</p>
+                <div class="flex justify-end space-x-2 pt-1">
+                    <button type="button" onclick="closeCustomBillModal()" class="bg-slate-800 hover:bg-slate-700 px-4 py-2.5 rounded-xl text-xs font-semibold">Cancel</button>
+                    <button type="submit" id="cbSubmitBtn" class="bg-sky-600 hover:bg-sky-500 px-4 py-2.5 rounded-xl text-xs font-bold text-white shadow-md">Generate Bill & PDF</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Official White-Background PDF Receipt Preview Modal -->
+    <div id="invoiceModal" class="fixed inset-0 bg-slate-950/90 backdrop-blur-sm hidden items-center justify-center p-3 sm:p-4 z-[9998] overflow-y-auto">
+        <div class="bg-white text-[#0F172A] rounded-2xl max-w-2xl w-full shadow-2xl overflow-hidden my-auto border border-slate-200">
+            <div class="h-1.5 w-full bg-[#0284C7]"></div>
+            <div class="flex items-center justify-between px-4 py-2.5 bg-slate-50 border-b border-slate-200">
+                <span class="text-xs font-semibold text-slate-600">Official Receipt Preview • Light-Mode Professional Invoice</span>
+                <button type="button" onclick="closeInvoiceModal()" class="text-slate-700 hover:text-slate-950 font-bold text-xl leading-none px-2">×</button>
+            </div>
+            <div id="invoicePrintArea" class="bg-white text-[#0F172A] p-4 sm:p-6 space-y-4"></div>
+            <div class="bg-slate-50 border-t border-slate-200 px-4 py-3 flex flex-wrap items-center justify-end gap-2">
+                <button type="button" onclick="printInvoice()" class="flex-1 sm:flex-none bg-white hover:bg-slate-100 text-[#0F172A] border border-slate-300 px-4 py-2.5 rounded-xl text-xs font-bold min-h-[44px]">
+                    🖨️ Print
+                </button>
+                <button type="button" id="invoiceDownloadBtn" onclick="downloadCurrentInvoicePdf()" class="flex-1 sm:flex-none bg-[#0284C7] hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold min-h-[44px]">
+                    ⬇️ Download PDF
+                </button>
+                <button type="button" onclick="shareInvoiceWhatsApp()" class="flex-1 sm:flex-none bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold min-h-[44px]">
+                    💬 Share on WhatsApp
+                </button>
+            </div>
+        </div>
+    </div>
+
     <script>
         // Firebase Config for oneclick-internet (default DB)
         const firebaseConfig = {
@@ -374,10 +567,12 @@
         db.settings({ experimentalForceLongPolling: true });
 
         let allTransactions = [];
+        let allCustomerEntries = [];
         let allServiceRequests = [];
         let allCustomerActivities = [];
         let currentFilter = 'All';
         let currentPortalTab = 'payments';
+        let currentEntryFilter = 'All';
         let currentRequestFilter = 'All';
         let listenersInitialized = false;
 
@@ -554,22 +749,62 @@
             initListeners();
         }
 
+        let currentInvoiceTx = null;
+
+        function getInvoiceNo(t) {
+            if (t.invoiceNo) {
+                return String(t.invoiceNo).toUpperCase().startsWith('OCF-')
+                    ? String(t.invoiceNo).toUpperCase()
+                    : 'OCF-' + String(t.invoiceNo).toUpperCase();
+            }
+            const seed = String(t.id || '000001').replace(/[^A-Za-z0-9]/g, '').slice(-6).toUpperCase();
+            return 'OCF-' + (seed || '000001');
+        }
+
+        function getInvoiceAddress(t) {
+            const addr = String(t.customerAddress || '').trim();
+            if (!addr) return 'Kalyan East, Maharashtra - 421306';
+            return addr.includes('421306') ? addr : addr + ', Kalyan East - 421306';
+        }
+
+        function getInvoiceValidity(t) {
+            if (t.speedOrValidity) return t.speedOrValidity;
+            if (Number(t.validityDays) > 0) return `${t.validityDays} Days Validity`;
+            if (t.isCustomBill) return 'One-Time Charge';
+            if (t.collection === 'bookings') return 'One-Time Booking Fee';
+            return 'Standard Billing Cycle';
+        }
+
+        function isTxPaid(t) {
+            const s = String(t.status || '').toLowerCase();
+            return ['paid', 'active', 'success', 'completed', 'verified'].includes(s);
+        }
+
         function normalizeDoc(doc, col) {
             const d = doc.data() || {};
             const amountVal = Number(String(d.amount ?? d.price ?? d.total ?? (col === 'bookings' ? 300 : 0)).replace(/[^0-9.]/g, '')) || 0;
+            const rawValDays = d.validityDays ?? d.validity ?? 0;
+            const validityDays = Number(String(rawValDays).replace(/[^0-9]/g, '')) || 0;
+            const isCustomBill = d.isCustomBill === true || String(d.billCategory || d.category || '').toLowerCase().includes('custom');
             return {
                 id: doc.id,
                 collection: col,
+                invoiceNo: d.invoiceNo || d.receiptNo || d.billNo || '',
                 customerName: d.customerName || d.name || d.fullName || d.userName || 'Customer',
                 mobileNumber: d.mobileNumber || d.mobile || d.phone || d.phoneNumber || '',
                 userId: d.userId || d.customerId || d.uid || d.id || doc.id,
-                planType: d.planType || d.planName || d.plan || d.serviceName || d.issueType || d.title || (col === 'bookings' ? '₹300 New Connection' : col === 'customers' ? 'New Registration' : col === 'tickets' ? 'Support Ticket' : 'Broadband Plan'),
+                customerAddress: d.customerAddress || d.fullAddress || d.address || d.installationAddress || '',
+                planType: d.planType || d.planName || d.itemName || d.plan || d.serviceName || d.issueType || d.title || (col === 'bookings' ? '₹300 New Connection' : col === 'customers' ? 'New Registration' : col === 'tickets' ? 'Support Ticket' : 'Broadband Plan'),
+                speedOrValidity: d.speedOrValidity || d.speed || d.validityLabel || '',
+                validityDays: validityDays,
                 amount: amountVal,
                 paymentMethod: d.paymentMethod || d.paymentMode || d.method || 'UPI',
                 utrId: d.utrId || d.utr || d.transactionId || d.txnId || '',
                 timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || null,
                 status: d.status || d.paymentStatus || d.ticketStatus || d.accountStatus || 'Pending',
-                description: d.description || d.message || d.note || ''
+                description: d.description || d.message || d.notes || d.note || '',
+                billCategory: d.billCategory || d.category || '',
+                isCustomBill: isCustomBill
             };
         }
 
@@ -648,22 +883,268 @@
         function setPortalTab(tab) {
             currentPortalTab = tab;
             const payBtn = document.getElementById('portalTabPayments');
+            const custBtn = document.getElementById('portalTabCustomers');
             const reqBtn = document.getElementById('portalTabRequests');
             const paySec = document.getElementById('paymentsSection');
+            const custSec = document.getElementById('customersSection');
             const reqSec = document.getElementById('requestsSection');
 
-            if (tab === 'requests') {
-                paySec.classList.add('hidden');
+            const activeCls = 'px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-1.5 transition min-h-[48px]';
+            const inactiveCls = 'px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]';
+
+            paySec.classList.add('hidden');
+            custSec.classList.add('hidden');
+            reqSec.classList.add('hidden');
+            payBtn.className = inactiveCls;
+            custBtn.className = inactiveCls;
+            reqBtn.className = inactiveCls;
+
+            if (tab === 'customers') {
+                custSec.classList.remove('hidden');
+                custBtn.className = activeCls;
+                renderCustomerEntries();
+            } else if (tab === 'requests') {
                 reqSec.classList.remove('hidden');
-                payBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-2 transition';
-                reqBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition';
+                reqBtn.className = activeCls;
                 renderRequestsAndActivity();
             } else {
-                reqSec.classList.add('hidden');
                 paySec.classList.remove('hidden');
-                payBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-2 transition';
-                reqBtn.className = 'px-3.5 py-3 rounded-2xl text-xs sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-2 transition';
+                payBtn.className = activeCls;
             }
+        }
+
+        function sanitizeHttpUrl(raw) {
+            const trimmed = String(raw || '').trim();
+            if (!trimmed) return '';
+            try {
+                const parsed = new URL(trimmed);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    return parsed.href;
+                }
+            } catch (e) {}
+            return '';
+        }
+
+        function parseOptionalNumber(val) {
+            if (typeof val === 'number' && Number.isFinite(val)) return val;
+            if (typeof val === 'string' && val.trim() !== '') {
+                const n = Number(val.trim());
+                if (Number.isFinite(n)) return n;
+            }
+            return null;
+        }
+
+        function normalizeUnifiedEntry(doc, col) {
+            const d = doc.data() || {};
+            const name = String(d.customerName || d.fullName || d.name || d.userName || 'Customer').trim();
+            const mobile = String(d.mobileNumber || d.mobile || d.phone || d.phoneNumber || d.contactNumber || '').trim();
+            const email = String(d.email || d.emailAddress || d.userEmail || '').trim();
+            const address = String(d.fullAddress || d.address || d.installationAddress || d.streetAddress || '').trim();
+            const area = String(d.area || d.locality || d.zone || d.landmark || d.city || '').trim();
+
+            const rawSource = String(d.source || d.platform || d.channel || d.origin || d.appSource || '').trim();
+            const lowerSource = rawSource.toLowerCase();
+            const isFiberApp = lowerSource.includes('fiber') || lowerSource.includes('app') || lowerSource.includes('android') || lowerSource.includes('mobile') || d.fromApp === true;
+            const sourceBadge = isFiberApp ? 'OneClick Fiber App' : 'Website';
+            const sourceShortBadge = isFiberApp ? 'Fiber App' : 'Website';
+
+            const docType = String(d.documentType || d.kycDocumentType || d.kycType || d.idProofType || d.docType || '').trim();
+            const documentUrl = sanitizeHttpUrl(d.documentUrl || d.kycDocumentUrl || d.kycUrl || d.idProofUrl || d.docUrl || d.documentLink || d.attachmentUrl || '');
+
+            let lat = null;
+            let lng = null;
+            const geo = d.location || d.geoPoint || d.coordinates || d.coords;
+            if (geo && typeof geo.latitude === 'number' && typeof geo.longitude === 'number') {
+                lat = geo.latitude;
+                lng = geo.longitude;
+            } else if (geo && typeof geo.lat === 'number' && typeof geo.lng === 'number') {
+                lat = geo.lat;
+                lng = geo.lng;
+            } else {
+                lat = parseOptionalNumber(d.latitude ?? d.lat);
+                lng = parseOptionalNumber(d.longitude ?? d.lng ?? d.lon);
+            }
+
+            const rawMapsUrl = sanitizeHttpUrl(d.mapsLink || d.googleMapsLink || d.mapLink || d.googleMapsUrl || d.mapsUrl || d.locationUrl || d.locationLink || '');
+            let mapsUrl = rawMapsUrl;
+            if (!mapsUrl && lat !== null && lng !== null) {
+                mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(`${lat},${lng}`)}`;
+            } else if (!mapsUrl && (address || area)) {
+                mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([address, area].filter(Boolean).join(', '))}`;
+            }
+
+            const mapsPinDisplay = (lat !== null && lng !== null)
+                ? `${lat.toFixed(5)}, ${lng.toFixed(5)}`
+                : (rawMapsUrl ? 'Pinned Map Link' : (area || (address ? address.slice(0, 36) : '')));
+
+            const plan = String(d.planType || d.planName || d.plan || d.selectedPlan || d.packageName || '').trim();
+            const amount = Number(String(d.amount ?? d.price ?? d.total ?? (col === 'bookings' ? 300 : 0)).replace(/[^0-9.]/g, '')) || 0;
+            const paymentStatus = String(d.paymentStatus || d.status || d.leadStatus || d.bookingStatus || (col === 'partial_leads' ? 'Partial Lead' : 'Pending')).trim();
+            const lowerStatus = paymentStatus.toLowerCase();
+            const isPaid = ['paid', 'active', 'success', 'verified', 'completed'].some(s => lowerStatus.includes(s));
+
+            const digits = mobile.replace(/\D/g, '');
+            const safePhoneDigits = digits.length === 10 ? digits : (digits.length > 10 && digits.startsWith('91') ? digits.slice(2) : digits);
+            const waDigits = digits.length === 10 ? `91${digits}` : digits;
+            const waText = encodeURIComponent(`Hello ${name}, this is OneClick Internet regarding your ${col === 'partial_leads' ? 'connection inquiry' : 'broadband booking'}.`);
+            const whatsAppUrl = waDigits ? `https://wa.me/${waDigits}?text=${waText}` : '';
+
+            const collectionLabel = col === 'bookings' ? 'BOOKING' : col === 'customers' ? 'CUSTOMER' : 'PARTIAL LEAD';
+            const alertPrefix = col === 'partial_leads' ? '📝 Partial Lead' : (col === 'customers' ? '👤 New Customer' : '🆕 New Booking');
+            const alertTitle = `${alertPrefix} • ${sourceShortBadge}`;
+            const areaOrMapText = area || (rawMapsUrl ? rawMapsUrl : (mapsPinDisplay || 'Not provided'));
+            const kycText = docType || (documentUrl ? 'Document Uploaded' : 'Not uploaded');
+            const alertBody = `${name} (${mobile || 'No Mobile'}) • ${sourceBadge} • Area/Map: ${areaOrMapText} • KYC: ${kycText} • Payment: ${paymentStatus}`;
+
+            return {
+                id: doc.id,
+                collection: col,
+                collectionLabel,
+                name,
+                mobile,
+                safePhoneDigits,
+                email,
+                address,
+                area,
+                sourceBadge,
+                sourceShortBadge,
+                isFiberApp,
+                docType,
+                documentUrl,
+                mapsUrl,
+                rawMapsUrl,
+                mapsPinDisplay,
+                plan,
+                amount,
+                paymentStatus,
+                isPaid,
+                whatsAppUrl,
+                timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || d.submittedAt || null,
+                alertTitle,
+                alertBody
+            };
+        }
+
+        function setEntryFilter(filter) {
+            currentEntryFilter = filter;
+            document.querySelectorAll('.entry-filter-btn').forEach(btn => {
+                if (btn.getAttribute('data-entry-filter') === filter) {
+                    btn.className = 'entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 text-white min-h-[44px]';
+                } else {
+                    btn.className = 'entry-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]';
+                }
+            });
+            renderCustomerEntries();
+        }
+
+        function renderCustomerEntries() {
+            const totalCount = allCustomerEntries.length;
+            const partialCount = allCustomerEntries.filter(e => e.collection === 'partial_leads').length;
+            const websiteCount = allCustomerEntries.filter(e => !e.isFiberApp).length;
+            const fiberAppCount = allCustomerEntries.filter(e => e.isFiberApp).length;
+            const actionNeededCount = allCustomerEntries.filter(e => !e.isPaid || e.collection === 'partial_leads').length;
+
+            document.getElementById('entryTotalCount').innerText = totalCount;
+            document.getElementById('entryPartialCount').innerText = partialCount;
+            document.getElementById('entryWebsiteCount').innerText = websiteCount;
+            document.getElementById('entryFiberAppCount').innerText = fiberAppCount;
+
+            const badge = document.getElementById('pendingEntriesBadge');
+            if (actionNeededCount > 0) {
+                badge.innerText = actionNeededCount;
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+
+            const search = (document.getElementById('customerSearchInput')?.value || '').toLowerCase();
+            const filtered = allCustomerEntries.filter(e => {
+                const matchesSearch = !search ||
+                    e.name.toLowerCase().includes(search) ||
+                    e.mobile.toLowerCase().includes(search) ||
+                    e.email.toLowerCase().includes(search) ||
+                    e.area.toLowerCase().includes(search) ||
+                    e.address.toLowerCase().includes(search) ||
+                    e.docType.toLowerCase().includes(search) ||
+                    e.sourceBadge.toLowerCase().includes(search) ||
+                    e.paymentStatus.toLowerCase().includes(search) ||
+                    e.plan.toLowerCase().includes(search);
+
+                let matchesFilter = true;
+                if (currentEntryFilter === 'Website') matchesFilter = !e.isFiberApp;
+                else if (currentEntryFilter === 'Fiber App') matchesFilter = e.isFiberApp;
+                else if (['bookings', 'customers', 'partial_leads'].includes(currentEntryFilter)) matchesFilter = e.collection === currentEntryFilter;
+                else if (currentEntryFilter === 'Paid') matchesFilter = e.isPaid;
+                else if (currentEntryFilter === 'Pending') matchesFilter = !e.isPaid;
+
+                return matchesSearch && matchesFilter;
+            });
+
+            document.getElementById('customerEntriesHeading').innerText = `All Customers & New Entries (${filtered.length})`;
+            const feed = document.getElementById('customerEntriesFeed');
+            if (filtered.length === 0) {
+                feed.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-8 rounded-2xl text-center text-slate-500 text-xs">No matching customer entries or partial leads</div>`;
+                return;
+            }
+
+            feed.innerHTML = filtered.map(e => {
+                const dateStr = getTxDate(e).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                const sourceCls = e.isFiberApp
+                    ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30';
+                const colCls = e.collection === 'partial_leads'
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : e.collection === 'bookings'
+                        ? 'bg-blue-500/15 text-blue-300'
+                        : 'bg-purple-500/15 text-purple-300';
+                const statusCls = e.isPaid
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : 'bg-amber-500/15 text-amber-400';
+                const safeMaps = e.mapsUrl ? escapeHtml(e.mapsUrl) : '';
+                const safeDoc = e.documentUrl ? escapeHtml(e.documentUrl) : '';
+                const safeTel = e.safePhoneDigits ? `tel:${escapeHtml(e.safePhoneDigits)}` : '';
+                const safeWa = e.whatsAppUrl ? escapeHtml(e.whatsAppUrl) : '';
+
+                return `
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-2xl space-y-3">
+                        <div class="flex items-start justify-between gap-2">
+                            <div class="min-w-0 space-y-1">
+                                <div class="font-bold text-sm sm:text-base text-slate-100">${escapeHtml(e.name)}</div>
+                                <div class="flex items-center flex-wrap gap-1.5">
+                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${sourceCls}">${e.isFiberApp ? '📱' : '🌐'} ${escapeHtml(e.sourceBadge)}</span>
+                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase font-mono ${colCls}">${escapeHtml(e.collectionLabel)}</span>
+                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${statusCls}">${escapeHtml(e.paymentStatus)}</span>
+                                </div>
+                            </div>
+                            ${e.amount > 0 ? `<div class="shrink-0 text-right"><div class="text-base font-bold text-slate-100">₹${e.amount.toLocaleString('en-IN')}</div>${e.plan ? `<div class="text-[10px] text-blue-400 max-w-[120px] truncate">${escapeHtml(e.plan)}</div>` : ''}</div>` : (e.plan ? `<span class="shrink-0 text-[10px] text-blue-400 font-semibold">${escapeHtml(e.plan)}</span>` : '')}
+                        </div>
+
+                        <div class="bg-slate-800/60 border border-slate-700/60 rounded-xl p-3 space-y-1.5 text-xs">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                <div><span class="text-slate-400">Mobile:</span> <b class="text-slate-100">${escapeHtml(e.mobile || 'Not provided')}</b></div>
+                                <div><span class="text-slate-400">Email:</span> <b class="text-slate-100 break-all">${escapeHtml(e.email || 'Not provided')}</b></div>
+                            </div>
+                            <div><span class="text-slate-400">Full Address:</span> <span class="text-slate-100 font-medium">${escapeHtml(e.address || e.area || 'Not provided')}</span>${e.area && e.address && !e.address.toLowerCase().includes(e.area.toLowerCase()) ? ` <span class="text-cyan-300">(${escapeHtml(e.area)})</span>` : ''}</div>
+                            <div class="flex items-center flex-wrap gap-2">
+                                <span><span class="text-slate-400">Maps Pin:</span> <span class="text-slate-200 font-mono text-[11px]">${escapeHtml(e.mapsPinDisplay || 'Not pinned')}</span></span>
+                            </div>
+                            <div class="flex items-center justify-between flex-wrap gap-2 pt-0.5">
+                                <span><span class="text-slate-400">KYC Document:</span> <b class="text-slate-100">${escapeHtml(e.docType || (e.documentUrl ? 'Uploaded Document' : 'Not uploaded'))}</b></span>
+                                ${safeDoc ? `<a href="${safeDoc}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center bg-blue-500/15 hover:bg-blue-500/25 border border-blue-500/30 text-blue-300 px-3 py-1.5 rounded-lg text-[11px] font-semibold min-h-[36px]">📄 View Document</a>` : ''}
+                            </div>
+                        </div>
+
+                        <div class="flex items-center justify-between flex-wrap gap-2 pt-0.5">
+                            <span class="text-[10px] text-slate-500">${escapeHtml(dateStr)}</span>
+                            <div class="flex items-center flex-wrap gap-2 w-full sm:w-auto">
+                                ${safeTel ? `<a href="${safeTel}" class="flex-1 sm:flex-none inline-flex items-center justify-center bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1">📞 Call</a>` : `<span class="flex-1 sm:flex-none inline-flex items-center justify-center bg-slate-800 text-slate-500 px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1 opacity-60">📞 Call</span>`}
+                                ${safeWa ? `<a href="${safeWa}" target="_blank" rel="noopener noreferrer" class="flex-1 sm:flex-none inline-flex items-center justify-center bg-emerald-600 hover:bg-emerald-500 text-white px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1">💬 WhatsApp</a>` : `<span class="flex-1 sm:flex-none inline-flex items-center justify-center bg-slate-800 text-slate-500 px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1 opacity-60">💬 WhatsApp</span>`}
+                                ${safeMaps ? `<a href="${safeMaps}" target="_blank" rel="noopener noreferrer" class="flex-1 sm:flex-none inline-flex items-center justify-center bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1">📍 Maps</a>` : `<span class="flex-1 sm:flex-none inline-flex items-center justify-center bg-slate-800 text-slate-500 px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1 opacity-60">📍 Maps</span>`}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
         }
 
         function setRequestFilter(filter) {
@@ -912,7 +1393,7 @@
             collections.forEach(col => {
                 db.collection(col).onSnapshot(snapshot => {
                     snapshot.docChanges().forEach(change => {
-                        if (loadedInitial[col] && change.type === 'added') {
+                        if (loadedInitial[col] && change.type === 'added' && !['bookings', 'customers'].includes(col)) {
                             const item = normalizeDoc(change.doc, col);
                             triggerAlert(`🔔 New ${col.toUpperCase().slice(0, -1)} Received`, `${item.customerName} - ₹${item.amount} (${item.planType})`);
                         }
@@ -940,6 +1421,40 @@
                     renderFeed();
                 }, err => {
                     console.error(`Firestore error on ${col}:`, err);
+                });
+            });
+
+            // Unified real-time listener for Website & OneClick Fiber App customer entries (bookings, customers, partial_leads)
+            const entryCollections = ['bookings', 'customers', 'partial_leads'];
+            const entryDataMap = { bookings: {}, customers: {}, partial_leads: {} };
+            const entryLoadedInitial = { bookings: false, customers: false, partial_leads: false };
+
+            entryCollections.forEach(col => {
+                db.collection(col).onSnapshot(snapshot => {
+                    snapshot.docChanges().forEach(change => {
+                        if (entryLoadedInitial[col] && change.type === 'added') {
+                            const entry = normalizeUnifiedEntry(change.doc, col);
+                            triggerAlert(entry.alertTitle, entry.alertBody);
+                        }
+                    });
+
+                    const colData = {};
+                    snapshot.forEach(doc => {
+                        colData[doc.id] = normalizeUnifiedEntry(doc, col);
+                    });
+                    entryDataMap[col] = colData;
+                    entryLoadedInitial[col] = true;
+
+                    let combinedEntries = [];
+                    entryCollections.forEach(c => {
+                        combinedEntries = combinedEntries.concat(Object.values(entryDataMap[c]));
+                    });
+                    combinedEntries.sort((a, b) => getTxDate(b).getTime() - getTxDate(a).getTime());
+
+                    allCustomerEntries = combinedEntries;
+                    renderCustomerEntries();
+                }, err => {
+                    console.error(`Firestore error on unified ${col}:`, err);
                 });
             });
 
@@ -1064,37 +1579,40 @@
             }
 
             feed.innerHTML = filtered.map(t => {
-                const isPaid = (t.status || '').toLowerCase() === 'paid' || (t.status || '').toLowerCase() === 'active' || (t.status || '').toLowerCase() === 'success';
+                const paid = isTxPaid(t);
+                const invNo = getInvoiceNo(t);
+                const safeId = escapeHtml(t.id);
+                const safeCol = escapeHtml(t.collection);
                 const dateStr = getTxDate(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
                 return `
                     <div class="bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-2xl flex flex-col gap-2.5">
                         <div class="flex items-start justify-between gap-2">
                             <div class="min-w-0">
                                 <div class="flex items-center flex-wrap gap-1.5">
-                                    <span class="font-bold text-sm text-slate-100 truncate">${t.customerName}</span>
-                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${isPaid ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}">${t.status}</span>
-                                    <span class="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-blue-400 font-mono uppercase">${t.collection}</span>
+                                    <span class="font-bold text-sm text-slate-100 truncate">${escapeHtml(t.customerName)}</span>
+                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${paid ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}">${escapeHtml(t.status)}</span>
+                                    <span class="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-sky-400 font-mono uppercase">${t.isCustomBill ? 'CUSTOM BILL' : escapeHtml(t.collection)}</span>
                                 </div>
                                 <div class="text-xs text-slate-400 mt-1 space-y-0.5">
-                                    <div>Mob: <b class="text-slate-200">${t.mobileNumber || '-'}</b> • ID: <b class="text-slate-200">${t.userId}</b></div>
-                                    <div class="text-blue-400 font-semibold">${t.planType}</div>
-                                    ${t.description ? `<div class="text-slate-300 italic">${t.description}</div>` : ''}
+                                    <div>Mob: <b class="text-slate-200">${escapeHtml(t.mobileNumber || '-')}</b> • ID: <b class="text-slate-200">${escapeHtml(t.userId)}</b></div>
+                                    <div class="text-sky-400 font-semibold">${escapeHtml(t.planType)}</div>
+                                    ${t.description ? `<div class="text-slate-300 italic">${escapeHtml(t.description)}</div>` : ''}
                                 </div>
                             </div>
                             <div class="text-right shrink-0">
-                                <div class="text-lg font-bold text-slate-100">₹${t.amount}</div>
-                                <div class="text-[11px] text-orange-400 font-semibold">${t.paymentMethod}</div>
-                                <div class="text-[10px] text-slate-400 max-w-[130px] truncate">${t.utrId || 'Sync ID: ' + t.id.slice(-6)}</div>
+                                <div class="text-lg font-bold text-slate-100">₹${Number(t.amount || 0).toLocaleString('en-IN')}</div>
+                                <div class="text-[11px] text-orange-400 font-semibold">${escapeHtml(t.paymentMethod)}</div>
+                                <div class="text-[10px] text-slate-400 max-w-[130px] truncate">${escapeHtml(t.utrId || invNo)}</div>
                             </div>
                         </div>
-                        <div class="flex items-center justify-between border-t border-slate-800 pt-2.5 gap-2">
-                            <span class="text-[10px] text-slate-500">${dateStr}</span>
+                        <div class="flex items-center justify-between border-t border-slate-800 pt-2.5 gap-2 flex-wrap">
+                            <span class="text-[10px] text-slate-500">${escapeHtml(dateStr)} • ${escapeHtml(invNo)}</span>
                             <div class="flex items-center space-x-2">
-                                <button onclick="generatePdfReceipt('${t.id}')" class="bg-slate-800 hover:bg-slate-700 text-blue-400 border border-blue-500/30 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center space-x-1">
-                                    <span>📄 PDF Receipt</span>
+                                <button type="button" data-inv-id="${safeId}" onclick="openInvoiceModalById(this.getAttribute('data-inv-id'))" class="bg-slate-800 hover:bg-slate-700 text-sky-400 border border-sky-500/30 px-3 py-2 rounded-xl text-xs font-semibold flex items-center space-x-1 min-h-[40px]">
+                                    <span>📄 PDF Bill</span>
                                 </button>
-                                ${!isPaid && t.collection !== 'customers' && t.collection !== 'tickets' ? `
-                                    <button onclick="verifyUtr('${t.collection}', '${t.id}')" class="bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-1.5 rounded-xl text-xs font-semibold shadow-md">
+                                ${!paid && t.collection !== 'customers' && t.collection !== 'tickets' ? `
+                                    <button type="button" data-v-col="${safeCol}" data-v-id="${safeId}" onclick="verifyUtr(this.getAttribute('data-v-col'), this.getAttribute('data-v-id'))" class="bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md min-h-[40px]">
                                         Verify & Mark Paid
                                     </button>
                                 ` : ''}
@@ -1113,141 +1631,494 @@
             });
         }
 
-        function generatePdfReceipt(id) {
+        function openInvoiceModalById(id) {
             const t = allTransactions.find(x => x.id === id);
+            if (t) openInvoiceModal(t);
+        }
+
+        function openInvoiceModal(t) {
+            currentInvoiceTx = t;
+            const invNo = getInvoiceNo(t);
+            const dateStr = getTxDate(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+            const addr = getInvoiceAddress(t);
+            const validity = getInvoiceValidity(t);
+            const paid = isTxPaid(t);
+            const amtFormatted = '₹' + Number(t.amount || 0).toLocaleString('en-IN');
+            const refId = t.utrId || t.id || invNo;
+            const desc = t.description && t.description.toLowerCase() !== t.planType.toLowerCase()
+                ? `${t.planType} — ${t.description}`
+                : t.planType;
+
+            document.getElementById('invoicePrintArea').innerHTML = `
+                <div class="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200">
+                    <div>
+                        <h2 class="text-base sm:text-lg font-extrabold text-[#0F172A] tracking-tight">ONECLICK INTERNET BROADBAND SERVICES</h2>
+                        <p class="text-xs text-slate-600 mt-0.5">High-Speed FTTH Fiber &amp; IPTV • Kalyan East, Maharashtra - 421306</p>
+                        <p class="text-xs text-slate-600">Helpline: <b class="text-[#0F172A]">+91 7208749934</b> • <span class="text-[#0284C7] font-semibold">oneclickinternetbroadbandservices.com</span></p>
+                    </div>
+                    <span class="px-3 py-1 rounded-full text-xs font-extrabold border ${paid ? 'bg-emerald-50 text-emerald-700 border-emerald-300' : 'bg-amber-50 text-amber-700 border-amber-300'}">${paid ? 'PAID' : escapeHtml(String(t.status || 'PENDING').toUpperCase())}</span>
+                </div>
+
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Invoice Details</div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Receipt / Invoice No.</span><b class="text-[#0F172A]">${escapeHtml(invNo)}</b></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Billing Date &amp; Time</span><span class="text-[#0F172A] text-right">${escapeHtml(dateStr)}</span></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Payment Mode</span><b class="text-[#0F172A]">${escapeHtml(t.paymentMethod)}</b></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Transaction / Ref ID</span><span class="text-[#0F172A] font-mono text-[11px] break-all text-right">${escapeHtml(refId)}</span></div>
+                    </div>
+                    <div class="bg-white border border-slate-200 rounded-xl p-3.5 space-y-1.5">
+                        <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7]">Billed To</div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Customer Name</span><b class="text-[#0F172A] text-right">${escapeHtml(t.customerName)}</b></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">User ID</span><span class="text-[#0F172A] font-mono">${escapeHtml(t.userId || '-')}</span></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500">Mobile Number</span><span class="text-[#0F172A]">${escapeHtml(t.mobileNumber || '-')}</span></div>
+                        <div class="flex justify-between gap-2"><span class="text-slate-500 shrink-0">Full Address</span><span class="text-[#0F172A] text-right">${escapeHtml(addr)}</span></div>
+                    </div>
+                </div>
+
+                <div class="border border-slate-300 rounded-xl overflow-hidden">
+                    <table class="w-full text-xs">
+                        <thead class="bg-[#F0F9FF] border-b border-[#0284C7] text-[#0F172A]">
+                            <tr>
+                                <th class="text-left px-3.5 py-2.5 font-bold">Plan / Service Description</th>
+                                <th class="text-left px-3 py-2.5 font-bold">Speed / Validity</th>
+                                <th class="text-right px-3.5 py-2.5 font-bold">Amount</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-200 text-[#0F172A]">
+                            <tr>
+                                <td class="px-3.5 py-3 font-bold">${escapeHtml(desc)}</td>
+                                <td class="px-3.5 py-3 text-slate-600">${escapeHtml(validity)}</td>
+                                <td class="px-3.5 py-3 text-right font-bold">${escapeHtml(amtFormatted)}</td>
+                            </tr>
+                            <tr>
+                                <td colspan="2" class="px-3.5 py-2 text-slate-600">GST: Not Applicable (No Extra GST)</td>
+                                <td class="px-3.5 py-2 text-right text-slate-600">₹0</td>
+                            </tr>
+                            <tr class="bg-[#F0F9FF] border-t border-[#0284C7]">
+                                <td colspan="2" class="px-3.5 py-3 font-extrabold text-sm text-[#0F172A]">TOTAL AMOUNT</td>
+                                <td class="px-3.5 py-3 text-right font-extrabold text-base text-[#0284C7]">${escapeHtml(amtFormatted)}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="pt-3 border-t border-slate-200 text-center text-[11px] text-slate-500">
+                    <p class="font-semibold text-slate-700">This is a computer-generated official receipt from OneClick Internet Broadband Services.</p>
+                    <p class="mt-0.5">Kalyan East, Maharashtra - 421306 • Helpline: +91 7208749934 • oneclickinternetbroadbandservices.com</p>
+                </div>
+            `;
+
+            const modal = document.getElementById('invoiceModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeInvoiceModal() {
+            const modal = document.getElementById('invoiceModal');
+            modal.classList.remove('flex');
+            modal.classList.add('hidden');
+        }
+
+        function printInvoice() {
+            if (!currentInvoiceTx) return;
+            window.print();
+        }
+
+        function downloadCurrentInvoicePdf() {
+            if (!currentInvoiceTx) return;
+            generatePdfReceipt(currentInvoiceTx);
+        }
+
+        function shareInvoiceWhatsApp() {
+            if (!currentInvoiceTx) return;
+            const t = currentInvoiceTx;
+            const invNo = getInvoiceNo(t);
+            const digits = String(t.mobileNumber || '').replace(/\D/g, '');
+            const waPhone = digits.length === 10 ? '91' + digits : digits;
+            const text = [
+                'ONECLICK INTERNET BROADBAND SERVICES',
+                `Official Receipt: ${invNo}`,
+                `Customer: ${t.customerName} (${t.userId})`,
+                `Service: ${t.planType}${t.description ? ' - ' + t.description : ''}`,
+                `Validity: ${getInvoiceValidity(t)}`,
+                `Total Amount: ₹${Number(t.amount || 0).toLocaleString('en-IN')} (No Extra GST)`,
+                `Payment Mode: ${t.paymentMethod} | Status: ${isTxPaid(t) ? 'PAID' : t.status}`,
+                `Ref ID: ${t.utrId || t.id || invNo}`,
+                'Kalyan East, Maharashtra - 421306 | +91 7208749934',
+                'oneclickinternetbroadbandservices.com'
+            ].join('\n');
+            const url = waPhone
+                ? `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`
+                : `https://wa.me/?text=${encodeURIComponent(text)}`;
+            window.open(url, '_blank', 'noopener,noreferrer');
+        }
+
+        function generatePdfReceipt(idOrTx) {
+            const t = typeof idOrTx === 'string'
+                ? allTransactions.find(x => x.id === idOrTx)
+                : idOrTx;
             if (!t) return;
             const { jsPDF } = window.jspdf;
-            const doc = new jsPDF();
+            const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+            const invNo = getInvoiceNo(t);
+            const dateStr = getTxDate(t).toLocaleString('en-IN');
+            const addr = getInvoiceAddress(t);
+            const validity = getInvoiceValidity(t);
+            const paid = isTxPaid(t);
+            const refId = String(t.utrId || t.id || invNo);
+            const desc = t.description && t.description.toLowerCase() !== t.planType.toLowerCase()
+                ? `${t.planType} - ${t.description}`
+                : t.planType;
 
-            // Light Mode White Background
+            // Crisp pure white background (#FFFFFF) — never dark-mode ink-heavy headers
             doc.setFillColor(255, 255, 255);
             doc.rect(0, 0, 210, 297, 'F');
+            doc.setDrawColor(226, 232, 240);
+            doc.roundedRect(10, 10, 190, 277, 3, 3, 'S');
+            doc.setFillColor(2, 132, 199); // #0284C7 accent strip
+            doc.rect(10, 10, 190, 2.5, 'F');
 
-            // Header Box (#0F172A slate-900)
-            doc.setFillColor(15, 23, 42);
-            doc.rect(0, 0, 210, 45, 'F');
-
-            doc.setTextColor(255, 255, 255);
-            doc.setFontSize(16);
-            doc.setFont('helvetica', 'bold');
-            doc.text("OneClick Internet Broadband Services", 15, 18);
-
-            doc.setFontSize(9);
-            doc.setFont('helvetica', 'normal');
-            doc.text("Kalyan East, Thane - 421306 | Phone: +91 7208749934", 15, 26);
-            doc.text("Official Real-Time Sync & Transaction Receipt", 15, 34);
-
-            // Invoice Metadata
-            doc.setTextColor(15, 23, 42); // Explicit dark text color #0F172A
+            // Header
+            doc.setTextColor(15, 23, 42); // #0F172A
             doc.setFontSize(14);
             doc.setFont('helvetica', 'bold');
-            doc.text(`RECEIPT / INVOICE`, 15, 60);
+            doc.text('ONECLICK INTERNET BROADBAND SERVICES', 16, 26);
 
-            doc.setFontSize(10);
+            doc.setFontSize(8.5);
             doc.setFont('helvetica', 'normal');
-            const dateStr = getTxDate(t).toLocaleString('en-IN');
-            
-            doc.text(`Reference / UTR ID: ${t.utrId || t.id}`, 15, 70);
-            doc.text(`Date & Time: ${dateStr}`, 15, 78);
-            doc.text(`Status: ${t.status.toUpperCase()}`, 15, 86);
-            doc.text(`Collection: ${t.collection.toUpperCase()}`, 15, 94);
-
-            // Customer Details Box
-            doc.setDrawColor(203, 213, 225);
-            doc.setFillColor(248, 250, 252);
-            doc.roundedRect(15, 105, 180, 45, 3, 3, 'FD');
-
+            doc.setTextColor(71, 85, 105);
+            doc.text('High-Speed FTTH Fiber & IPTV | Kalyan East, Maharashtra - 421306', 16, 32);
+            doc.text('Helpline: +91 7208749934', 16, 37);
+            doc.setTextColor(2, 132, 199);
             doc.setFont('helvetica', 'bold');
-            doc.setTextColor(15, 23, 42);
-            doc.text("CUSTOMER DETAILS", 20, 115);
-            doc.setFont('helvetica', 'normal');
-            doc.text(`Customer Name: ${t.customerName}`, 20, 125);
-            doc.text(`Mobile Number: ${t.mobileNumber || '-'}`, 20, 133);
-            doc.text(`Customer User ID: ${t.userId}`, 20, 141);
+            doc.text('oneclickinternetbroadbandservices.com', 56, 37);
 
-            // Service & Amount Table Header
-            doc.setFillColor(15, 23, 42);
-            doc.rect(15, 160, 180, 10, 'F');
-            doc.setTextColor(255, 255, 255);
-            doc.setFont('helvetica', 'bold');
-            doc.text("Description / Plan", 20, 166);
-            doc.text("Payment Mode", 110, 166);
-            doc.text("Amount (INR)", 160, 166);
-
-            // Table Row
-            doc.setTextColor(15, 23, 42);
-            doc.setFont('helvetica', 'normal');
-            doc.text(`${t.planType}`, 20, 180);
-            doc.text(`${t.paymentMethod}`, 110, 180);
-            doc.setFont('helvetica', 'bold');
-            doc.text(`Rs. ${t.amount.toLocaleString('en-IN')}`, 160, 180);
-
-            // Total / Footer
-            doc.setDrawColor(15, 23, 42);
-            doc.line(15, 195, 195, 195);
-            doc.setFontSize(11);
-            doc.setFont('helvetica', 'bold');
-            doc.text(`Total Amount: Rs. ${t.amount.toLocaleString('en-IN')} (No Extra GST)`, 190, 205, { align: 'right' });
-
+            // PAID / status badge
+            const badgeText = paid ? 'PAID' : String(t.status || 'PENDING').toUpperCase();
+            doc.setFillColor(paid ? 236 : 255, paid ? 253 : 251, paid ? 245 : 235);
+            doc.setDrawColor(paid ? 110 : 252, paid ? 231 : 211, paid ? 183 : 77);
+            doc.roundedRect(166, 20, 28, 9, 4, 4, 'FD');
+            doc.setTextColor(paid ? 4 : 180, paid ? 120 : 83, paid ? 87 : 9);
             doc.setFontSize(9);
-            doc.setFont('helvetica', 'italic');
-            doc.text("Thank you for choosing OneClick Internet Broadband Services!", 105, 240, { align: 'center' });
-            doc.text("This is an official computer-generated digital receipt from Kalyan East Network Operations.", 105, 248, { align: 'center' });
+            doc.setFont('helvetica', 'bold');
+            doc.text(badgeText, 180, 26, { align: 'center' });
 
-            doc.save(`OneClick_Receipt_${t.userId}_${t.id.slice(-6)}.pdf`);
+            // Divider
+            doc.setDrawColor(203, 213, 225);
+            doc.line(16, 43, 194, 43);
+
+            // Title
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(12);
+            doc.setFont('helvetica', 'bold');
+            doc.text('OFFICIAL PAYMENT RECEIPT / INVOICE', 16, 52);
+
+            // Two-column cards: Invoice Meta + Billed To
+            doc.setFillColor(248, 250, 252);
+            doc.setDrawColor(203, 213, 225);
+            doc.roundedRect(16, 57, 86, 46, 2, 2, 'FD');
+            doc.setFillColor(255, 255, 255);
+            doc.roundedRect(108, 57, 86, 46, 2, 2, 'FD');
+
+            doc.setTextColor(2, 132, 199);
+            doc.setFontSize(8);
+            doc.setFont('helvetica', 'bold');
+            doc.text('INVOICE DETAILS', 20, 64);
+            doc.text('BILLED TO', 112, 64);
+
+            doc.setFontSize(8.5);
+            doc.setTextColor(100, 116, 139);
+            doc.setFont('helvetica', 'normal');
+            doc.text('Invoice / Receipt No.:', 20, 71);
+            doc.text('Billing Date & Time:', 20, 79);
+            doc.text('Payment Mode:', 20, 87);
+            doc.text('Transaction / Ref ID:', 20, 95);
+
+            doc.setTextColor(15, 23, 42);
+            doc.setFont('helvetica', 'bold');
+            doc.text(invNo, 54, 71);
+            doc.setFont('helvetica', 'normal');
+            doc.text(String(dateStr).slice(0, 26), 54, 79);
+            doc.setFont('helvetica', 'bold');
+            doc.text(String(t.paymentMethod || 'UPI'), 54, 87);
+            doc.setFont('helvetica', 'normal');
+            doc.text(refId.slice(0, 24), 54, 95);
+
+            doc.setTextColor(100, 116, 139);
+            doc.text('Customer Name:', 112, 71);
+            doc.text('User ID:', 112, 79);
+            doc.text('Mobile:', 112, 87);
+            doc.text('Address:', 112, 95);
+
+            doc.setTextColor(15, 23, 42);
+            doc.setFont('helvetica', 'bold');
+            doc.text(String(t.customerName || 'Customer').slice(0, 28), 137, 71);
+            doc.setFont('helvetica', 'normal');
+            doc.text(String(t.userId || '-').slice(0, 26), 137, 79);
+            doc.text(String(t.mobileNumber || '-'), 137, 87);
+            doc.text(doc.splitTextToSize(addr, 54).slice(0, 2), 137, 95);
+
+            // Itemized Table
+            doc.setFillColor(240, 249, 255); // #F0F9FF
+            doc.rect(16, 114, 178, 10, 'F');
+            doc.setDrawColor(2, 132, 199);
+            doc.line(16, 114, 194, 114);
+            doc.line(16, 124, 194, 124);
+
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(9);
+            doc.setFont('helvetica', 'bold');
+            doc.text('Plan / Service Description', 20, 120.5);
+            doc.text('Speed / Validity Period', 112, 120.5);
+            doc.text('Amount (INR)', 190, 120.5, { align: 'right' });
+
+            const descLines = doc.splitTextToSize(String(desc || 'Broadband Service'), 86);
+            const rowHeight = Math.max(12, descLines.length * 5 + 6);
+            doc.setTextColor(15, 23, 42);
+            doc.setFont('helvetica', 'bold');
+            doc.text(descLines, 20, 131);
+            doc.setFont('helvetica', 'normal');
+            doc.text(doc.splitTextToSize(String(validity), 46).slice(0, 2), 112, 131);
+            doc.setFont('helvetica', 'bold');
+            doc.text(`Rs. ${Number(t.amount || 0).toLocaleString('en-IN')}`, 190, 131, { align: 'right' });
+
+            let y = 124 + rowHeight;
+            doc.setDrawColor(226, 232, 240);
+            doc.line(16, y, 194, y);
+            y += 8;
+
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(71, 85, 105);
+            doc.text('GST: Not Applicable (No Extra GST)', 20, y);
+            doc.text('Rs. 0', 190, y, { align: 'right' });
+            y += 6;
+
+            doc.setFillColor(240, 249, 255);
+            doc.rect(16, y, 178, 12, 'F');
+            doc.setDrawColor(2, 132, 199);
+            doc.line(16, y, 194, y);
+            doc.line(16, y + 12, 194, y + 12);
+
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(10.5);
+            doc.setFont('helvetica', 'bold');
+            doc.text('TOTAL AMOUNT', 20, y + 7.5);
+            doc.setTextColor(2, 132, 199);
+            doc.setFontSize(12);
+            doc.text(`Rs. ${Number(t.amount || 0).toLocaleString('en-IN')}`, 190, y + 7.5, { align: 'right' });
+
+            // Footer
+            doc.setDrawColor(226, 232, 240);
+            doc.line(16, 260, 194, 260);
+            doc.setTextColor(15, 23, 42);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'bold');
+            doc.text('This is a computer-generated official receipt from OneClick Internet Broadband Services.', 105, 267, { align: 'center' });
+            doc.setTextColor(100, 116, 139);
+            doc.setFontSize(8);
+            doc.setFont('helvetica', 'normal');
+            doc.text('Kalyan East, Maharashtra - 421306  |  Helpline: +91 7208749934  |  oneclickinternetbroadbandservices.com', 105, 273, { align: 'center' });
+
+            doc.save(`OneClick_Invoice_${invNo}.pdf`);
         }
 
         function generateSummaryPdf() {
             const { jsPDF } = window.jspdf;
-            const doc = new jsPDF();
+            const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+            const paidTotal = allTransactions.filter(isTxPaid).reduce((s, x) => s + Number(x.amount || 0), 0);
 
-            doc.setFillColor(15, 23, 42);
-            doc.rect(0, 0, 210, 40, 'F');
-            doc.setTextColor(255, 255, 255);
-            doc.setFontSize(15);
-            doc.setFont('helvetica', 'bold');
-            doc.text("OneClick Internet - Summary & Collection Report", 15, 20);
-            doc.setFontSize(9);
-            doc.setFont('helvetica', 'normal');
-            doc.text(`Generated on: ${new Date().toLocaleString('en-IN')} | Category: ${currentFilter}`, 15, 28);
+            // Crisp pure white background (#FFFFFF) with #0284C7 accent strip
+            doc.setFillColor(255, 255, 255);
+            doc.rect(0, 0, 210, 297, 'F');
+            doc.setFillColor(2, 132, 199);
+            doc.rect(10, 10, 190, 2.5, 'F');
 
             doc.setTextColor(15, 23, 42);
-            doc.setFontSize(12);
+            doc.setFontSize(13);
             doc.setFont('helvetica', 'bold');
-            doc.text("Synced Records Overview", 15, 52);
+            doc.text('ONECLICK INTERNET BROADBAND SERVICES', 14, 22);
+            doc.setFontSize(8.5);
+            doc.setFont('helvetica', 'normal');
+            doc.setTextColor(71, 85, 105);
+            doc.text(`Collection & Billing Summary (${currentFilter}) | Kalyan East, Maharashtra - 421306 | +91 7208749934`, 14, 28);
+            doc.text(`Generated: ${new Date().toLocaleString('en-IN')} | Records: ${allTransactions.length} | Paid Total: Rs. ${paidTotal.toLocaleString('en-IN')}`, 14, 34);
 
-            let y = 62;
-            doc.setFontSize(9);
+            let y = 44;
+            doc.setFillColor(240, 249, 255);
+            doc.rect(14, y, 182, 8, 'F');
+            doc.setDrawColor(2, 132, 199);
+            doc.line(14, y, 196, y);
+            doc.line(14, y + 8, 196, y + 8);
+            doc.setFontSize(8);
             doc.setFont('helvetica', 'bold');
-            doc.text("Date", 15, y);
-            doc.text("Customer", 55, y);
-            doc.text("Collection", 110, y);
-            doc.text("Amount", 150, y);
-            doc.text("Status", 180, y);
+            doc.setTextColor(15, 23, 42);
+            doc.text('Invoice', 16, y + 5.5);
+            doc.text('Customer', 44, y + 5.5);
+            doc.text('Description', 88, y + 5.5);
+            doc.text('Mode', 144, y + 5.5);
+            doc.text('Amount', 164, y + 5.5);
+            doc.text('Status', 184, y + 5.5);
+            y += 12;
 
-            y += 4;
-            doc.setDrawColor(203, 213, 225);
-            doc.line(15, y, 195, y);
-            y += 8;
-
-            const filtered = allTransactions.slice(0, 35);
-            filtered.forEach(t => {
-                if (y > 275) {
+            allTransactions.slice(0, 60).forEach(t => {
+                if (y > 272) {
                     doc.addPage();
+                    doc.setFillColor(255, 255, 255);
+                    doc.rect(0, 0, 210, 297, 'F');
                     y = 20;
                 }
-                const dt = getTxDate(t).toLocaleDateString('en-IN');
                 doc.setFont('helvetica', 'normal');
                 doc.setTextColor(15, 23, 42);
-                doc.text(dt, 15, y);
-                doc.text(t.customerName.slice(0, 20), 55, y);
-                doc.text(t.collection, 110, y);
-                doc.text(`Rs. ${t.amount}`, 150, y);
-                doc.text(t.status, 180, y);
-                y += 8;
+                doc.text(getInvoiceNo(t), 16, y);
+                doc.text(String(t.customerName || '').slice(0, 22), 44, y);
+                doc.text(String(t.planType || '').slice(0, 28), 88, y);
+                doc.text(String(t.paymentMethod || '').slice(0, 9), 144, y);
+                doc.text(`Rs. ${Number(t.amount || 0)}`, 164, y);
+                doc.text(String(t.status || '').toUpperCase().slice(0, 8), 184, y);
+                doc.setDrawColor(226, 232, 240);
+                doc.line(14, y + 2, 196, y + 2);
+                y += 7;
             });
 
+            doc.setTextColor(100, 116, 139);
+            doc.setFontSize(7.5);
+            doc.text('This is a computer-generated official receipt summary from OneClick Internet Broadband Services.', 105, 285, { align: 'center' });
             doc.save(`OneClick_Summary_Report_${currentFilter}.pdf`);
+        }
+
+        let customBillCustomerList = [];
+
+        function openCustomBillModal() {
+            const select = document.getElementById('cbCustomerSelect');
+            const map = new Map();
+            allCustomerEntries.forEach(e => {
+                const key = (e.mobile || e.name || '').toLowerCase();
+                if (e.name && !map.has(key)) {
+                    map.set(key, {
+                        name: e.name,
+                        mobile: e.mobile || '',
+                        userId: e.id ? 'OC-' + String(e.id).slice(-5).toUpperCase() : '',
+                        address: [e.address, e.area].filter(Boolean).join(', ')
+                    });
+                }
+            });
+            allTransactions.forEach(t => {
+                const key = (t.mobileNumber || t.userId || t.customerName || '').toLowerCase();
+                if (t.customerName && !map.has(key)) {
+                    map.set(key, {
+                        name: t.customerName,
+                        mobile: t.mobileNumber || '',
+                        userId: t.userId || '',
+                        address: t.customerAddress || ''
+                    });
+                }
+            });
+            customBillCustomerList = Array.from(map.values()).slice(0, 50);
+            select.innerHTML = '<option value="">-- Enter Manually or Pick Customer --</option>' +
+                customBillCustomerList.map((c, idx) =>
+                    `<option value="${idx}">${escapeHtml(c.name)} (${escapeHtml(c.mobile || c.userId || 'No Mobile')})</option>`
+                ).join('');
+            document.getElementById('customBillModal').classList.remove('hidden');
+            document.getElementById('customBillModal').classList.add('flex');
+        }
+
+        function closeCustomBillModal() {
+            document.getElementById('customBillModal').classList.remove('flex');
+            document.getElementById('customBillModal').classList.add('hidden');
+        }
+
+        function onPickExistingCustomer() {
+            const idx = document.getElementById('cbCustomerSelect').value;
+            if (idx === '') return;
+            const c = customBillCustomerList[Number(idx)];
+            if (!c) return;
+            document.getElementById('cbName').value = c.name || '';
+            document.getElementById('cbMobile').value = c.mobile || '';
+            document.getElementById('cbUserId').value = c.userId || '';
+            document.getElementById('cbAddress').value = c.address || '';
+        }
+
+        function applyCustomBillPreset(title, amt, validity) {
+            document.getElementById('cbItem').value = title;
+            if (amt !== '') document.getElementById('cbAmount').value = amt;
+            document.getElementById('cbValidity').value = validity;
+        }
+
+        async function handleCreateCustomBill(e) {
+            e.preventDefault();
+            const btn = document.getElementById('cbSubmitBtn');
+            const name = document.getElementById('cbName').value.trim();
+            const mobile = document.getElementById('cbMobile').value.trim();
+            const userId = document.getElementById('cbUserId').value.trim() || ('OC-' + Math.floor(10000 + Math.random() * 90000));
+            const address = document.getElementById('cbAddress').value.trim();
+            const itemName = document.getElementById('cbItem').value.trim();
+            const desc = document.getElementById('cbDescription').value.trim();
+            const amount = Number(document.getElementById('cbAmount').value);
+            const validityDays = Number(document.getElementById('cbValidity').value) || 0;
+            const paymentMethod = document.getElementById('cbMode').value;
+            const status = document.getElementById('cbStatus').value;
+            const invoiceNo = 'OCF-' + String(Date.now()).slice(-6);
+            const refId = document.getElementById('cbRefId').value.trim() || `${paymentMethod.toUpperCase()}-${String(Date.now()).slice(-6)}`;
+            const speedOrValidity = validityDays > 0 ? `${validityDays} Days Validity` : 'One-Time Charge';
+
+            if (!name || !mobile || !itemName || !(amount > 0)) {
+                alert('Please fill Customer Name, Mobile, Item Description, and a valid Amount.');
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerText = 'Saving...';
+            try {
+                const payload = {
+                    invoiceNo,
+                    receiptNo: invoiceNo,
+                    customerName: name,
+                    mobileNumber: mobile,
+                    mobile,
+                    userId,
+                    customerAddress: address,
+                    address,
+                    planType: itemName,
+                    planName: itemName,
+                    itemName,
+                    description: desc,
+                    speedOrValidity,
+                    validityDays,
+                    amount,
+                    gstApplicable: false,
+                    gstNote: 'GST: Not Applicable (No Extra GST)',
+                    paymentMethod,
+                    paymentMode: paymentMethod,
+                    utrId: refId,
+                    transactionId: refId,
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    status,
+                    paymentStatus: status,
+                    billCategory: itemName,
+                    isCustomBill: true,
+                    source: 'AdminSync',
+                    operatorId: 'oneclicknet'
+                };
+                const docRef = await db.collection('payments').add(payload);
+                closeCustomBillModal();
+                document.getElementById('customBillForm').reset();
+                document.getElementById('cbItem').value = 'Router / ONT Device';
+                document.getElementById('cbAmount').value = '1200';
+                document.getElementById('cbValidity').value = '0';
+                openInvoiceModal({
+                    ...payload,
+                    id: docRef.id,
+                    collection: 'payments',
+                    timestamp: new Date()
+                });
+            } catch (err) {
+                alert('Error creating custom bill: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = 'Generate Bill & PDF';
+            }
         }
 
         function onCollectionChange() {

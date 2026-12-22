@@ -81,13 +81,25 @@ object AdminAlertNotifier {
         )
     }
 
+    fun notifyCustomerEntry(context: Context, entry: com.example.data.model.UnifiedCustomerEntry) {
+        triggerSoundVibrationAndWake(context)
+        postLockScreenNotification(
+            context = context,
+            notificationId = ("entry_${entry.collection}_${entry.id}").hashCode(),
+            title = entry.notificationTitle,
+            body = entry.notificationBody,
+            openTab = "customers"
+        )
+    }
+
     fun notifyTransaction(context: Context, title: String, body: String, notificationKey: String) {
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = ("txn_$notificationKey").hashCode(),
             title = title,
-            body = body
+            body = body,
+            openTab = "payments"
         )
     }
 
@@ -142,7 +154,8 @@ object AdminAlertNotifier {
         context: Context,
         notificationId: Int,
         title: String,
-        body: String
+        body: String,
+        openTab: String = "requests"
     ) {
         ensureChannel(context)
 
@@ -160,7 +173,7 @@ object AdminAlertNotifier {
         try {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra("open_tab", "requests")
+                putExtra("open_tab", openTab)
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,

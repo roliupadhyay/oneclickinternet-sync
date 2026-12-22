@@ -44,8 +44,10 @@ import com.example.R
 import com.example.data.model.CustomerActivityItem
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
+import com.example.data.model.UnifiedCustomerEntry
 import com.example.data.repository.OneClickRepository
 import com.example.notifications.AdminAlertNotifier
+import com.example.pdf.InvoicePdfHelper
 import com.example.update.AppUpdateInfo
 import com.example.update.InAppUpdater
 import com.google.firebase.Timestamp
@@ -66,8 +68,9 @@ fun DashboardScreen(
     val repository = remember { OneClickRepository(context) }
     val scope = rememberCoroutineScope()
 
-    var activeSection by remember { mutableStateOf("payments") } // "payments" or "requests"
+    var activeSection by remember { mutableStateOf("payments") } // "payments", "customers", "requests"
     var transactions by remember { mutableStateOf<List<TransactionItem>>(emptyList()) }
+    var customerEntries by remember { mutableStateOf<List<UnifiedCustomerEntry>>(emptyList()) }
     var serviceRequests by remember { mutableStateOf<List<ServiceRequestItem>>(emptyList()) }
     var customerActivities by remember { mutableStateOf<List<CustomerActivityItem>>(emptyList()) }
     var completingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -75,9 +78,12 @@ fun DashboardScreen(
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var selectedMode by remember { mutableStateOf("All Modes") }
+    var entryFilter by remember { mutableStateOf("All") }
     var requestFilter by remember { mutableStateOf("All") }
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var showCustomBillDialog by remember { mutableStateOf(false) }
+    var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
     var newAlertMessage by remember { mutableStateOf<String?>(null) }
 
@@ -96,8 +102,8 @@ fun DashboardScreen(
     ) { /* handled gracefully; in-app banner still works even if denied */ }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests") {
-            activeSection = "requests"
+        if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments") {
+            activeSection = initialTab
             onTabHandled()
         }
     }
@@ -142,33 +148,50 @@ fun DashboardScreen(
             repository.observeAllTransactions().collectLatest { list ->
                 if (previousCount != -1 && list.size > previousCount) {
                     val latest = list.firstOrNull()
-                    val title = if (latest?.isBooking == true) {
-                        "🆕 New ₹300 Connection Booking"
-                    } else if (latest?.isRenewal == true) {
-                        "♻️ New Plan Renewal"
-                    } else {
-                        "💰 New Payment Received"
+                    // Avoid double-notifying bookings; observeUnifiedCustomerEntries sends full rich alert
+                    if (latest?.collection != "bookings") {
+                        val title = if (latest?.isRenewal == true) {
+                            "♻️ New Plan Renewal"
+                        } else {
+                            "💰 New Payment Received"
+                        }
+                        val alert = if (latest != null) {
+                            "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
+                        } else {
+                            "New transaction received in real time!"
+                        }
+                        AdminAlertNotifier.notifyTransaction(
+                            context = context,
+                            title = title,
+                            body = alert,
+                            notificationKey = latest?.id ?: System.currentTimeMillis().toString()
+                        )
+                        newAlertMessage = "$title • $alert"
+                        Toast.makeText(context, "$title: $alert", Toast.LENGTH_LONG).show()
                     }
-                    val alert = if (latest != null) {
-                        "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
-                    } else {
-                        "New transaction received in real time!"
-                    }
-                    AdminAlertNotifier.notifyTransaction(
-                        context = context,
-                        title = title,
-                        body = alert,
-                        notificationKey = latest?.id ?: System.currentTimeMillis().toString()
-                    )
-                    newAlertMessage = "$title • $alert"
-                    Toast.makeText(context, "$title: $alert", Toast.LENGTH_LONG).show()
                 }
                 previousCount = list.size
                 transactions = list
             }
         }
 
-        // 2. Real-time Customer Service Requests (Address, Wi-Fi Password, MAC Reset)
+        // 2. Real-time Unified Customer Entries (bookings, customers, partial_leads from Website & Fiber App)
+        launch {
+            repository.observeUnifiedCustomerEntries().collect { update ->
+                customerEntries = update.items
+                update.newlyAdded.forEach { entry ->
+                    AdminAlertNotifier.notifyCustomerEntry(context, entry)
+                    newAlertMessage = "${entry.notificationTitle} • ${entry.notificationBody}"
+                    Toast.makeText(
+                        context,
+                        "${entry.notificationTitle}: ${entry.name} (${entry.mobile})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        // 3. Real-time Customer Service Requests (Address, Wi-Fi Password, MAC Reset)
         launch {
             repository.observeServiceRequests().collect { update ->
                 serviceRequests = update.items
@@ -184,7 +207,7 @@ fun DashboardScreen(
             }
         }
 
-        // 3. Real-time Customer Activities (Login, Booking, Renewal, etc.)
+        // 4. Real-time Customer Activities (Login, Booking, Renewal, etc.)
         launch {
             repository.observeCustomerActivities().collect { update ->
                 customerActivities = update.items
@@ -247,6 +270,7 @@ fun DashboardScreen(
             }
 
             val matchesMode = when (selectedMode) {
+                "PayU" -> item.paymentMethod.contains("PayU", ignoreCase = true)
                 "PhonePe" -> item.paymentMethod.contains("PhonePe", ignoreCase = true)
                 "UPI" -> item.paymentMethod.contains("UPI", ignoreCase = true)
                 "Cash" -> item.paymentMethod.contains("Cash", ignoreCase = true)
@@ -312,6 +336,37 @@ fun DashboardScreen(
                 ),
                 actions = {
                     IconButton(
+                        onClick = {
+                            val pdfRes = InvoicePdfHelper.generateSummaryPdf(
+                                context = context,
+                                transactions = filteredTransactions,
+                                filterLabel = selectedFilter
+                            )
+                            pdfRes.fold(
+                                onSuccess = { file ->
+                                    val saved = InvoicePdfHelper.downloadPdfToDevice(context, file)
+                                    saved.fold(
+                                        onSuccess = { msg ->
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        },
+                        modifier = Modifier.testTag("download_summary_pdf_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PictureAsPdf,
+                            contentDescription = "Download Summary PDF"
+                        )
+                    }
+                    IconButton(
                         onClick = { showExportDialog = true },
                         modifier = Modifier.testTag("export_csv_button")
                     ) {
@@ -335,12 +390,12 @@ fun DashboardScreen(
         floatingActionButton = {
             if (activeSection == "payments") {
                 ExtendedFloatingActionButton(
-                    onClick = { showAddDialog = true },
+                    onClick = { showCustomBillDialog = true },
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.testTag("add_payment_button"),
+                    modifier = Modifier.testTag("create_extra_bill_fab"),
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("Add Payment", fontWeight = FontWeight.SemiBold) }
+                    text = { Text("Create Extra Bill", fontWeight = FontWeight.SemiBold) }
                 )
             }
         }
@@ -390,11 +445,12 @@ fun DashboardScreen(
                 }
             }
 
-            // Primary Section Switcher Tabs
+            // Primary Section Switcher Tabs (3-tab mobile-fit bar)
             item(key = "section_tabs") {
+                val pendingLeadsCount = customerEntries.count { !it.isPaid }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
                         modifier = Modifier
@@ -410,23 +466,23 @@ fun DashboardScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Payments,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                                 tint = if (activeSection == "payments")
                                     MaterialTheme.colorScheme.onPrimary
                                 else
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Payments & UTR",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "Payments",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -435,6 +491,62 @@ fun DashboardScreen(
                                 else
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { activeSection = "customers" }
+                            .testTag("tab_customers_entries"),
+                        color = if (activeSection == "customers")
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.People,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = if (activeSection == "customers")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Customers",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                color = if (activeSection == "customers")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (pendingLeadsCount > 0) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = "$pendingLeadsCount",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -452,23 +564,23 @@ fun DashboardScreen(
                         shape = RoundedCornerShape(14.dp)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SupportAgent,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                                 tint = if (activeSection == "requests")
                                     MaterialTheme.colorScheme.onPrimary
                                 else
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
                                 text = "Requests",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 color = if (activeSection == "requests")
@@ -477,7 +589,7 @@ fun DashboardScreen(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (pendingServiceRequestsCount > 0) {
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
                                 Surface(
                                     color = MaterialTheme.colorScheme.error,
                                     shape = RoundedCornerShape(10.dp)
@@ -487,7 +599,7 @@ fun DashboardScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                     )
                                 }
                             }
@@ -496,7 +608,41 @@ fun DashboardScreen(
                 }
             }
 
-            if (activeSection == "requests") {
+            if (activeSection == "customers") {
+                item(key = "cust_search_bar") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Search name, mobile, email, area, KYC...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customers_search_input"),
+                        shape = RoundedCornerShape(14.dp),
+                        singleLine = true
+                    )
+                }
+
+                allCustomersAndEntriesItems(
+                    entries = customerEntries,
+                    searchQuery = searchQuery,
+                    entryFilter = entryFilter,
+                    onFilterChange = { entryFilter = it }
+                )
+            } else if (activeSection == "requests") {
                 item(key = "req_search_bar") {
                     OutlinedTextField(
                         value = searchQuery,
@@ -598,6 +744,35 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { showCustomBillDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1.35f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("create_extra_bill_button")
+                        ) {
+                            Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Create Extra Bill", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { showAddDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("add_payment_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add UTR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    }
                 }
             }
 
@@ -664,7 +839,7 @@ fun DashboardScreen(
 
             // Payment Mode Selection Chips
             item {
-                val modes = listOf("All Modes", "PhonePe", "UPI", "Cash")
+                val modes = listOf("All Modes", "PayU", "UPI", "Cash", "PhonePe")
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -756,6 +931,7 @@ fun DashboardScreen(
                 items(filteredTransactions, key = { "${it.collection}_${it.id}" }) { item ->
                     TransactionCard(
                         item = item,
+                        onOpenInvoice = { previewInvoiceItem = item },
                         onVerify = {
                             scope.launch {
                                 val res = repository.updateTransactionStatus(item, "Paid")
@@ -781,26 +957,68 @@ fun DashboardScreen(
         }
     }
 
+    if (showCustomBillDialog) {
+        CreateCustomBillDialog(
+            customerEntries = customerEntries,
+            existingTransactions = transactions,
+            onDismiss = { showCustomBillDialog = false },
+            onCreateBill = { newBill ->
+                scope.launch {
+                    val res = repository.addTransaction(newBill)
+                    res.fold(
+                        onSuccess = { savedBill ->
+                            showCustomBillDialog = false
+                            previewInvoiceItem = savedBill
+                            Toast.makeText(
+                                context,
+                                "Custom bill saved & synced! Opening PDF receipt...",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                "Failed to create bill: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (previewInvoiceItem != null) {
+        InvoicePreviewDialog(
+            item = previewInvoiceItem!!,
+            onDismiss = { previewInvoiceItem = null }
+        )
+    }
+
     if (showAddDialog) {
         AddPaymentDialog(
             onDismiss = { showAddDialog = false },
             onSave = { newItem ->
                 scope.launch {
                     val res = repository.addTransaction(newItem)
-                    if (res.isSuccess) {
-                        showAddDialog = false
-                        Toast.makeText(
-                            context,
-                            "Payment/UTR recorded & synced!",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        Toast.makeText(
-                            context,
-                            "Failed to save: ${res.exceptionOrNull()?.message}",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
+                    res.fold(
+                        onSuccess = { savedItem ->
+                            showAddDialog = false
+                            previewInvoiceItem = savedItem
+                            Toast.makeText(
+                                context,
+                                "Payment/UTR recorded & synced!",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                "Failed to save: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
                 }
             }
         )
@@ -960,7 +1178,11 @@ fun SummaryCard(
 }
 
 @Composable
-fun TransactionCard(item: TransactionItem, onVerify: () -> Unit) {
+fun TransactionCard(
+    item: TransactionItem,
+    onOpenInvoice: () -> Unit,
+    onVerify: () -> Unit
+) {
     val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
         dateFormat.format(item.timestamp.toDate())
@@ -1096,44 +1318,55 @@ fun TransactionCard(item: TransactionItem, onVerify: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = dateStr,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = item.collection.uppercase(),
+                        text = "${item.displayInvoiceNo} • ${if (item.isCustomBill) "CUSTOM BILL" else item.collection.uppercase()}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                if (!isPaid) {
-                    Button(
-                        onClick = onVerify,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenInvoice,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("pdf_bill_button_${item.id}")
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Verify UTR & Mark Paid", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("PDF Bill", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
-                } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+
+                    if (!isPaid) {
+                        Button(
+                            onClick = onVerify,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Mark Paid", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    } else {
                         Icon(
                             Icons.Default.Verified,
-                            contentDescription = null,
+                            contentDescription = "Verified & Synced",
                             tint = Color(0xFF34D399),
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "Verified & Synced",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF34D399),
-                            fontWeight = FontWeight.SemiBold
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }

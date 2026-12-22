@@ -19,6 +19,9 @@ service cloud.firestore {
     match /customers/{customerId} {
       allow read, write: if true;
     }
+    match /partial_leads/{leadId} {
+      allow read, write: if true;
+    }
     match /tickets/{ticketId} {
       allow read, write: if true;
     }
