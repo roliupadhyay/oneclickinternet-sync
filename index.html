@@ -225,6 +225,7 @@
                         <button onclick="setFilter('payments')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="payments">Payments & UTR</button>
                         <button onclick="setFilter('bookings')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="bookings">₹300 Bookings</button>
                         <button onclick="setFilter('renewals')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="renewals">Renewals</button>
+                        <button onclick="setFilter('iptv_activations')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="iptv_activations">📺 IPTV</button>
                         <button onclick="setFilter('customers')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="customers">Customers</button>
                         <button onclick="setFilter('tickets')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="tickets">Support Tickets</button>
                     </div>
@@ -1093,16 +1094,16 @@
                 mobileNumber: d.mobileNumber || d.mobile || d.phone || d.phoneNumber || '',
                 userId: d.userId || d.customerId || d.uid || d.id || doc.id,
                 customerAddress: d.customerAddress || d.fullAddress || d.address || d.installationAddress || '',
-                planType: d.planType || d.planName || d.itemName || d.plan || d.serviceName || d.issueType || d.title || (col === 'bookings' ? '₹300 New Connection' : col === 'customers' ? 'New Registration' : col === 'tickets' ? 'Support Ticket' : 'Broadband Plan'),
+                planType: d.planType || d.planName || d.iptvPlan || d.packName || d.itemName || d.plan || d.serviceName || d.issueType || d.title || (col === 'bookings' ? '₹300 New Connection' : col === 'iptv_activations' ? 'One IPTV Activation' : col === 'customers' ? 'New Registration' : col === 'tickets' ? 'Support Ticket' : 'Broadband Plan'),
                 speedOrValidity: d.speedOrValidity || d.speed || d.validityLabel || '',
                 validityDays: validityDays,
                 amount: amountVal,
-                paymentMethod: d.paymentMethod || d.paymentMode || d.method || (col === 'tickets' ? 'Support' : 'UPI'),
+                paymentMethod: d.paymentMethod || d.paymentMode || d.method || (col === 'tickets' ? 'Support' : col === 'iptv_activations' ? 'One IPTV' : 'UPI'),
                 utrId: String(d.bankUtr || d.bank_ref_num || d.bankRefNum || d.bankRefNo || d.utr || d.utrId || d.utrNumber || d.bankTxnId || d.BANKTXNID || d.rrn || d.easepayid || d.mihpayid || d.transactionId || d.txnId || d.referenceId || d.refId || '').trim(),
                 timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || null,
-                status: d.status || d.bookingStatus || d.ticketStatus || d.paymentStatus || d.accountStatus || 'Pending',
-                paymentStatus: d.paymentStatus || d.status || 'Pending',
-                description: d.description || d.details || d.message || d.notes || d.note || '',
+                status: d.status || d.activationStatus || d.iptvStatus || d.bookingStatus || d.ticketStatus || d.paymentStatus || d.accountStatus || 'Pending',
+                paymentStatus: d.paymentStatus || d.activationStatus || d.status || 'Pending',
+                description: d.description || d.details || d.message || d.notes || d.note || d.stbNumber || d.macAddress || d.deviceMac || '',
                 billCategory: d.billCategory || d.category || '',
                 isCustomBill: isCustomBill,
                 technicianStatus: String(d.technicianStatus || d.techStatus || '').trim(),
@@ -1752,16 +1753,19 @@
             listenersInitialized = true;
             requestWebNotificationPermission();
 
-            const collections = ['payments', 'bookings', 'renewals', 'customers', 'tickets'];
-            const dataMap = { payments: {}, bookings: {}, renewals: {}, customers: {}, tickets: {} };
-            const loadedInitial = { payments: false, bookings: false, renewals: false, customers: false, tickets: false };
+            const collections = ['payments', 'bookings', 'renewals', 'customers', 'tickets', 'iptv_activations'];
+            const dataMap = { payments: {}, bookings: {}, renewals: {}, customers: {}, tickets: {}, iptv_activations: {} };
+            const loadedInitial = { payments: false, bookings: false, renewals: false, customers: false, tickets: false, iptv_activations: false };
 
             collections.forEach(col => {
                 db.collection(col).onSnapshot(snapshot => {
                     snapshot.docChanges().forEach(change => {
                         if (loadedInitial[col] && change.type === 'added' && !['bookings', 'customers'].includes(col)) {
                             const item = normalizeDoc(change.doc, col);
-                            triggerAlert(`🔔 New ${col.toUpperCase().slice(0, -1)} Received`, `${item.customerName} - ₹${item.amount} (${item.planType})`);
+                            const alertTitle = col === 'iptv_activations'
+                                ? '📺 One IPTV Activation Received'
+                                : `🔔 New ${col.toUpperCase().slice(0, -1)} Received`;
+                            triggerAlert(alertTitle, `${item.customerName} - ₹${item.amount} (${item.planType})`);
                         }
                     });
 

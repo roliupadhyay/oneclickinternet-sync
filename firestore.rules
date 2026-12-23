@@ -31,5 +31,14 @@ service cloud.firestore {
     match /notices/{noticeId} {
       allow read, write: if true;
     }
+    match /customer_documents/{docId} {
+      allow read, write: if true;
+    }
+    match /iptv_activations/{activationId} {
+      allow read, write: if true;
+    }
+    match /customer_logs/{logId} {
+      allow read, write: if true;
+    }
   }
 }

@@ -32,9 +32,10 @@ data class TransactionItem(
     val otpVerified: Boolean = false,
     val otpLocked: Boolean = false
 ) {
-    val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && planType.contains("300", ignoreCase = true))
+    val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && collection != "iptv_activations" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"
     val isTicket: Boolean get() = collection == "tickets"
+    val isIptvActivation: Boolean get() = collection == "iptv_activations" || planType.contains("iptv", ignoreCase = true) || billCategory.contains("iptv", ignoreCase = true)
     val isBookingOrTicket: Boolean get() = collection == "bookings" || collection == "tickets"
 
     val isPaid: Boolean

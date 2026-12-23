@@ -1,9 +1,16 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
 import android.util.Log
 import com.example.data.model.BilingualNotice
 import com.example.data.model.CustomerActivityItem
+import com.example.data.model.CustomerDocumentItem
+import com.example.data.model.CustomerLogItem
 import com.example.data.model.GatewayModesState
 import com.example.data.model.NoticeConstants
 import com.example.data.model.NoticeType
@@ -35,6 +42,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Date
 import java.util.concurrent.TimeUnit
@@ -48,7 +56,7 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
     // Strictly connect to the (default) Firestore database of project oneclick-internet
     private val db = FirebaseFirestore.getInstance()
 
-    private val collections = listOf("payments", "bookings", "renewals", "tickets")
+    private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
 
     fun observeAllTransactions(): Flow<List<TransactionItem>> = callbackFlow {
         val listMap = mutableMapOf<String, MutableMap<String, TransactionItem>>()
@@ -355,6 +363,7 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val defaultPlan = when (col) {
             "bookings" -> "₹300 New Connection"
             "tickets" -> "Support Ticket"
+            "iptv_activations" -> "One IPTV Activation"
             else -> "Broadband Plan"
         }
         val defaultAmount = if (amount == 0.0 && col == "bookings") 300.0 else amount
@@ -375,6 +384,31 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val otpVerified = (data["otpVerified"] as? Boolean) == true
         val otpLocked = (data["otpLocked"] as? Boolean) == true
 
+        val planTitle = extractString(
+            data,
+            "planType",
+            "planName",
+            "iptvPlan",
+            "packName",
+            "itemName",
+            "plan",
+            "serviceName",
+            "issueType",
+            "title"
+        ).ifBlank { defaultPlan }
+        val descText = extractString(
+            data,
+            "description",
+            "details",
+            "message",
+            "notes",
+            "note",
+            "remarks",
+            "stbNumber",
+            "macAddress",
+            "deviceMac"
+        )
+
         return TransactionItem(
             id = doc.id,
             collection = col,
@@ -382,12 +416,18 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
             userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
             customerAddress = extractString(data, "customerAddress", "fullAddress", "address", "installationAddress"),
-            planType = extractString(data, "planType", "planName", "itemName", "plan", "serviceName", "connectionType", "issueType", "title").ifBlank { defaultPlan },
-            description = extractString(data, "description", "details", "message", "notes", "note", "remarks"),
+            planType = planTitle,
+            description = descText,
             speedOrValidity = extractString(data, "speedOrValidity", "speed", "validityLabel"),
             validityDays = validityDays,
             amount = defaultAmount,
-            paymentMethod = extractString(data, "paymentMethod", "paymentMode", "method", "mode").ifBlank { if (col == "tickets") "Support" else "UPI" },
+            paymentMethod = extractString(data, "paymentMethod", "paymentMode", "method", "mode").ifBlank {
+                when (col) {
+                    "tickets" -> "Support"
+                    "iptv_activations" -> "One IPTV"
+                    else -> "UPI"
+                }
+            },
             utrId = extractUtrString(
                 data,
                 "bankUtr",
@@ -409,12 +449,22 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             ),
             invoiceNo = extractString(data, "invoiceNo", "receiptNo", "billNo"),
             timestamp = timestamp,
-            status = extractString(data, "status", "bookingStatus", "ticketStatus", "paymentStatus").ifBlank { "Pending" },
-            paymentStatus = extractString(data, "paymentStatus", "status").ifBlank { "Pending" },
+            status = extractString(
+                data,
+                "status",
+                "activationStatus",
+                "iptvStatus",
+                "bookingStatus",
+                "ticketStatus",
+                "paymentStatus"
+            ).ifBlank { "Pending" },
+            paymentStatus = extractString(data, "paymentStatus", "activationStatus", "status").ifBlank { "Pending" },
             operatorId = extractString(data, "operatorId", "verifiedBy").ifBlank { "oneclicknet" },
             billCategory = extractString(data, "billCategory", "category", "itemType"),
             isCustomBill = isCustom,
-            source = extractString(data, "source", "platform").ifBlank { "Website" },
+            source = extractString(data, "source", "platform").ifBlank {
+                if (col == "iptv_activations") "OneClick Fiber App" else "Website"
+            },
             technicianStatus = extractString(data, "technicianStatus", "techStatus"),
             technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
             technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
@@ -1234,5 +1284,348 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    fun observeCustomerDocuments(): Flow<List<CustomerDocumentItem>> = callbackFlow {
+        val listener = db.collection("customer_documents").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to customer_documents", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val url = extractString(
+                    data,
+                    "documentUrl",
+                    "kycDocumentUrl",
+                    "docUrl",
+                    "url",
+                    "fileUrl",
+                    "kycUrl",
+                    "idProofUrl",
+                    "documentLink",
+                    "proofUrl"
+                )
+                val docType = extractString(
+                    data,
+                    "documentType",
+                    "kycDocumentType",
+                    "docType",
+                    "idProofType",
+                    "type",
+                    "label"
+                ).ifBlank { "KYC Document" }
+                if (url.isBlank() && docType == "KYC Document") return@mapNotNull null
+
+                CustomerDocumentItem(
+                    id = doc.id,
+                    collection = "customer_documents",
+                    userId = extractString(data, "userId", "customerId", "uid", "accountId"),
+                    customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+                    mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
+                    documentType = docType,
+                    documentUrl = url,
+                    mimeType = extractString(data, "mimeType", "contentType", "fileType"),
+                    fileName = extractString(data, "fileName", "nameOfFile", "title"),
+                    source = extractString(data, "source", "platform", "uploadedFrom").ifBlank { "Customer App" },
+                    uploadedBy = extractString(data, "uploadedBy", "operatorId"),
+                    notes = extractString(data, "notes", "remarks"),
+                    timestamp = extractTimestamp(data)
+                )
+            }.sortedByDescending { it.timestamp.seconds }
+
+            trySend(items)
+        }
+
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun uploadCustomerDocument(
+        context: Context,
+        userId: String,
+        customerName: String,
+        mobileNumber: String,
+        documentType: String,
+        sourceUri: Uri
+    ): Result<CustomerDocumentItem> {
+        val cleanUserId = userId.trim()
+        val cleanMobile = mobileNumber.filter { it.isDigit() || it == '+' }.trim()
+        val cleanName = customerName.trim().ifBlank { cleanUserId.ifBlank { "Customer" } }
+        val cleanDocType = documentType.trim().ifBlank { "KYC Document" }
+
+        if (cleanUserId.isBlank() && cleanMobile.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter either a Customer User ID or Mobile Number."))
+        }
+
+        return try {
+            val encodedPayload = withContext(Dispatchers.IO) {
+                encodeUriToFirestoreDataUrl(context, sourceUri)
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "userId" to cleanUserId,
+                "customerId" to cleanUserId,
+                "customerName" to cleanName,
+                "name" to cleanName,
+                "mobileNumber" to cleanMobile,
+                "mobile" to cleanMobile,
+                "documentType" to cleanDocType,
+                "kycDocumentType" to cleanDocType,
+                "documentUrl" to encodedPayload.dataUrl,
+                "kycDocumentUrl" to encodedPayload.dataUrl,
+                "mimeType" to encodedPayload.mimeType,
+                "fileName" to encodedPayload.fileName,
+                "source" to "AdminSync",
+                "uploadedBy" to "oneclicknet",
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "uploadedAtMs" to System.currentTimeMillis()
+            )
+
+            val docRef = db.collection("customer_documents").add(payload).await()
+
+            // Best-effort sync to matching customers record so OneClick Fiber app & Website see latest KYC too
+            try {
+                val custUpdates = hashMapOf<String, Any>(
+                    "kycDocumentType" to cleanDocType,
+                    "documentType" to cleanDocType,
+                    "kycDocumentUrl" to encodedPayload.dataUrl,
+                    "documentUrl" to encodedPayload.dataUrl,
+                    "kycUpdatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanUserId.isNotBlank()) {
+                    val directDoc = db.collection("customers").document(cleanUserId).get().await()
+                    if (directDoc.exists()) {
+                        directDoc.reference.set(custUpdates, SetOptions.merge()).await()
+                    } else {
+                        val byUid = db.collection("customers").whereEqualTo("userId", cleanUserId).get().await()
+                        byUid.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
+                    }
+                }
+                if (cleanMobile.isNotBlank()) {
+                    val digits10 = cleanMobile.filter { it.isDigit() }.takeLast(10)
+                    if (digits10.length >= 10) {
+                        val byMobile = db.collection("customers").whereEqualTo("mobile", digits10).get().await()
+                        byMobile.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
+                        val byMobileNum = db.collection("customers").whereEqualTo("mobileNumber", digits10).get().await()
+                        byMobileNum.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (syncErr: Exception) {
+                Log.w("OneClickRepo", "Non-fatal customers KYC mirror sync error", syncErr)
+            }
+
+            Result.success(
+                CustomerDocumentItem(
+                    id = docRef.id,
+                    collection = "customer_documents",
+                    userId = cleanUserId,
+                    customerName = cleanName,
+                    mobileNumber = cleanMobile,
+                    documentType = cleanDocType,
+                    documentUrl = encodedPayload.dataUrl,
+                    mimeType = encodedPayload.mimeType,
+                    fileName = encodedPayload.fileName,
+                    source = "AdminSync",
+                    uploadedBy = "oneclicknet",
+                    timestamp = Timestamp.now()
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to upload KYC document", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomerDocument(docId: String): Result<Unit> {
+        return try {
+            db.collection("customer_documents").document(docId).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private data class EncodedDocumentPayload(
+        val dataUrl: String,
+        val mimeType: String,
+        val fileName: String
+    )
+
+    private fun resolveDisplayName(context: Context, uri: Uri, fallback: String): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                } else null
+            } ?: fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun encodeUriToFirestoreDataUrl(context: Context, uri: Uri): EncodedDocumentPayload {
+        val resolver = context.contentResolver
+        val rawMime = resolver.getType(uri)?.lowercase().orEmpty()
+        val rawName = resolveDisplayName(context, uri, "")
+        val looksPdf = rawMime.contains("pdf") ||
+            rawName.lowercase().endsWith(".pdf") ||
+            uri.toString().lowercase().contains(".pdf")
+
+        if (looksPdf) {
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Unable to read selected PDF file.")
+            if (bytes.isEmpty()) {
+                throw IllegalStateException("Selected PDF file is empty.")
+            }
+            if (bytes.size > 650 * 1024) {
+                throw IllegalArgumentException(
+                    "PDF is ${(bytes.size / 1024)} KB. Please choose a PDF under 650 KB for direct Firestore sync."
+                )
+            }
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val finalName = rawName.ifBlank { "kyc_document_${System.currentTimeMillis()}.pdf" }
+            return EncodedDocumentPayload(
+                dataUrl = "data:application/pdf;base64,$b64",
+                mimeType = "application/pdf",
+                fileName = finalName
+            )
+        }
+
+        // Decode image with downsampling to guarantee it stays under Firestore's 1 MiB document size limit
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Selected file is not a supported image or PDF.")
+        }
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 1600 || bounds.outHeight / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?: throw IllegalStateException("Unable to decode selected image.")
+
+        val maxSide = maxOf(decoded.width, decoded.height)
+        val scaled = if (maxSide > 1280) {
+            val scale = 1280f / maxSide.toFloat()
+            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        var compressedBytes = ByteArray(0)
+        for (q in listOf(82, 68, 55, 42, 32)) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+            compressedBytes = out.toByteArray()
+            if (compressedBytes.size <= 460 * 1024) break
+        }
+        scaled.recycle()
+
+        if (compressedBytes.size > 650 * 1024) {
+            throw IllegalArgumentException("Image is too large even after compression. Please select a smaller image.")
+        }
+
+        val b64 = Base64.encodeToString(compressedBytes, Base64.NO_WRAP)
+        val finalName = rawName.ifBlank { "kyc_photo_${System.currentTimeMillis()}.jpg" }
+        return EncodedDocumentPayload(
+            dataUrl = "data:image/jpeg;base64,$b64",
+            mimeType = "image/jpeg",
+            fileName = finalName
+        )
+    }
+
+    private fun extractRawText(data: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            val v = data[k]
+            if (v is String && v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    fun observeCustomerLogs(): Flow<List<CustomerLogItem>> = callbackFlow {
+        val listener = db.collection("customer_logs").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to customer_logs", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val rawSource = extractString(
+                    data,
+                    "source",
+                    "platform",
+                    "origin",
+                    "channel",
+                    "appSource",
+                    "submittedFrom"
+                ).ifBlank { "Website" }
+
+                val typed = extractRawText(
+                    data,
+                    "typedText",
+                    "liveTypedText",
+                    "inputText",
+                    "draftText",
+                    "partialText",
+                    "partialInput",
+                    "text",
+                    "value",
+                    "fieldValue",
+                    "query",
+                    "message",
+                    "details"
+                )
+                val mobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber")
+                val inferredMobile = if (mobile.isBlank() && typed.filter { it.isDigit() }.length >= 10) {
+                    val d = typed.filter { it.isDigit() }
+                    if (d.length == 10 || d.length == 12) d else ""
+                } else {
+                    mobile
+                }
+
+                CustomerLogItem(
+                    id = doc.id,
+                    sourceRaw = rawSource,
+                    customerName = extractString(data, "customerName", "name", "fullName", "visitorName", "userName"),
+                    userId = extractString(data, "userId", "customerId", "uid", "accountId", "visitorId"),
+                    mobileNumber = inferredMobile,
+                    locationArea = extractString(data, "area", "location", "locality", "city", "zone", "address"),
+                    intentRaw = extractString(data, "intent", "intentLabel", "category", "flow", "planType", "purpose"),
+                    actionRaw = extractString(data, "action", "event", "eventType", "type", "step"),
+                    fieldName = extractString(data, "fieldName", "inputField", "field", "targetField"),
+                    typedText = typed,
+                    isTypingEvent = extractBoolean(data, false, "isTyping", "typing", "isLiveTyping", "isPartial"),
+                    timestamp = extractTimestamp(data)
+                )
+            }.sortedWith(
+                compareByDescending<CustomerLogItem> { it.timestamp.seconds }
+                    .thenByDescending { it.timestamp.nanoseconds }
+            )
+
+            trySend(items)
+        }
+
+        awaitClose { listener.remove() }
     }
 }

@@ -44,6 +44,8 @@ import androidx.core.content.FileProvider
 import com.example.R
 import com.example.data.model.BilingualNotice
 import com.example.data.model.CustomerActivityItem
+import com.example.data.model.CustomerDocumentItem
+import com.example.data.model.CustomerLogItem
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.PaymentModeKey
@@ -93,12 +95,16 @@ fun DashboardScreen(
     var showGatewayManager by remember { mutableStateOf(false) }
     var notices by remember { mutableStateOf<List<BilingualNotice>>(emptyList()) }
     var showNoticeCreator by remember { mutableStateOf(false) }
+    var customerDocuments by remember { mutableStateOf<List<CustomerDocumentItem>>(emptyList()) }
+    var showDocumentVault by remember { mutableStateOf(false) }
+    var customerLogs by remember { mutableStateOf<List<CustomerLogItem>>(emptyList()) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
     var selectedMode by remember { mutableStateOf("All Modes") }
     var entryFilter by remember { mutableStateOf("All") }
     var requestFilter by remember { mutableStateOf("All") }
+    var logFilter by remember { mutableStateOf("All Logs") }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showCustomBillDialog by remember { mutableStateOf(false) }
@@ -151,7 +157,7 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments") {
+        if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs") {
             activeSection = initialTab
             onTabHandled()
         }
@@ -236,15 +242,16 @@ fun DashboardScreen(
                     // Avoid double-notifying bookings; observeUnifiedCustomerEntries sends full rich alert
                     if (latest?.collection != "bookings") {
                         val title = when {
+                            latest?.isIptvActivation == true -> "📺 One IPTV Activation"
                             latest?.isTicket == true -> "🎫 New Support Ticket"
                             latest?.isRenewal == true -> "♻️ New Plan Renewal"
                             else -> "💰 New Payment Received"
                         }
                         val alert = if (latest != null) {
-                            if (latest.isTicket) {
-                                "${latest.customerName} (${latest.planType})"
-                            } else {
-                                "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
+                            when {
+                                latest.isIptvActivation -> "${latest.customerName} (${latest.planType})"
+                                latest.isTicket -> "${latest.customerName} (${latest.planType})"
+                                else -> "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
                             }
                         } else {
                             "New transaction received in real time!"
@@ -325,6 +332,20 @@ fun DashboardScreen(
                 notices = list
             }
         }
+
+        // 7. Real-time Customer Document Vault (customer_documents)
+        launch {
+            repository.observeCustomerDocuments().collect { docs ->
+                customerDocuments = docs
+            }
+        }
+
+        // 8. Real-time Live Visitor & Customer Logs (customer_logs)
+        launch {
+            repository.observeCustomerLogs().collect { logs ->
+                customerLogs = logs
+            }
+        }
     }
 
     val calendar = Calendar.getInstance()
@@ -397,6 +418,7 @@ fun DashboardScreen(
                 "Pending" -> !item.isPaid && !item.status.equals("Failed", ignoreCase = true)
                 "Verified" -> item.isPaid
                 "Bookings" -> item.isBooking
+                "IPTV" -> item.isIptvActivation
                 "Tickets" -> item.isTicket
                 "Renewals" -> item.isRenewal
                 else -> true
@@ -544,6 +566,34 @@ fun DashboardScreen(
             onHideNotice = { noticeId -> repository.hideNotice(noticeId) },
             onDeleteNotice = { noticeId -> repository.deleteNotice(noticeId) }
         )
+        return
+    }
+
+    if (showDocumentVault) {
+        CustomerDocumentVaultScreen(
+            customerDocuments = customerDocuments,
+            customerEntries = customerEntries,
+            transactions = transactions,
+            onBack = { showDocumentVault = false },
+            onOpenInvoice = { txn -> previewInvoiceItem = txn },
+            onUploadDocument = { uid, name, mobile, docType, uri ->
+                repository.uploadCustomerDocument(
+                    context = context,
+                    userId = uid,
+                    customerName = name,
+                    mobileNumber = mobile,
+                    documentType = docType,
+                    sourceUri = uri
+                )
+            },
+            onDeleteDocument = { docId -> repository.deleteCustomerDocument(docId) }
+        )
+        if (previewInvoiceItem != null) {
+            InvoicePreviewDialog(
+                item = previewInvoiceItem!!,
+                onDismiss = { previewInvoiceItem = null }
+            )
+        }
         return
     }
 
@@ -784,17 +834,17 @@ fun DashboardScreen(
                 }
             }
 
-            // Primary Section Switcher Tabs (3-tab mobile-fit bar)
+            // Primary Section Switcher Tabs (4-tab mobile-fit bar including Live Logs)
             item(key = "section_tabs") {
                 val pendingLeadsCount = customerEntries.count { !it.isPaid }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
+                            .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { activeSection = "payments" }
                             .testTag("tab_payments"),
@@ -804,24 +854,24 @@ fun DashboardScreen(
                             MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Payments,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                                 tint = if (activeSection == "payments")
                                     MaterialTheme.colorScheme.onPrimary
                                 else
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Payments",
-                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -835,8 +885,8 @@ fun DashboardScreen(
 
                     Surface(
                         modifier = Modifier
-                            .weight(1.1f)
-                            .defaultMinSize(minHeight = 48.dp)
+                            .weight(1.05f)
+                            .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { activeSection = "customers" }
                             .testTag("tab_customers_entries"),
@@ -846,53 +896,56 @@ fun DashboardScreen(
                             MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.People,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = if (activeSection == "customers")
-                                    MaterialTheme.colorScheme.onPrimary
-                                else
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.People,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (activeSection == "customers")
+                                        MaterialTheme.colorScheme.onPrimary
+                                    else
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (pendingLeadsCount > 0) {
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "$pendingLeadsCount",
+                                            fontSize = 9.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Customers",
-                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = if (activeSection == "customers")
                                     MaterialTheme.colorScheme.onPrimary
                                 else
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (pendingLeadsCount > 0) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Surface(
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        text = "$pendingLeadsCount",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
                         }
                     }
 
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .defaultMinSize(minHeight = 48.dp)
+                            .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { activeSection = "requests" }
                             .testTag("tab_requests_activity"),
@@ -902,52 +955,148 @@ fun DashboardScreen(
                             MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.SupportAgent,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = if (activeSection == "requests")
-                                    MaterialTheme.colorScheme.onPrimary
-                                else
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.SupportAgent,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (activeSection == "requests")
+                                        MaterialTheme.colorScheme.onPrimary
+                                    else
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (pendingServiceRequestsCount > 0) {
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.error,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "$pendingServiceRequestsCount",
+                                            fontSize = 9.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Requests",
-                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = if (activeSection == "requests")
                                     MaterialTheme.colorScheme.onPrimary
                                 else
                                     MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (pendingServiceRequestsCount > 0) {
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Surface(
-                                    color = MaterialTheme.colorScheme.error,
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    Text(
-                                        text = "$pendingServiceRequestsCount",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                    )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { activeSection = "logs" }
+                            .testTag("tab_customer_logs"),
+                        color = if (activeSection == "logs")
+                            MaterialTheme.colorScheme.primary
+                        else
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.History,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (activeSection == "logs")
+                                        MaterialTheme.colorScheme.onPrimary
+                                    else
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (customerLogs.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Surface(
+                                        color = Color(0xFF059669),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = if (customerLogs.size > 99) "99+" else "${customerLogs.size}",
+                                            fontSize = 9.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "📜 Logs",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (activeSection == "logs")
+                                    MaterialTheme.colorScheme.onPrimary
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
             }
 
-            if (activeSection == "customers") {
+            if (activeSection == "logs") {
+                item(key = "logs_search_bar") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Search User ID, Mobile, Location, Typed text...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("logs_search_input"),
+                        shape = RoundedCornerShape(14.dp),
+                        singleLine = true
+                    )
+                }
+
+                customerLogsItems(
+                    logs = customerLogs,
+                    searchQuery = searchQuery,
+                    logFilter = logFilter,
+                    onFilterChange = { logFilter = it }
+                )
+            } else if (activeSection == "customers") {
                 item(key = "cust_search_bar") {
                     OutlinedTextField(
                         value = searchQuery,
@@ -1182,6 +1331,19 @@ fun DashboardScreen(
                 )
             }
 
+            // Standalone Customer Document Vault & All-Payment Sync Button
+            item(key = "customer_document_vault_entry") {
+                val nonTicketTxns = remember(transactions) { transactions.count { !it.isTicket } }
+                val totalKycDocs = remember(customerDocuments, customerEntries) {
+                    customerDocuments.size + customerEntries.count { it.kycDocumentUrl.isNotBlank() }
+                }
+                CustomerDocumentVaultButton(
+                    documentCount = totalKycDocs,
+                    syncedPaymentCount = nonTicketTxns,
+                    onClick = { showDocumentVault = true }
+                )
+            }
+
             // Search Bar
             item {
                 OutlinedTextField(
@@ -1212,7 +1374,7 @@ fun DashboardScreen(
 
             // Primary Filter Selection Chips (Mobile-Fit Horizontal Row)
             item {
-                val tabs = listOf("All", "Today", "Pending", "Verified", "Bookings", "Tickets", "Renewals")
+                val tabs = listOf("All", "Today", "Pending", "Verified", "Bookings", "IPTV", "Tickets", "Renewals")
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1711,7 +1873,11 @@ fun TransactionCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = if (item.isBooking) Icons.Default.PersonAdd else Icons.Default.Wifi,
+                        imageVector = when {
+                            item.isIptvActivation -> Icons.Default.LiveTv
+                            item.isBooking -> Icons.Default.PersonAdd
+                            else -> Icons.Default.Wifi
+                        },
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)

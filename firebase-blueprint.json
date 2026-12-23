@@ -59,6 +59,51 @@
         "messageMr": "string",
         "createdAt": "timestamp"
       }
+    },
+    "CustomerDocument": {
+      "collection": "customer_documents",
+      "fields": {
+        "userId": "string",
+        "customerName": "string",
+        "mobileNumber": "string",
+        "documentType": "string",
+        "documentUrl": "string",
+        "mimeType": "string",
+        "fileName": "string",
+        "source": "string",
+        "createdAt": "timestamp"
+      }
+    },
+    "IptvActivation": {
+      "collection": "iptv_activations",
+      "fields": {
+        "userId": "string",
+        "customerName": "string",
+        "mobileNumber": "string",
+        "planType": "string",
+        "amount": "number",
+        "paymentMethod": "string",
+        "utrId": "string",
+        "status": "string",
+        "source": "string",
+        "timestamp": "timestamp"
+      }
+    },
+    "CustomerLog": {
+      "collection": "customer_logs",
+      "fields": {
+        "source": "string",
+        "customerName": "string",
+        "userId": "string",
+        "mobileNumber": "string",
+        "area": "string",
+        "intent": "string",
+        "action": "string",
+        "fieldName": "string",
+        "typedText": "string",
+        "isTyping": "boolean",
+        "timestamp": "timestamp"
+      }
     }
   }
 }

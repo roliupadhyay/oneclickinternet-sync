@@ -189,6 +189,13 @@ object AdminAlertNotifier {
         val invoiceNo = item.displayInvoiceNo
 
         val (title, body, openTab) = when {
+            item.isIptvActivation -> {
+                Triple(
+                    "📺 $trackId • One IPTV Activation",
+                    "User ID: $userId | Name: $name | Mobile: ${item.mobileNumber.ifBlank { "-" }} | Plan: $plan | Source: ${item.source} | Status: ${item.status}",
+                    "payments"
+                )
+            }
             item.isTicket -> {
                 val issue = item.description.ifBlank { item.planType.ifBlank { "Support Complaint" } }
                 Triple(
@@ -298,6 +305,23 @@ object AdminAlertNotifier {
                 Triple(t, b, "customers")
             }
 
+            trackUpper.startsWith("IPTV/") || typeUpper.contains("IPTV") -> {
+                val t = customTitle.ifBlank {
+                    "📺 ${trackId.ifBlank { "IPTV" }} • One IPTV Activation"
+                }
+                val b = customBody.ifBlank {
+                    buildString {
+                        append("User ID: ${userId.ifBlank { "-" }}")
+                        append(" | Name: ${customerName.ifBlank { "Customer" }}")
+                        if (mobile.isNotBlank()) append(" | Mobile: $mobile")
+                        if (planPackage.isNotBlank()) append(" | Pack: $planPackage")
+                        if (amount.isNotBlank()) append(" | Amount: ₹$amount")
+                        if (requestDetail.isNotBlank()) append(" | Detail: $requestDetail")
+                    }
+                }
+                Triple(t, b, "payments")
+            }
+
             trackUpper.startsWith("COMP/") || trackUpper.startsWith("REQ/") ||
                 typeUpper.contains("COMPLAINT") || typeUpper.contains("TICKET") || typeUpper.contains("REQUEST") -> {
                 val icon = if (trackUpper.startsWith("COMP/") || typeUpper.contains("COMPLAINT") || typeUpper.contains("TICKET")) "🎫" else "📌"
@@ -349,6 +373,7 @@ object AdminAlertNotifier {
 
     private fun deriveTrackId(item: TransactionItem): String {
         val prefix = when {
+            item.isIptvActivation -> "IPTV"
             item.isTicket -> "COMP"
             item.isBooking -> "NEW"
             else -> "RENEW"
