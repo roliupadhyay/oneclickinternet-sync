@@ -10,11 +10,13 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.*
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +49,8 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
     var passwordVisible by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var successMessage by remember { mutableStateOf<String?>(null) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
 
     val prefs = remember {
         context.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
@@ -59,6 +63,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
         }
         isLoading = true
         errorMessage = null
+        successMessage = null
         scope.launch {
             val ok = repository.verifyOperatorCredentials(username, password)
             isLoading = false
@@ -193,8 +198,55 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                     shape = RoundedCornerShape(12.dp)
                 )
 
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            errorMessage = null
+                            showForgotPasswordDialog = true
+                        },
+                        modifier = Modifier.testTag("forgot_password_button")
+                    ) {
+                        Text(
+                            text = "🔑 Forgot Password?",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (successMessage != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Surface(
+                        color = Color(0xFFECFDF5),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = Color(0xFF15803D),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = successMessage!!,
+                                color = Color(0xFF166534),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+
                 if (errorMessage != null) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = errorMessage!!,
                         color = MaterialTheme.colorScheme.error,
@@ -203,7 +255,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Button(
                     onClick = { submitLogin() },
@@ -230,5 +282,19 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (showForgotPasswordDialog) {
+        ForgotPasswordDialog(
+            repository = repository,
+            onDismiss = { showForgotPasswordDialog = false },
+            onPasswordResetSuccess = {
+                showForgotPasswordDialog = false
+                if (username.isBlank()) username = "oneclicknet"
+                password = ""
+                errorMessage = null
+                successMessage = "Password reset successfully and synced with Firestore. Sign in with your new password."
+            }
+        )
     }
 }

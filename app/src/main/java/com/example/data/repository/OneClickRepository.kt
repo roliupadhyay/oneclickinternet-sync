@@ -10,17 +10,21 @@ import com.example.data.model.PaymentModeKey
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
+import com.example.auth.Msg91OtpClient
+import com.example.auth.PasswordPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
 import java.util.Date
 
 data class RealtimeCollectionUpdate<T>(
@@ -408,23 +412,90 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         )
     }
 
-    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean {
-        var validUser = "oneclicknet"
-        var validPass = "9619"
-        try {
-            val doc = db.collection("app_config").document("operator_auth").get().await()
-            if (doc.exists()) {
-                val remoteUser = doc.getString("username")
-                val remotePass = doc.getString("password")
-                if (!remoteUser.isNullOrBlank()) validUser = remoteUser
-                if (!remotePass.isNullOrBlank()) validPass = remotePass
+    private suspend fun getOperatorAuthDocument(): DocumentSnapshot? {
+        val docRef = db.collection("app_config").document("operator_auth")
+        return try {
+            docRef.get(Source.SERVER).await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (serverErr: Exception) {
+            Log.w("OneClickRepo", "Server fetch for operator_auth failed, trying cache", serverErr)
+            try {
+                docRef.get(Source.CACHE).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
             }
+        }
+    }
+
+    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean {
+        val inputUser = username.trim()
+        val inputPass = password
+
+        val doc = getOperatorAuthDocument()
+        val validUser: String
+        val validPass: String
+
+        if (doc != null && doc.exists()) {
+            validUser = doc.getString("username")?.trim()?.takeIf { it.isNotBlank() } ?: "oneclicknet"
+            val remotePass = doc.getString("password")
+            if (remotePass.isNullOrBlank()) {
+                validPass = "9619"
+            } else {
+                validPass = remotePass
+            }
+        } else {
+            // Legacy fallback only when app_config/operator_auth has not been created yet
+            validUser = "oneclicknet"
+            validPass = "9619"
+        }
+
+        val userMatches = inputUser == validUser
+        val passMatches = MessageDigest.isEqual(
+            inputPass.toByteArray(Charsets.UTF_8),
+            validPass.toByteArray(Charsets.UTF_8)
+        )
+        return userMatches && passMatches
+    }
+
+    suspend fun fetchMsg91TokenAuthIfPresent(): String? {
+        val doc = getOperatorAuthDocument() ?: return null
+        if (!doc.exists()) return null
+        return doc.getString("msg91TokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+            ?: doc.getString("tokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+            ?: doc.getString("widgetTokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun updateOperatorPassword(newPassword: String): Result<Unit> {
+        val policy = PasswordPolicy.validate(newPassword)
+        if (!policy.isAllValid) {
+            return Result.failure(
+                IllegalArgumentException(policy.firstErrorMessage() ?: "Password does not meet security requirements.")
+            )
+        }
+        return try {
+            val payload = mapOf(
+                "username" to "oneclicknet",
+                "password" to newPassword,
+                "otpMobile" to Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
+                "msg91WidgetId" to Msg91OtpClient.WIDGET_ID,
+                "resetChannel" to "MSG91_WIDGET",
+                "updatedBy" to "oneclicknet_otp_reset",
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to System.currentTimeMillis()
+            )
+            db.collection("app_config")
+                .document("operator_auth")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Log.w("OneClickRepo", "Using default operator credentials", e)
+            Result.failure(e)
         }
-        return username.trim() == validUser && password.trim() == validPass
     }
 
     private fun extractBoolean(data: Map<String, Any?>, defaultVal: Boolean, vararg keys: String): Boolean {
