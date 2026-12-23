@@ -207,6 +207,11 @@ object InvoicePdfHelper {
             textSize = 8.5f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
+        val labelBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = COLOR_TEXT_DARK
+            textSize = 8.6f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
         val valueBoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_TEXT_DARK
             textSize = 9.5f
@@ -330,10 +335,10 @@ object InvoicePdfHelper {
             canvas,
             rightLeft + 10f,
             ry,
-            "Transaction / Ref ID",
-            trimToWidth(item.displayRefId, valueNormalPaint, colWidth - 20f),
-            labelPaint,
-            valueNormalPaint
+            "Bank UTR / Ref No.:",
+            trimToWidth(item.displayRefId, valueBoldPaint, colWidth - 20f),
+            labelBoldPaint,
+            valueBoldPaint
         )
 
         // 3. BORDERED ITEMIZED TABLE WITH NO EXTRA GST & GRAND TOTAL
@@ -436,7 +441,7 @@ object InvoicePdfHelper {
         // Payment confirmation note below Amount in Words
         y = wordsRect.bottom + 18f
         val noteText = if (item.isPaid) {
-            "Received ${formatInr(item.amount)} (${wordsText}) via ${item.paymentMethod} • Ref ID: ${item.displayRefId}."
+            "Received ${formatInr(item.amount)} (${wordsText}) via ${item.paymentMethod} • Bank UTR / Ref No.: ${item.displayRefId}."
         } else {
             "Payment Status: ${item.status} • Total Payable: ${formatInr(item.amount)} (${wordsText})."
         }
@@ -727,7 +732,7 @@ object InvoicePdfHelper {
                 appendLine("Grand Total: ${formatInr(item.amount)} (No Extra GST)")
                 appendLine("Amount in Words: ${amountInWords(item.amount)}")
                 appendLine("Mode: ${item.paymentMethod} • Status: ${item.status.uppercase(Locale.ROOT)}")
-                appendLine("Ref ID: ${item.displayRefId}")
+                appendLine("Bank UTR / Ref No.: ${item.displayRefId}")
                 append("Kalyan East - 421306 • Helpline: +91 7208749934")
             }
 

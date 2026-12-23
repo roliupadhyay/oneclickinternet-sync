@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.R
 import com.example.data.model.CustomerActivityItem
+import com.example.data.model.PaymentGatewayKey
+import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
@@ -74,6 +76,9 @@ fun DashboardScreen(
     var serviceRequests by remember { mutableStateOf<List<ServiceRequestItem>>(emptyList()) }
     var customerActivities by remember { mutableStateOf<List<CustomerActivityItem>>(emptyList()) }
     var completingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var paymentGatewaysConfig by remember { mutableStateOf(PaymentGatewaysConfig()) }
+    var paymentGatewaysSynced by remember { mutableStateOf(false) }
+    var updatingGatewayKeys by remember { mutableStateOf<Set<PaymentGatewayKey>>(emptySet()) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
@@ -227,6 +232,14 @@ fun DashboardScreen(
                     AdminAlertNotifier.notifyCustomerActivity(context, act)
                     newAlertMessage = "📌 ${act.displayTitle} • ${act.displayBody}"
                 }
+            }
+        }
+
+        // 5. Real-time Payment Gateway Hide / Unhide config (app_config/payment_gateways)
+        launch {
+            repository.observePaymentGatewaysConfig().collect { cfg ->
+                paymentGatewaysConfig = cfg
+                paymentGatewaysSynced = true
             }
         }
     }
@@ -860,6 +873,42 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+
+            // Payment Gateway Hide / Unhide Card (PayU, Paytm, Zaakpay, Easebuzz / Direct UPI)
+            item(key = "payment_gateways_card") {
+                PaymentGatewaysCard(
+                    config = paymentGatewaysConfig,
+                    isSynced = paymentGatewaysSynced,
+                    updatingKeys = updatingGatewayKeys,
+                    onToggleGateway = { key, enabled ->
+                        val previousConfig = paymentGatewaysConfig
+                        paymentGatewaysConfig = paymentGatewaysConfig.withGateway(key, enabled)
+                        updatingGatewayKeys = updatingGatewayKeys + key
+                        scope.launch {
+                            val res = repository.updatePaymentGateway(key, enabled)
+                            updatingGatewayKeys = updatingGatewayKeys - key
+                            res.fold(
+                                onSuccess = {
+                                    val stateWord = if (enabled) "LIVE" else "HIDDEN"
+                                    Toast.makeText(
+                                        context,
+                                        "${key.displayName} is now $stateWord on Website & Fiber App",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    paymentGatewaysConfig = previousConfig
+                                    Toast.makeText(
+                                        context,
+                                        "Failed to update ${key.displayName}: ${err.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+                )
             }
 
             // Search Bar

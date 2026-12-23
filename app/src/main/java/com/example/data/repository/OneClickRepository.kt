@@ -3,6 +3,8 @@ package com.example.data.repository
 import android.content.Context
 import android.util.Log
 import com.example.data.model.CustomerActivityItem
+import com.example.data.model.PaymentGatewayKey
+import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
@@ -11,6 +13,7 @@ import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -256,6 +259,16 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         return ""
     }
 
+    private fun extractUtrString(data: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            when (val v = data[k]) {
+                is String -> if (v.isNotBlank()) return v.trim()
+                is Number -> return v.toLong().toString()
+            }
+        }
+        return ""
+    }
+
     private fun extractDouble(raw: Any?): Double = when (raw) {
         is Number -> raw.toDouble()
         is String -> raw.replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
@@ -357,7 +370,25 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             validityDays = validityDays,
             amount = defaultAmount,
             paymentMethod = extractString(data, "paymentMethod", "paymentMode", "method", "mode").ifBlank { if (col == "tickets") "Support" else "UPI" },
-            utrId = extractString(data, "utrId", "utr", "transactionId", "txnId", "referenceId"),
+            utrId = extractUtrString(
+                data,
+                "bankUtr",
+                "bank_ref_num",
+                "bankRefNum",
+                "bankRefNo",
+                "utr",
+                "utrId",
+                "utrNumber",
+                "bankTxnId",
+                "BANKTXNID",
+                "rrn",
+                "easepayid",
+                "mihpayid",
+                "transactionId",
+                "txnId",
+                "referenceId",
+                "refId"
+            ),
             invoiceNo = extractString(data, "invoiceNo", "receiptNo", "billNo"),
             timestamp = timestamp,
             status = extractString(data, "status", "bookingStatus", "ticketStatus", "paymentStatus").ifBlank { "Pending" },
@@ -392,6 +423,96 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             Log.w("OneClickRepo", "Using default operator credentials", e)
         }
         return username.trim() == validUser && password.trim() == validPass
+    }
+
+    private fun extractBoolean(data: Map<String, Any?>, defaultVal: Boolean, vararg keys: String): Boolean {
+        for (k in keys) {
+            when (val raw = data[k]) {
+                is Boolean -> return raw
+                is String -> when (raw.trim().lowercase()) {
+                    "true", "1", "on", "live", "enabled", "show", "visible" -> return true
+                    "false", "0", "off", "hidden", "disabled", "hide" -> return false
+                }
+                is Number -> return raw.toInt() != 0
+            }
+        }
+        return defaultVal
+    }
+
+    fun observePaymentGatewaysConfig(): Flow<PaymentGatewaysConfig> = callbackFlow {
+        val listener = db.collection("app_config").document("payment_gateways")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.e("OneClickRepo", "Error listening to app_config/payment_gateways", error)
+                    return@addSnapshotListener
+                }
+                val data = snapshot?.data ?: emptyMap()
+                val updatedRaw = data["updatedAt"]
+                val updatedTs = when (updatedRaw) {
+                    is Timestamp -> updatedRaw
+                    is Date -> Timestamp(updatedRaw)
+                    else -> null
+                }
+                trySend(
+                    PaymentGatewaysConfig(
+                        payuEnabled = extractBoolean(data, true, "payu", "payuEnabled", "showPayu"),
+                        paytmEnabled = extractBoolean(data, true, "paytm", "paytmEnabled", "showPaytm"),
+                        zaakpayEnabled = extractBoolean(data, false, "zaakpay", "zaakpayEnabled", "showZaakpay"),
+                        easebuzzEnabled = extractBoolean(
+                            data,
+                            true,
+                            "easebuzz",
+                            "easebuzzEnabled",
+                            "showEasebuzz",
+                            "easebuzzUpi",
+                            "directUpi",
+                            "directUpiEnabled"
+                        ),
+                        updatedAt = updatedTs,
+                        updatedBy = extractString(data, "updatedBy").ifBlank { "oneclicknet" }
+                    )
+                )
+            }
+
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun updatePaymentGateway(key: PaymentGatewayKey, enabled: Boolean): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "oneclicknet"
+            )
+            when (key) {
+                PaymentGatewayKey.PAYU -> {
+                    payload["payu"] = enabled
+                    payload["payuEnabled"] = enabled
+                }
+                PaymentGatewayKey.PAYTM -> {
+                    payload["paytm"] = enabled
+                    payload["paytmEnabled"] = enabled
+                }
+                PaymentGatewayKey.ZAAKPAY -> {
+                    payload["zaakpay"] = enabled
+                    payload["zaakpayEnabled"] = enabled
+                }
+                PaymentGatewayKey.EASEBUZZ -> {
+                    payload["easebuzz"] = enabled
+                    payload["easebuzzEnabled"] = enabled
+                    payload["directUpi"] = enabled
+                    payload["directUpiEnabled"] = enabled
+                }
+            }
+            db.collection("app_config").document("payment_gateways")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to update payment gateway ${key.name}", e)
+            Result.failure(e)
+        }
     }
 
     suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> {
@@ -624,6 +745,9 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 "paymentMethod" to item.paymentMethod,
                 "paymentMode" to item.paymentMethod,
                 "utrId" to refId,
+                "utr" to refId,
+                "bankUtr" to refId,
+                "bankRefNo" to refId,
                 "transactionId" to refId,
                 "timestamp" to item.timestamp,
                 "createdAt" to FieldValue.serverTimestamp(),

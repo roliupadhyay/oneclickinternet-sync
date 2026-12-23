@@ -313,10 +313,12 @@ fun CreateCustomBillDialog(
                 OutlinedTextField(
                     value = refId,
                     onValueChange = { refId = it },
-                    label = { Text("Transaction / Ref ID (Optional)") },
-                    placeholder = { Text("Auto-generated if blank") },
+                    label = { Text("Bank UTR / Ref No. (Optional)") },
+                    placeholder = { Text("Enter UTR / Cash Ref (auto if blank)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("custom_bill_utr_input")
                 )
 
                 Row(

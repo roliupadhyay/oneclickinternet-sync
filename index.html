@@ -183,6 +183,70 @@
 
             <!-- PAYMENTS & TRANSACTIONS SECTION -->
             <div id="paymentsSection" class="space-y-4">
+                <!-- Payment Gateway Hide / Unhide Card -->
+                <section id="paymentGatewaysCard" class="bg-slate-900 border border-blue-500/30 rounded-2xl p-4 shadow-lg space-y-3">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <h2 class="text-sm font-bold text-slate-100 truncate">💳 Payment Gateway Hide / Unhide</h2>
+                            <p class="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 truncate">
+                                <span id="gwSyncDot" class="w-2 h-2 bg-amber-400 rounded-full shrink-0"></span>
+                                <span>Syncs Website &amp; OneClick Fiber App instantly</span>
+                            </p>
+                        </div>
+                        <span id="gwLiveCountBadge" class="shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">3/4 Live</span>
+                    </div>
+
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <!-- PayU -->
+                        <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-slate-700/70 rounded-xl px-3 py-2.5 min-h-[54px] cursor-pointer hover:border-emerald-500/40 transition">
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-slate-100 truncate">PayU</div>
+                                <div class="text-[10px] text-slate-400 truncate"><span id="gwStatusPayu" class="font-bold text-emerald-400">LIVE</span> • Cards, UPI &amp; NetBanking</div>
+                            </div>
+                            <input id="gwTogglePayu" type="checkbox" checked onchange="togglePaymentGateway('payu', this.checked)" class="sr-only peer">
+                            <div class="relative w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-500 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5 shrink-0"></div>
+                        </label>
+
+                        <!-- Paytm -->
+                        <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-slate-700/70 rounded-xl px-3 py-2.5 min-h-[54px] cursor-pointer hover:border-sky-500/40 transition">
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-slate-100 truncate">Paytm</div>
+                                <div class="text-[10px] text-slate-400 truncate"><span id="gwStatusPaytm" class="font-bold text-emerald-400">LIVE</span> • Paytm Wallet &amp; UPI</div>
+                            </div>
+                            <input id="gwTogglePaytm" type="checkbox" checked onchange="togglePaymentGateway('paytm', this.checked)" class="sr-only peer">
+                            <div class="relative w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-500 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5 shrink-0"></div>
+                        </label>
+
+                        <!-- Zaakpay (Under Review) -->
+                        <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-amber-500/30 rounded-xl px-3 py-2.5 min-h-[54px] cursor-pointer hover:border-amber-500/50 transition">
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-1.5">
+                                    <span class="text-xs font-semibold text-slate-100 truncate">Zaakpay</span>
+                                    <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">Under Review</span>
+                                </div>
+                                <div class="text-[10px] text-slate-400 truncate"><span id="gwStatusZaakpay" class="font-bold text-red-400">HIDDEN</span> • Merchant review in progress</div>
+                            </div>
+                            <input id="gwToggleZaakpay" type="checkbox" onchange="togglePaymentGateway('zaakpay', this.checked)" class="sr-only peer">
+                            <div class="relative w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-500 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5 shrink-0"></div>
+                        </label>
+
+                        <!-- Easebuzz / Direct UPI -->
+                        <label class="flex items-center justify-between gap-3 bg-slate-800/70 border border-slate-700/70 rounded-xl px-3 py-2.5 min-h-[54px] cursor-pointer hover:border-indigo-500/40 transition">
+                            <div class="min-w-0">
+                                <div class="text-xs font-semibold text-slate-100 truncate">Easebuzz / Direct UPI</div>
+                                <div class="text-[10px] text-slate-400 truncate"><span id="gwStatusEasebuzz" class="font-bold text-emerald-400">LIVE</span> • Easebuzz &amp; Direct UPI QR</div>
+                            </div>
+                            <input id="gwToggleEasebuzz" type="checkbox" checked onchange="togglePaymentGateway('easebuzz', this.checked)" class="sr-only peer">
+                            <div class="relative w-11 h-6 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:bg-emerald-500 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:after:translate-x-5 shrink-0"></div>
+                        </label>
+                    </div>
+
+                    <div class="flex items-center justify-between text-[10px]">
+                        <span class="font-mono text-blue-400">app_config/payment_gateways</span>
+                        <span id="gwUpdatedText" class="text-slate-400">Waiting for sync...</span>
+                    </div>
+                </section>
+
                 <!-- Search Input -->
                 <div class="w-full">
                     <input type="text" id="searchInput" oninput="renderFeed()" placeholder="Search Name, Mobile, UTR, Service, or User ID..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
@@ -530,8 +594,8 @@
                     </div>
                 </div>
                 <div>
-                    <label class="block text-xs font-medium text-slate-300 mb-1">Transaction / Ref ID (Optional)</label>
-                    <input type="text" id="cbRefId" placeholder="Auto-generated if blank" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Bank UTR / Ref No. (Optional)</label>
+                    <input type="text" id="cbRefId" placeholder="Enter UTR / Cash Ref (auto if blank)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs">
                 </div>
                 <p class="text-[11px] text-sky-400 font-medium">GST: Not Applicable (No Extra GST)</p>
                 <div class="flex justify-end space-x-2 pt-1">
@@ -907,7 +971,7 @@
                 validityDays: validityDays,
                 amount: amountVal,
                 paymentMethod: d.paymentMethod || d.paymentMode || d.method || (col === 'tickets' ? 'Support' : 'UPI'),
-                utrId: d.utrId || d.utr || d.transactionId || d.txnId || '',
+                utrId: String(d.bankUtr || d.bank_ref_num || d.bankRefNum || d.bankRefNo || d.utr || d.utrId || d.utrNumber || d.bankTxnId || d.BANKTXNID || d.rrn || d.easepayid || d.mihpayid || d.transactionId || d.txnId || d.referenceId || d.refId || '').trim(),
                 timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || null,
                 status: d.status || d.bookingStatus || d.ticketStatus || d.paymentStatus || d.accountStatus || 'Pending',
                 paymentStatus: d.paymentStatus || d.status || 'Pending',
@@ -1673,6 +1737,118 @@
             }, err => {
                 console.error('Firestore error on customer_activities:', err);
             });
+
+            // Real-time listener for Payment Gateway Hide / Unhide config (app_config/payment_gateways)
+            db.collection('app_config').doc('payment_gateways').onSnapshot(doc => {
+                const data = doc.exists ? (doc.data() || {}) : {};
+                applyPaymentGatewayState(data);
+            }, err => {
+                console.error('Firestore error on app_config/payment_gateways:', err);
+            });
+        }
+
+        const paymentGatewayState = { payu: true, paytm: true, zaakpay: false, easebuzz: true };
+
+        function pickGatewayBool(data, keys, fallback) {
+            for (const k of keys) {
+                const v = data[k];
+                if (typeof v === 'boolean') return v;
+                if (typeof v === 'number') return v !== 0;
+                if (typeof v === 'string') {
+                    const s = v.trim().toLowerCase();
+                    if (['true', '1', 'on', 'live', 'enabled', 'show', 'visible'].includes(s)) return true;
+                    if (['false', '0', 'off', 'hidden', 'disabled', 'hide'].includes(s)) return false;
+                }
+            }
+            return fallback;
+        }
+
+        function renderPaymentGatewayUI(updatedAt) {
+            const entries = [
+                { key: 'payu', toggle: 'gwTogglePayu', status: 'gwStatusPayu' },
+                { key: 'paytm', toggle: 'gwTogglePaytm', status: 'gwStatusPaytm' },
+                { key: 'zaakpay', toggle: 'gwToggleZaakpay', status: 'gwStatusZaakpay' },
+                { key: 'easebuzz', toggle: 'gwToggleEasebuzz', status: 'gwStatusEasebuzz' }
+            ];
+            let liveCount = 0;
+            entries.forEach(e => {
+                const isOn = !!paymentGatewayState[e.key];
+                if (isOn) liveCount++;
+                const cb = document.getElementById(e.toggle);
+                if (cb) cb.checked = isOn;
+                const st = document.getElementById(e.status);
+                if (st) {
+                    st.textContent = isOn ? 'LIVE' : 'HIDDEN';
+                    st.className = isOn ? 'font-bold text-emerald-400' : 'font-bold text-red-400';
+                }
+            });
+            const badge = document.getElementById('gwLiveCountBadge');
+            if (badge) {
+                badge.textContent = `${liveCount}/4 Live`;
+                badge.className = liveCount > 0
+                    ? 'shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                    : 'shrink-0 text-[10px] font-bold px-2.5 py-1 rounded-full bg-red-500/15 text-red-400 border border-red-500/30';
+            }
+            const dot = document.getElementById('gwSyncDot');
+            if (dot) dot.className = 'w-2 h-2 bg-emerald-500 rounded-full shrink-0';
+            const updatedEl = document.getElementById('gwUpdatedText');
+            if (updatedEl && updatedAt) {
+                const d = typeof updatedAt.toDate === 'function' ? updatedAt.toDate() : new Date(updatedAt);
+                if (!isNaN(d.getTime())) {
+                    updatedEl.textContent = 'Updated ' + d.toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+                }
+            } else if (updatedEl && updatedEl.textContent === 'Waiting for sync...') {
+                updatedEl.textContent = 'Synced Live';
+            }
+        }
+
+        function applyPaymentGatewayState(data) {
+            paymentGatewayState.payu = pickGatewayBool(data, ['payu', 'payuEnabled', 'showPayu'], true);
+            paymentGatewayState.paytm = pickGatewayBool(data, ['paytm', 'paytmEnabled', 'showPaytm'], true);
+            paymentGatewayState.zaakpay = pickGatewayBool(data, ['zaakpay', 'zaakpayEnabled', 'showZaakpay'], false);
+            paymentGatewayState.easebuzz = pickGatewayBool(data, ['easebuzz', 'easebuzzEnabled', 'showEasebuzz', 'easebuzzUpi', 'directUpi', 'directUpiEnabled'], true);
+            renderPaymentGatewayUI(data.updatedAt || null);
+        }
+
+        async function togglePaymentGateway(key, enabled) {
+            const labels = {
+                payu: 'PayU',
+                paytm: 'Paytm',
+                zaakpay: 'Zaakpay',
+                easebuzz: 'Easebuzz / Direct UPI'
+            };
+            const prev = paymentGatewayState[key];
+            paymentGatewayState[key] = !!enabled;
+            renderPaymentGatewayUI(null);
+
+            const payload = {
+                updatedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                updatedBy: 'oneclicknet'
+            };
+            if (key === 'payu') {
+                payload.payu = !!enabled;
+                payload.payuEnabled = !!enabled;
+            } else if (key === 'paytm') {
+                payload.paytm = !!enabled;
+                payload.paytmEnabled = !!enabled;
+            } else if (key === 'zaakpay') {
+                payload.zaakpay = !!enabled;
+                payload.zaakpayEnabled = !!enabled;
+            } else if (key === 'easebuzz') {
+                payload.easebuzz = !!enabled;
+                payload.easebuzzEnabled = !!enabled;
+                payload.directUpi = !!enabled;
+                payload.directUpiEnabled = !!enabled;
+            }
+
+            try {
+                await db.collection('app_config').doc('payment_gateways').set(payload, { merge: true });
+                triggerAlert(`💳 ${labels[key]} ${enabled ? 'LIVE' : 'HIDDEN'}`, `${labels[key]} is now ${enabled ? 'visible' : 'hidden'} on Website & OneClick Fiber App`);
+            } catch (err) {
+                paymentGatewayState[key] = prev;
+                renderPaymentGatewayUI(null);
+                alert('Failed to update ' + labels[key] + ': ' + err.message);
+            }
         }
 
         function getTxDate(t) {
@@ -2223,7 +2399,7 @@
                             <div class="flex justify-between gap-2"><span class="text-slate-500">Receipt / Invoice No.</span><b class="text-[#0F172A]">${escapeHtml(invNo)}</b></div>
                             <div class="flex justify-between gap-2"><span class="text-slate-500">Billing Date &amp; Time</span><span class="text-[#0F172A] text-right">${escapeHtml(dateStr)}</span></div>
                             <div class="flex justify-between gap-2"><span class="text-slate-500">Payment Mode</span><b class="text-[#0F172A]">${escapeHtml(t.paymentMethod)}</b></div>
-                            <div class="flex justify-between gap-2"><span class="text-slate-500">Transaction / Ref ID</span><span class="text-[#0F172A] font-mono text-[11px] break-all text-right">${escapeHtml(refId)}</span></div>
+                            <div class="flex justify-between gap-2"><span class="text-[#0F172A] font-bold">Bank UTR / Ref No.:</span><b class="text-[#0F172A] font-mono text-[11px] break-all text-right">${escapeHtml(refId)}</b></div>
                         </div>
                     </div>
                 </div>
@@ -2316,7 +2492,7 @@
                 `Grand Total: ₹${Number(t.amount || 0).toLocaleString('en-IN')} (No Extra GST)`,
                 `Amount in Words: ${amountInWords(t.amount)}`,
                 `Payment Mode: ${t.paymentMethod} | Status: ${isTxPaid(t) ? 'PAID' : t.status}`,
-                `Ref ID: ${t.utrId || t.id || invNo}`,
+                `Bank UTR / Ref No.: ${t.utrId || t.id || invNo}`,
                 'Kalyan East - 421306 | Helpline: +91 7208749934',
                 'oneclickinternetbroadbandservices.com'
             ].join('\n');
@@ -2394,7 +2570,7 @@
 
             // 2. Two-Column Section: Billed To (Left) & Invoice Details (Right)
             const boxY = 51;
-            const boxH = 48;
+            const boxH = 50;
             doc.setFillColor(255, 255, 255);
             doc.setDrawColor(148, 163, 184);
             doc.rect(14, boxY, 88, boxH, 'FD');
@@ -2431,7 +2607,9 @@
             doc.text('Invoice No.:', 112, boxY + 15);
             doc.text('Date & Time:', 112, boxY + 23);
             doc.text('Pay Mode:', 112, boxY + 31);
-            doc.text('Txn / Ref ID:', 112, boxY + 39);
+            doc.setTextColor(15, 23, 42);
+            doc.setFont('helvetica', 'bold');
+            doc.text('Bank UTR / Ref No.:', 112, boxY + 39);
 
             doc.setTextColor(15, 23, 42);
             doc.setFont('helvetica', 'bold');
@@ -2440,8 +2618,8 @@
             doc.text(String(dateStr).slice(0, 25), 136, boxY + 23);
             doc.setFont('helvetica', 'bold');
             doc.text(String(t.paymentMethod || 'UPI'), 136, boxY + 31);
-            doc.setFont('helvetica', 'normal');
-            doc.text(refId.slice(0, 24), 136, boxY + 39);
+            doc.setFont('helvetica', 'bold');
+            doc.text(refId.slice(0, 38), 112, boxY + 45);
 
             // 3. Bordered Table with No Extra GST + Grand Total
             const tTop = 107;
@@ -2720,6 +2898,9 @@
                     paymentMethod,
                     paymentMode: paymentMethod,
                     utrId: refId,
+                    utr: refId,
+                    bankUtr: refId,
+                    bankRefNo: refId,
                     transactionId: refId,
                     timestamp: firebase.firestore.FieldValue.serverTimestamp(),
                     createdAt: firebase.firestore.FieldValue.serverTimestamp(),

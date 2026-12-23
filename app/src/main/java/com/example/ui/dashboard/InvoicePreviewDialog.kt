@@ -221,7 +221,7 @@ fun InvoicePreviewDialog(
                                 InvoiceRow("Receipt / Invoice No.", item.displayInvoiceNo, boldValue = true)
                                 InvoiceRow("Billing Date & Time", dateStr)
                                 InvoiceRow("Payment Mode", item.paymentMethod, boldValue = true)
-                                InvoiceRow("Transaction / Ref ID", item.displayRefId)
+                                InvoiceRow("Bank UTR / Ref No.:", item.displayRefId, boldValue = true, boldLabel = true)
                             }
                         }
                     }
@@ -495,7 +495,12 @@ fun InvoicePreviewDialog(
 }
 
 @Composable
-private fun InvoiceRow(label: String, value: String, boldValue: Boolean = false) {
+private fun InvoiceRow(
+    label: String,
+    value: String,
+    boldValue: Boolean = false,
+    boldLabel: Boolean = false
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -503,9 +508,10 @@ private fun InvoiceRow(label: String, value: String, boldValue: Boolean = false)
     ) {
         Text(
             text = label,
-            color = InvoiceSlateSubtle,
+            color = if (boldLabel) InvoiceSlateDark else InvoiceSlateSubtle,
             fontSize = 11.sp,
-            modifier = Modifier.widthIn(min = 96.dp, max = 128.dp)
+            fontWeight = if (boldLabel) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier.widthIn(min = 96.dp, max = 136.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
         Text(
