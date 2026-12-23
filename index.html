@@ -198,6 +198,21 @@
                     <span class="shrink-0 bg-blue-500/15 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-xl text-[11px] font-bold">Manage →</span>
                 </button>
 
+                <!-- Standalone Bilingual Alert / Plan Offer Pop-Up Creator Button -->
+                <button type="button" onclick="openNoticeCreatorScreen()" class="w-full text-left bg-gradient-to-r from-amber-500/20 via-slate-900 to-slate-900 hover:from-amber-500/30 border border-amber-500/45 rounded-2xl p-3.5 shadow-lg flex items-center justify-between gap-3 transition active:scale-[0.99] min-h-[68px]">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div class="w-11 h-11 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-xl shrink-0">📢</div>
+                        <div class="min-w-0">
+                            <div class="text-sm font-bold text-slate-100 truncate">Send Bilingual Alert / Plan Offer Pop-Up</div>
+                            <div class="text-[11px] text-slate-400 flex items-center gap-1.5 mt-0.5 truncate">
+                                <span id="noticesLiveDot" class="w-2 h-2 bg-emerald-400 rounded-full shrink-0"></span>
+                                <span id="noticesSummarySubtitle">0 Active Pop-Ups • English + मराठी FCM Push</span>
+                            </div>
+                        </div>
+                    </div>
+                    <span class="shrink-0 bg-amber-500/15 text-amber-300 border border-amber-500/30 px-3 py-1.5 rounded-xl text-[11px] font-bold">Send →</span>
+                </button>
+
                 <!-- Search Input -->
                 <div class="w-full">
                     <input type="text" id="searchInput" oninput="renderFeed()" placeholder="Search Name, Mobile, UTR, Service, or User ID..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
@@ -650,6 +665,129 @@
                     </div>
                 </div>
                 <div id="gatewayManagerCards" class="space-y-3"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Dedicated Bilingual Alert / Plan Offer Pop-Up Creator Screen -->
+    <div id="noticeCreatorScreen" class="fixed inset-0 bg-slate-950 hidden flex-col z-[9996]">
+        <header class="bg-slate-900 border-b border-slate-800 px-3 sm:px-4 pb-3 safe-top flex items-center justify-between gap-2 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <button type="button" onclick="closeNoticeCreatorScreen()" class="bg-slate-800 hover:bg-slate-700 text-slate-100 px-3 py-2 rounded-xl text-xs font-bold min-h-[40px] shrink-0">← Back</button>
+                <div class="min-w-0">
+                    <h2 class="text-sm sm:text-base font-bold text-slate-100 truncate">📢 Bilingual Alert / Plan Offer Pop-Up</h2>
+                    <p class="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
+                        <span class="w-2 h-2 bg-emerald-400 rounded-full shrink-0"></span>
+                        <span class="font-mono text-amber-400 truncate">(default) DB • notices + Lock-Screen FCM</span>
+                    </p>
+                </div>
+            </div>
+            <span id="activeNoticesCountPill" class="bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 px-2.5 py-1 rounded-xl text-[11px] font-bold shrink-0">0 Active</span>
+        </header>
+        <div class="flex-1 overflow-y-auto px-3 sm:px-4 py-4">
+            <div class="max-w-3xl mx-auto space-y-4">
+                <div id="noticePublishBanner" class="hidden rounded-2xl p-3 text-xs font-medium border"></div>
+
+                <!-- 1. Target Audience Selector -->
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">1. Target Audience Selector</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button type="button" id="audienceBtnBroadcast" onclick="setNoticeAudience('broadcast')" class="text-left p-3 rounded-xl border-2 border-blue-500 bg-blue-500/15 transition">
+                            <div class="text-xs font-bold text-blue-300">🌐 All Customers / Specific Kalyan East Area</div>
+                            <div class="text-[11px] text-slate-400 mt-0.5">FCM topic: <code class="text-slate-200">all_customers</code> with Area tag</div>
+                        </button>
+                        <button type="button" id="audienceBtnSingle" onclick="setNoticeAudience('single_user')" class="text-left p-3 rounded-xl border border-slate-700 bg-slate-800/60 transition">
+                            <div class="text-xs font-bold text-slate-200">👤 Single Customer User ID</div>
+                            <div class="text-[11px] text-slate-400 mt-0.5">FCM topic: <code class="text-slate-200">customer_{userId}</code></div>
+                        </button>
+                    </div>
+                    <div id="singleTargetUserWrap" class="hidden space-y-1.5">
+                        <label class="block text-xs font-semibold text-slate-300">Target User ID</label>
+                        <input type="text" id="noticeTargetUserId" placeholder="e.g. OCF102" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-blue-500">
+                        <p class="text-[11px] text-slate-400">Saves <code>targetUserId</code> in Firestore <code>notices</code> so ONLY that customer sees the pop-up &amp; lock-screen push.</p>
+                    </div>
+                </div>
+
+                <!-- 2. Type, Area & Quick Bilingual Templates -->
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">2. Type, Kalyan East (421306) Area &amp; Quick Templates</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-400 mb-1">Alert / Offer Type</label>
+                            <select id="noticeTypeSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-blue-500">
+                                <option value="service_alert">⚠️ Service / Fiber Cut Alert</option>
+                                <option value="plan_offer">🎉 New Plan / Special Offer</option>
+                                <option value="personal_reminder">🔔 Personal Account / Payment Reminder</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-400 mb-1">Kalyan East (421306) Area</label>
+                            <select id="noticeAreaSelect" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-blue-500">
+                                <option value="All Kalyan East (421306)">All Kalyan East (421306)</option>
+                                <option value="Katemanivali">Katemanivali</option>
+                                <option value="Tisgaon Naka">Tisgaon Naka</option>
+                                <option value="Kolsewadi">Kolsewadi</option>
+                                <option value="Chakkinaka">Chakkinaka</option>
+                                <option value="Netivali">Netivali</option>
+                                <option value="Poona Link Road">Poona Link Road</option>
+                                <option value="Hajimalang Road">Hajimalang Road</option>
+                                <option value="Vitthalwadi East">Vitthalwadi East</option>
+                                <option value="Lokgram / Suchak Naka">Lokgram / Suchak Naka</option>
+                                <option value="Hanuman Nagar">Hanuman Nagar</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="space-y-2 pt-1">
+                        <div class="text-[11px] font-bold text-amber-400">1-Tap Quick Bilingual Templates (English + मराठी):</div>
+                        <div class="grid grid-cols-1 gap-2">
+                            <button type="button" onclick="applyNoticeTemplate('fiber_maintenance')" class="text-left bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-xl p-2.5 transition">
+                                <div class="text-xs font-bold text-amber-300">⚠️ Fiber Maintenance Alert</div>
+                                <div class="text-[11px] text-slate-300 mt-0.5">⚠️ Fiber Maintenance Alert | महत्त्वाची सूचना: तांत्रिक दुरुस्तीमुळे इंटरनेट सेवा तात्पुरती बंद आहे. लवकरच पूर्ववत होईल.</div>
+                            </button>
+                            <button type="button" onclick="applyNoticeTemplate('offer_200mbps_400')" class="text-left bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-xl p-2.5 transition">
+                                <div class="text-xs font-bold text-emerald-300">🎉 200 Mbps @ ₹400/mo Offer</div>
+                                <div class="text-[11px] text-slate-300 mt-0.5">🎉 Special Offer! Get 200 Mbps Unlimited Fiber @ ₹400/mo* | खास ऑफर! २०० Mbps अनलिमिटेड फायबर फक्त ₹४००/महिना*.</div>
+                            </button>
+                            <button type="button" onclick="applyNoticeTemplate('personal_renewal')" class="text-left bg-slate-800/80 hover:bg-slate-800 border border-slate-700 rounded-xl p-2.5 transition">
+                                <div class="text-xs font-bold text-sky-300">🔔 Personal Renewal Reminder</div>
+                                <div class="text-[11px] text-slate-300 mt-0.5">🔔 Plan Expiry Reminder | तुमचा फायबर प्लॅन लवकरच संपत आहे, कृपया अखंड सेवेसाठी त्वरित रिचार्ज करा.</div>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 3. Bilingual Title & Message Boxes -->
+                <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">3. Editable English + मराठी Content</h3>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-400 mb-1">English Title</label>
+                            <input type="text" id="noticeTitleEn" value="⚠️ Fiber Maintenance Alert" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-blue-500">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-400 mb-1">मराठी शीर्षक (Marathi Title)</label>
+                            <input type="text" id="noticeTitleMr" value="⚠️ महत्त्वाची सूचना: फायबर दुरुस्ती" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-blue-500">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1">English Message</label>
+                        <textarea id="noticeMessageEn" rows="2" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-blue-500">Internet services are temporarily interrupted due to technical fiber maintenance. Services will be restored shortly.</textarea>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-400 mb-1">मराठी संदेश (Marathi Message)</label>
+                        <textarea id="noticeMessageMr" rows="2" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-blue-500">तांत्रिक दुरुस्तीमुळे इंटरनेट सेवा तात्पुरती बंद आहे. लवकरच पूर्ववत होईल.</textarea>
+                    </div>
+                    <button type="button" id="publishNoticeBtn" onclick="publishBilingualNotice()" class="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3.5 px-4 rounded-xl text-xs sm:text-sm shadow-lg shadow-blue-600/25 transition min-h-[50px]">
+                        🚀 Publish Pop-Up &amp; Send Lock-Screen Push
+                    </button>
+                </div>
+
+                <!-- 4. Active Notices List -->
+                <div class="space-y-2.5 pb-6">
+                    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">Active &amp; Recent Pop-Ups (notices)</h3>
+                    <div id="noticesListContainer" class="space-y-2.5"></div>
+                </div>
             </div>
         </div>
     </div>
@@ -1687,6 +1825,20 @@
                 });
             });
 
+            // Real-time listener for bilingual notices & offer pop-ups
+            db.collection('notices').onSnapshot(snapshot => {
+                const items = [];
+                snapshot.forEach(doc => {
+                    const d = doc.data() || {};
+                    items.push({ id: doc.id, ...d });
+                });
+                items.sort((a, b) => getTxDate({ timestamp: b.createdAt }).getTime() - getTxDate({ timestamp: a.createdAt }).getTime());
+                allNotices = items;
+                renderNoticesList();
+            }, err => {
+                console.error('Firestore error on notices:', err);
+            });
+
             // Real-time listener for service_requests (Address Update, Wi-Fi Password Change, MAC Reset)
             let reqInitialized = false;
             db.collection('service_requests').onSnapshot(snapshot => {
@@ -1831,6 +1983,279 @@
             const allOpen = GW_META.every(g => gwExpanded[g.key]);
             GW_META.forEach(g => { gwExpanded[g.key] = !allOpen; });
             renderPaymentGatewayUI();
+        }
+
+        // Bilingual Notice / Plan Offer Creator (Firestore notices + /api/notify)
+        let allNotices = [];
+        let noticeAudienceMode = 'broadcast';
+
+        const NOTICE_TEMPLATES = {
+            fiber_maintenance: {
+                type: 'service_alert',
+                titleEn: '⚠️ Fiber Maintenance Alert',
+                titleMr: '⚠️ महत्त्वाची सूचना: फायबर दुरुस्ती',
+                messageEn: 'Internet services are temporarily interrupted due to technical fiber maintenance. Services will be restored shortly.',
+                messageMr: 'तांत्रिक दुरुस्तीमुळे इंटरनेट सेवा तात्पुरती बंद आहे. लवकरच पूर्ववत होईल.'
+            },
+            offer_200mbps_400: {
+                type: 'plan_offer',
+                titleEn: '🎉 Special Offer! Get 200 Mbps Unlimited Fiber @ ₹400/mo*',
+                titleMr: '🎉 खास ऑफर! २०० Mbps अनलिमिटेड फायबर फक्त ₹४००/महिना*',
+                messageEn: 'Special Offer! Upgrade or book 200 Mbps Unlimited FTTH Fiber @ ₹400/mo* in Kalyan East (421306).',
+                messageMr: 'खास ऑफर! २०० Mbps अनलिमिटेड फायबर फक्त ₹४००/महिना* — कल्याण पूर्व (421306).'
+            },
+            personal_renewal: {
+                type: 'personal_reminder',
+                titleEn: '🔔 Plan Expiry Reminder',
+                titleMr: '🔔 फायबर प्लॅन नूतनीकरण आठवण',
+                messageEn: 'Your fiber broadband plan is expiring soon. Please recharge immediately for uninterrupted high-speed service.',
+                messageMr: 'तुमचा फायबर प्लॅन लवकरच संपत आहे, कृपया अखंड सेवेसाठी त्वरित रिचार्ज करा.'
+            }
+        };
+
+        function openNoticeCreatorScreen() {
+            const el = document.getElementById('noticeCreatorScreen');
+            if (!el) return;
+            el.classList.remove('hidden');
+            el.classList.add('flex');
+            renderNoticesList();
+        }
+
+        function closeNoticeCreatorScreen() {
+            const el = document.getElementById('noticeCreatorScreen');
+            if (!el) return;
+            el.classList.add('hidden');
+            el.classList.remove('flex');
+        }
+
+        function setNoticeAudience(mode) {
+            noticeAudienceMode = mode === 'single_user' ? 'single_user' : 'broadcast';
+            const bBtn = document.getElementById('audienceBtnBroadcast');
+            const sBtn = document.getElementById('audienceBtnSingle');
+            const wrap = document.getElementById('singleTargetUserWrap');
+            if (noticeAudienceMode === 'single_user') {
+                sBtn.className = 'text-left p-3 rounded-xl border-2 border-blue-500 bg-blue-500/15 transition';
+                bBtn.className = 'text-left p-3 rounded-xl border border-slate-700 bg-slate-800/60 transition';
+                wrap.classList.remove('hidden');
+            } else {
+                bBtn.className = 'text-left p-3 rounded-xl border-2 border-blue-500 bg-blue-500/15 transition';
+                sBtn.className = 'text-left p-3 rounded-xl border border-slate-700 bg-slate-800/60 transition';
+                wrap.classList.add('hidden');
+            }
+        }
+
+        function applyNoticeTemplate(tplId) {
+            const tpl = NOTICE_TEMPLATES[tplId];
+            if (!tpl) return;
+            document.getElementById('noticeTypeSelect').value = tpl.type;
+            document.getElementById('noticeTitleEn').value = tpl.titleEn;
+            document.getElementById('noticeTitleMr').value = tpl.titleMr;
+            document.getElementById('noticeMessageEn').value = tpl.messageEn;
+            document.getElementById('noticeMessageMr').value = tpl.messageMr;
+        }
+
+        function showNoticeBanner(isOk, text) {
+            const b = document.getElementById('noticePublishBanner');
+            if (!b) return;
+            b.className = isOk
+                ? 'rounded-2xl p-3 text-xs font-medium border bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                : 'rounded-2xl p-3 text-xs font-medium border bg-red-500/15 border-red-500/40 text-red-200';
+            b.innerText = text;
+            b.classList.remove('hidden');
+        }
+
+        async function publishBilingualNotice() {
+            const btn = document.getElementById('publishNoticeBtn');
+            const targetUserId = noticeAudienceMode === 'single_user'
+                ? (document.getElementById('noticeTargetUserId').value || '').trim()
+                : '';
+            const area = document.getElementById('noticeAreaSelect').value || 'All Kalyan East (421306)';
+            const type = document.getElementById('noticeTypeSelect').value || 'service_alert';
+            const titleEn = (document.getElementById('noticeTitleEn').value || '').trim();
+            const titleMr = (document.getElementById('noticeTitleMr').value || '').trim();
+            const messageEn = (document.getElementById('noticeMessageEn').value || '').trim();
+            const messageMr = (document.getElementById('noticeMessageMr').value || '').trim();
+
+            if (noticeAudienceMode === 'single_user' && !targetUserId) {
+                showNoticeBanner(false, 'Please enter a Target User ID (e.g. OCF102) for single customer notification.');
+                return;
+            }
+            if (!titleEn && !titleMr) {
+                showNoticeBanner(false, 'Please enter an English or Marathi Title.');
+                return;
+            }
+            if (!messageEn && !messageMr) {
+                showNoticeBanner(false, 'Please enter an English or Marathi Message.');
+                return;
+            }
+
+            const fcmTopic = targetUserId ? `customer_${targetUserId}` : 'all_customers';
+            const combinedTitle = [titleEn, titleMr].filter(Boolean).join(' | ');
+            const combinedBody = [messageEn, messageMr].filter(Boolean).join(' | ');
+
+            btn.disabled = true;
+            btn.innerText = 'Publishing & Sending Push...';
+
+            try {
+                const payload = {
+                    active: true,
+                    targetUserId,
+                    targetAudience: targetUserId ? 'single_user' : 'broadcast',
+                    fcmTopic,
+                    area,
+                    type,
+                    titleEn,
+                    titleMr,
+                    messageEn,
+                    messageMr,
+                    title: combinedTitle,
+                    body: combinedBody,
+                    operatorId: 'oneclicknet',
+                    createdBy: 'oneclicknet',
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    createdAtMs: Date.now()
+                };
+
+                const docRef = await db.collection('notices').add(payload);
+
+                let pushOk = false;
+                let pushMsg = 'Saved in Firestore notices; /api/notify push queued';
+                const notifyUrls = window.location.hostname.includes('oneclickinternetbroadbandservices.com')
+                    ? ['/api/notify']
+                    : ['https://oneclickinternetbroadbandservices.com/api/notify'];
+
+                for (const url of notifyUrls) {
+                    try {
+                        const res = await fetch(url, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                noticeId: docRef.id,
+                                topic: fcmTopic,
+                                fcmTopic,
+                                targetUserId,
+                                area,
+                                type,
+                                titleEn,
+                                titleMr,
+                                messageEn,
+                                messageMr,
+                                title: combinedTitle,
+                                body: combinedBody,
+                                priority: 'high',
+                                source: 'WebOperatorPortal'
+                            })
+                        });
+                        if (res.ok) {
+                            pushOk = true;
+                            pushMsg = `Lock-screen FCM push sent to topic "${fcmTopic}"`;
+                            break;
+                        }
+                        pushMsg = `/api/notify returned HTTP ${res.status}`;
+                    } catch (netErr) {
+                        pushMsg = `Saved in Firestore notices (${netErr.message || 'push endpoint unreachable'})`;
+                    }
+                }
+
+                await db.collection('notices').doc(docRef.id).set({
+                    pushDelivered: pushOk,
+                    pushStatusNote: pushMsg
+                }, { merge: true }).catch(() => {});
+
+                showNoticeBanner(true, `Published live (notices/${docRef.id}) • ${pushMsg}`);
+            } catch (err) {
+                showNoticeBanner(false, 'Failed to publish pop-up: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = '🚀 Publish Pop-Up & Send Lock-Screen Push';
+            }
+        }
+
+        async function hideBilingualNotice(noticeId) {
+            try {
+                await db.collection('notices').doc(noticeId).set({
+                    active: false,
+                    hiddenAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    hiddenBy: 'oneclicknet'
+                }, { merge: true });
+                showNoticeBanner(true, 'Pop-up hidden immediately from customer screens.');
+            } catch (err) {
+                showNoticeBanner(false, 'Error hiding pop-up: ' + err.message);
+            }
+        }
+
+        async function deleteBilingualNotice(noticeId) {
+            try {
+                await db.collection('notices').doc(noticeId).delete();
+            } catch (err) {
+                showNoticeBanner(false, 'Error deleting notice: ' + err.message);
+            }
+        }
+
+        function renderNoticesList() {
+            const active = allNotices.filter(n => n.active !== false);
+            const subtitle = document.getElementById('noticesSummarySubtitle');
+            const pill = document.getElementById('activeNoticesCountPill');
+            if (subtitle) {
+                subtitle.innerText = `${active.length} Active Pop-Up(s) • English + मराठी FCM Push`;
+            }
+            if (pill) {
+                pill.innerText = `${active.length} Active`;
+            }
+
+            const container = document.getElementById('noticesListContainer');
+            if (!container) return;
+
+            if (allNotices.length === 0) {
+                container.innerHTML = `<div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 text-center text-xs text-slate-400">No bilingual alerts or offers published yet.</div>`;
+                return;
+            }
+
+            container.innerHTML = allNotices.slice(0, 20).map(n => {
+                const isActive = n.active !== false;
+                const topic = n.fcmTopic || (n.targetUserId ? `customer_${n.targetUserId}` : 'all_customers');
+                const audienceLabel = n.targetUserId
+                    ? `👤 Single User: ${escapeHtml(n.targetUserId)}`
+                    : `🌐 Broadcast: ${escapeHtml(n.area || 'All Kalyan East (421306)')}`;
+                const typeLabel = n.type === 'plan_offer'
+                    ? '🎉 Plan Offer'
+                    : (n.type === 'personal_reminder' ? '🔔 Personal Reminder' : '⚠️ Fiber Alert');
+                const dateStr = getTxDate({ timestamp: n.createdAt }).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+                return `
+                    <div class="bg-slate-900 border ${isActive ? 'border-emerald-500/45' : 'border-slate-800 opacity-70'} rounded-2xl p-3.5 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="px-2 py-0.5 rounded-lg text-[10px] font-bold ${isActive ? 'bg-emerald-500/20 text-emerald-300' : 'bg-slate-800 text-slate-400'}">${isActive ? 'LIVE POP-UP' : 'HIDDEN'} • ${typeLabel}</span>
+                            <span class="text-[10px] text-slate-400">${escapeHtml(dateStr)}</span>
+                        </div>
+                        <div class="flex flex-wrap gap-1.5 text-[10px]">
+                            <span class="px-2 py-0.5 rounded-lg bg-blue-500/15 text-blue-300 font-semibold">${audienceLabel}</span>
+                            <span class="px-2 py-0.5 rounded-lg bg-slate-800 text-slate-300 font-mono">Topic: ${escapeHtml(topic)}</span>
+                        </div>
+                        <div>
+                            <div class="text-xs font-bold text-slate-100">${escapeHtml(n.titleEn || '')}</div>
+                            <div class="text-[11px] text-slate-300 mt-0.5">${escapeHtml(n.messageEn || '')}</div>
+                        </div>
+                        ${(n.titleMr || n.messageMr) ? `
+                            <div class="bg-slate-800/70 rounded-xl p-2 text-[11px]">
+                                <div class="font-bold text-amber-200">${escapeHtml(n.titleMr || '')}</div>
+                                <div class="text-slate-300 mt-0.5">${escapeHtml(n.messageMr || '')}</div>
+                            </div>
+                        ` : ''}
+                        <div class="pt-1 flex gap-2">
+                            ${isActive ? `
+                                <button type="button" onclick="hideBilingualNotice('${escapeHtml(n.id)}')" class="w-full bg-red-500/15 hover:bg-red-500/25 border border-red-500/40 text-red-300 font-bold py-2 px-3 rounded-xl text-xs min-h-[42px]">
+                                    🗑️ Remove / Hide Pop-Up
+                                </button>
+                            ` : `
+                                <button type="button" onclick="deleteBilingualNotice('${escapeHtml(n.id)}')" class="w-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold py-2 px-3 rounded-xl text-xs min-h-[40px]">
+                                    Delete Archived Notice
+                                </button>
+                            `}
+                        </div>
+                    </div>
+                `;
+            }).join('');
         }
 
         function renderPaymentGatewayUI() {

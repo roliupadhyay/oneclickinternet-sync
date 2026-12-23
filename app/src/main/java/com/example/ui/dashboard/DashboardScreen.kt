@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.example.R
+import com.example.data.model.BilingualNotice
 import com.example.data.model.CustomerActivityItem
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
@@ -90,6 +91,8 @@ fun DashboardScreen(
     var paymentGatewaysSynced by remember { mutableStateOf(false) }
     var updatingGatewayKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showGatewayManager by remember { mutableStateOf(false) }
+    var notices by remember { mutableStateOf<List<BilingualNotice>>(emptyList()) }
+    var showNoticeCreator by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
@@ -315,6 +318,13 @@ fun DashboardScreen(
                 paymentGatewaysSynced = true
             }
         }
+
+        // 6. Real-time Bilingual Customer Notices & Pop-Ups (notices)
+        launch {
+            repository.observeNotices().collect { list ->
+                notices = list
+            }
+        }
     }
 
     val calendar = Calendar.getInstance()
@@ -506,6 +516,33 @@ fun DashboardScreen(
                     )
                 }
             }
+        )
+        return
+    }
+
+    if (showNoticeCreator) {
+        val knownUserIds = remember(transactions, customerEntries) {
+            (transactions.map { it.userId.trim() } + customerEntries.map { it.userId.trim() })
+                .filter { it.isNotBlank() && !it.equals("New Booking", ignoreCase = true) }
+                .distinct()
+        }
+        BilingualNoticeCreatorScreen(
+            notices = notices,
+            knownUserIds = knownUserIds,
+            onBack = { showNoticeCreator = false },
+            onPublishNotice = { targetUserId, area, type, titleEn, titleMr, messageEn, messageMr ->
+                repository.publishBilingualNotice(
+                    targetUserId = targetUserId,
+                    area = area,
+                    type = type,
+                    titleEn = titleEn,
+                    titleMr = titleMr,
+                    messageEn = messageEn,
+                    messageMr = messageMr
+                )
+            },
+            onHideNotice = { noticeId -> repository.hideNotice(noticeId) },
+            onDeleteNotice = { noticeId -> repository.deleteNotice(noticeId) }
         )
         return
     }
@@ -1133,6 +1170,15 @@ fun DashboardScreen(
                     config = paymentGatewaysConfig,
                     isSynced = paymentGatewaysSynced,
                     onClick = { showGatewayManager = true }
+                )
+            }
+
+            // Standalone Bilingual Alert / Plan Offer Pop-Up Creator Button
+            item(key = "bilingual_notice_creator_entry") {
+                val activeCount = remember(notices) { notices.count { it.active } }
+                BilingualNoticeCreatorButton(
+                    activeNoticesCount = activeCount,
+                    onClick = { showNoticeCreator = true }
                 )
             }
 

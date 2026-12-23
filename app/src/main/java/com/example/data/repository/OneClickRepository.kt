@@ -2,11 +2,15 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.data.model.BilingualNotice
 import com.example.data.model.CustomerActivityItem
 import com.example.data.model.GatewayModesState
+import com.example.data.model.NoticeConstants
+import com.example.data.model.NoticeType
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.PaymentModeKey
+import com.example.data.model.PublishNoticeResult
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
@@ -20,12 +24,20 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Date
+import java.util.concurrent.TimeUnit
 
 data class RealtimeCollectionUpdate<T>(
     val items: List<T>,
@@ -969,6 +981,254 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 speedOrValidity = item.displayValidity
             )
             Result.success(saved)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private val notifyHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun observeNotices(): Flow<List<BilingualNotice>> = callbackFlow {
+        val listener = db.collection("notices").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to notices", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val createdTs = extractTimestamp(data)
+                val rawTargetUser = extractString(data, "targetUserId", "userId")
+                val rawTopic = extractString(data, "fcmTopic", "topic")
+                val activeFlag = if (data.containsKey("active")) {
+                    extractBoolean(data, true, "active")
+                } else {
+                    true
+                }
+                BilingualNotice(
+                    id = doc.id,
+                    active = activeFlag,
+                    targetUserId = rawTargetUser,
+                    fcmTopic = rawTopic.ifBlank {
+                        if (rawTargetUser.isNotBlank()) "customer_$rawTargetUser" else "all_customers"
+                    },
+                    area = extractString(data, "area").ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() },
+                    type = extractString(data, "type", "noticeType").ifBlank { NoticeType.SERVICE_ALERT.key },
+                    titleEn = extractString(data, "titleEn", "title"),
+                    titleMr = extractString(data, "titleMr"),
+                    messageEn = extractString(data, "messageEn", "message", "body"),
+                    messageMr = extractString(data, "messageMr"),
+                    operatorId = extractString(data, "operatorId", "createdBy").ifBlank { "oneclicknet" },
+                    createdAt = createdTs,
+                    pushDelivered = extractBoolean(data, false, "pushDelivered", "fcmSent")
+                )
+            }.sortedByDescending { it.createdAt.seconds }
+
+            trySend(items)
+        }
+
+        awaitClose {
+            listener.remove()
+        }
+    }
+
+    suspend fun publishBilingualNotice(
+        targetUserId: String,
+        area: String,
+        type: NoticeType,
+        titleEn: String,
+        titleMr: String,
+        messageEn: String,
+        messageMr: String
+    ): Result<PublishNoticeResult> {
+        val cleanUserId = targetUserId.trim()
+        val cleanTitleEn = titleEn.trim()
+        val cleanTitleMr = titleMr.trim()
+        val cleanMsgEn = messageEn.trim()
+        val cleanMsgMr = messageMr.trim()
+
+        if (cleanTitleEn.isBlank() && cleanTitleMr.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter at least one alert/offer title."))
+        }
+        if (cleanMsgEn.isBlank() && cleanMsgMr.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter the English or Marathi message."))
+        }
+
+        val fcmTopic = if (cleanUserId.isNotBlank()) "customer_$cleanUserId" else "all_customers"
+        val combinedTitle = listOf(cleanTitleEn, cleanTitleMr).filter { it.isNotBlank() }.joinToString(" | ")
+        val combinedBody = listOf(cleanMsgEn, cleanMsgMr).filter { it.isNotBlank() }.joinToString(" | ")
+        val effectiveArea = if (cleanUserId.isNotBlank()) area.ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() } else area
+
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "active" to true,
+                "targetUserId" to cleanUserId,
+                "targetAudience" to if (cleanUserId.isNotBlank()) "single_user" else "broadcast",
+                "fcmTopic" to fcmTopic,
+                "area" to effectiveArea,
+                "type" to type.key,
+                "typeLabel" to type.label,
+                "titleEn" to cleanTitleEn,
+                "titleMr" to cleanTitleMr,
+                "messageEn" to cleanMsgEn,
+                "messageMr" to cleanMsgMr,
+                "title" to combinedTitle,
+                "body" to combinedBody,
+                "operatorId" to "oneclicknet",
+                "createdBy" to "oneclicknet",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+
+            val docRef = db.collection("notices").add(payload).await()
+
+            val (pushSent, pushNote) = sendNoticePushViaApi(
+                noticeId = docRef.id,
+                fcmTopic = fcmTopic,
+                targetUserId = cleanUserId,
+                area = effectiveArea,
+                type = type.key,
+                titleEn = cleanTitleEn,
+                titleMr = cleanTitleMr,
+                messageEn = cleanMsgEn,
+                messageMr = cleanMsgMr,
+                combinedTitle = combinedTitle,
+                combinedBody = combinedBody
+            )
+
+            try {
+                db.collection("notices").document(docRef.id).set(
+                    mapOf(
+                        "pushDelivered" to pushSent,
+                        "pushStatusNote" to pushNote
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } catch (_: Exception) {
+            }
+
+            Result.success(
+                PublishNoticeResult(
+                    noticeId = docRef.id,
+                    fcmTopic = fcmTopic,
+                    pushSent = pushSent,
+                    pushStatusNote = pushNote
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to publish bilingual notice", e)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun sendNoticePushViaApi(
+        noticeId: String,
+        fcmTopic: String,
+        targetUserId: String,
+        area: String,
+        type: String,
+        titleEn: String,
+        titleMr: String,
+        messageEn: String,
+        messageMr: String,
+        combinedTitle: String,
+        combinedBody: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val bodyJson = JSONObject().apply {
+            put("noticeId", noticeId)
+            put("topic", fcmTopic)
+            put("fcmTopic", fcmTopic)
+            put("targetUserId", targetUserId)
+            put("area", area)
+            put("type", type)
+            put("titleEn", titleEn)
+            put("titleMr", titleMr)
+            put("messageEn", messageEn)
+            put("messageMr", messageMr)
+            put("title", combinedTitle)
+            put("body", combinedBody)
+            put("priority", "high")
+            put("source", "AdminSync")
+            put(
+                "data",
+                JSONObject().apply {
+                    put("noticeId", noticeId)
+                    put("fcmTopic", fcmTopic)
+                    put("targetUserId", targetUserId)
+                    put("area", area)
+                    put("type", type)
+                    put("titleEn", titleEn)
+                    put("titleMr", titleMr)
+                    put("messageEn", messageEn)
+                    put("messageMr", messageMr)
+                    put("title", combinedTitle)
+                    put("body", combinedBody)
+                }
+            )
+        }
+
+        val endpoints = listOf(
+            "https://oneclickinternetbroadbandservices.com/api/notify",
+            "https://www.oneclickinternetbroadbandservices.com/api/notify"
+        )
+        var lastReason = "Saved in Firestore; /api/notify endpoint unreachable"
+        for (url in endpoints) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .build()
+                notifyHttpClient.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        return@withContext true to "Lock-screen FCM push sent to $fcmTopic"
+                    }
+                    lastReason = "/api/notify returned HTTP ${resp.code}"
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                lastReason = e.localizedMessage?.take(100) ?: "Network error"
+            }
+        }
+        false to lastReason
+    }
+
+    suspend fun hideNotice(noticeId: String): Result<Unit> {
+        return try {
+            db.collection("notices").document(noticeId).set(
+                mapOf(
+                    "active" to false,
+                    "hiddenAt" to FieldValue.serverTimestamp(),
+                    "hiddenBy" to "oneclicknet"
+                ),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNotice(noticeId: String): Result<Unit> {
+        return try {
+            db.collection("notices").document(noticeId).delete().await()
+            Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

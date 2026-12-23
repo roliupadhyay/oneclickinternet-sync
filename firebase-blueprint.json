@@ -44,6 +44,21 @@
         "status": "string",
         "operatorId": "string"
       }
+    },
+    "Notice": {
+      "collection": "notices",
+      "fields": {
+        "active": "boolean",
+        "targetUserId": "string",
+        "fcmTopic": "string",
+        "area": "string",
+        "type": "string",
+        "titleEn": "string",
+        "titleMr": "string",
+        "messageEn": "string",
+        "messageMr": "string",
+        "createdAt": "timestamp"
+      }
     }
   }
 }
