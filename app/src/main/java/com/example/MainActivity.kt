@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
+import com.example.notifications.AdminAlertKeepAliveWorker
 import com.example.notifications.AdminAlertMessagingService
 import com.example.notifications.AdminAlertMonitorService
 import com.example.notifications.AdminAlertNotifier
@@ -22,6 +23,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     AdminAlertNotifier.ensureChannel(this)
     AdminAlertMessagingService.subscribeToAdminAlerts(this)
+    AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this)
     AdminAlertMonitorService.start(this)
     requestedTabState.value = intent?.getStringExtra("open_tab")
 

@@ -29,6 +29,7 @@ class AdminAlertMonitorService : Service() {
         super.onCreate()
         AdminAlertNotifier.ensureChannel(applicationContext)
         AdminAlertMessagingService.subscribeToAdminAlerts(applicationContext)
+        AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(applicationContext)
         promoteToForeground()
     }
 
@@ -125,7 +126,8 @@ class AdminAlertMonitorService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         // Android 15+ dataSync FGS runtime limit — stop cleanly without crashing.
         // High-priority FCM topic "admin_alerts" continues delivering alerts 24x7.
-        Log.i(TAG, "Foreground dataSync timeout reached; stopping service cleanly.")
+        Log.i(TAG, "Foreground dataSync timeout reached; scheduling keep-alive and stopping service cleanly.")
+        AdminAlertKeepAliveWorker.enqueueImmediateRecovery(applicationContext)
         stopSelf(startId)
     }
 
