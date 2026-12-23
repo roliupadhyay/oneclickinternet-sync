@@ -19,19 +19,42 @@ data class TransactionItem(
     val utrId: String = "",
     val invoiceNo: String = "",
     val timestamp: Timestamp = Timestamp.now(),
-    val status: String = "Pending", // Paid, Pending, Failed
+    val status: String = "Pending", // Paid, Pending, Failed, Installed & Active, Resolved
+    val paymentStatus: String = "",
     val operatorId: String = "oneclicknet",
     val billCategory: String = "",
     val isCustomBill: Boolean = false,
-    val source: String = "AdminSync"
+    val source: String = "AdminSync",
+    val technicianStatus: String = "",
+    val technicianName: String = "",
+    val technicianPhone: String = "",
+    val hasCompletionOtp: Boolean = false,
+    val otpVerified: Boolean = false,
+    val otpLocked: Boolean = false
 ) {
-    val isBooking: Boolean get() = collection == "bookings" || planType.contains("300", ignoreCase = true)
+    val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"
+    val isTicket: Boolean get() = collection == "tickets"
+    val isBookingOrTicket: Boolean get() = collection == "bookings" || collection == "tickets"
+
     val isPaid: Boolean
         get() {
-            val s = status.lowercase(Locale.ROOT)
-            return s == "paid" || s == "active" || s == "success" || s == "completed" || s == "verified"
+            val s = paymentStatus.ifBlank { status }.lowercase(Locale.ROOT)
+            return s == "paid" || s == "active" || s == "success" || s == "completed" || s == "verified" || s == "installed & active"
         }
+
+    val isInstalledOrResolved: Boolean
+        get() {
+            val s = status.trim().lowercase(Locale.ROOT)
+            return when (collection) {
+                "bookings" -> s == "installed & active" || s == "installed" || s == "completed" || s == "cancelled"
+                "tickets" -> s == "resolved" || s == "closed" || s == "completed"
+                else -> isPaid
+            }
+        }
+
+    val isTechnicianAssigned: Boolean
+        get() = technicianStatus.equals("Technician Assigned", ignoreCase = true) || technicianName.isNotBlank()
 
     val displayInvoiceNo: String
         get() {

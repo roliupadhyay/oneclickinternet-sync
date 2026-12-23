@@ -24,57 +24,77 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.CustomerActivityItem
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.ServiceRequestType
+import com.example.data.model.TransactionItem
 import java.text.SimpleDateFormat
 import java.util.Locale
 
 fun LazyListScope.customerRequestsAndActivityItems(
     requests: List<ServiceRequestItem>,
+    tickets: List<TransactionItem>,
     activities: List<CustomerActivityItem>,
     searchQuery: String,
     requestFilter: String,
     completingIds: Set<String>,
     onFilterChange: (String) -> Unit,
-    onMarkCompleted: (ServiceRequestItem) -> Unit
+    onMarkCompleted: (ServiceRequestItem) -> Unit,
+    onAssignTicketTechnician: (TransactionItem) -> Unit,
+    onOpenTicketOtpVerify: (TransactionItem) -> Unit
 ) {
     val pendingCount = requests.count { !it.isCompleted }
     val completedCount = requests.count { it.isCompleted }
+    val openTicketsCount = tickets.count { !it.isInstalledOrResolved }
 
-    // Summary row for requests & live activity
+    // Summary row for requests, open tickets & live activity
     item(key = "req_summary") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            SummaryCard(
-                title = "Pending Requests",
-                value = "$pendingCount",
-                icon = Icons.Default.PendingActions,
-                containerColor = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f)
-            )
-            SummaryCard(
-                title = "Completed",
-                value = "$completedCount",
-                icon = Icons.Default.TaskAlt,
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                modifier = Modifier.weight(1f)
-            )
-            SummaryCard(
-                title = "Activities",
-                value = "${activities.size}",
-                icon = Icons.Default.History,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.weight(1f)
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SummaryCard(
+                    title = "Pending Requests",
+                    value = "$pendingCount",
+                    icon = Icons.Default.PendingActions,
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryCard(
+                    title = "Open Tickets",
+                    value = "$openTicketsCount",
+                    icon = Icons.Default.ConfirmationNumber,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SummaryCard(
+                    title = "Completed",
+                    value = "$completedCount",
+                    icon = Icons.Default.TaskAlt,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                SummaryCard(
+                    title = "Activities",
+                    value = "${activities.size}",
+                    icon = Icons.Default.History,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 
     // Filter chips
     item(key = "req_filters") {
-        val filters = listOf("All", "Pending", "Completed", "Address", "Wi-Fi", "MAC Reset", "Activity")
+        val filters = listOf("All", "Pending", "Completed", "Tickets", "Address", "Wi-Fi", "MAC Reset", "Activity")
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -121,8 +141,26 @@ fun LazyListScope.customerRequestsAndActivityItems(
             "Address" -> req.type == ServiceRequestType.ADDRESS_UPDATE
             "Wi-Fi" -> req.type == ServiceRequestType.WIFI_PASSWORD_CHANGE
             "MAC Reset" -> req.type == ServiceRequestType.MAC_RESET
-            "Activity" -> false
+            "Tickets", "Activity" -> false
             else -> true
+        }
+        matchesSearch && matchesFilter
+    }
+
+    val filteredTickets = tickets.filter { t ->
+        val matchesSearch = searchQuery.isBlank() ||
+            t.customerName.contains(searchQuery, ignoreCase = true) ||
+            t.userId.contains(searchQuery, ignoreCase = true) ||
+            t.mobileNumber.contains(searchQuery, ignoreCase = true) ||
+            t.planType.contains(searchQuery, ignoreCase = true) ||
+            t.description.contains(searchQuery, ignoreCase = true) ||
+            t.technicianName.contains(searchQuery, ignoreCase = true)
+
+        val matchesFilter = when (requestFilter) {
+            "Pending" -> !t.isInstalledOrResolved
+            "Completed" -> t.isInstalledOrResolved
+            "Tickets", "All" -> true
+            else -> false
         }
         matchesSearch && matchesFilter
     }
@@ -139,7 +177,53 @@ fun LazyListScope.customerRequestsAndActivityItems(
         matchesSearch && matchesFilter
     }
 
-    if (requestFilter != "Activity") {
+    if (requestFilter == "All" || requestFilter == "Tickets" || requestFilter == "Pending" || requestFilter == "Completed") {
+        item(key = "tickets_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Support Tickets (${filteredTickets.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "tickets • OTP Verify",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+        if (filteredTickets.isEmpty()) {
+            item(key = "tickets_empty") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                ) {
+                    Text(
+                        text = "No matching support tickets",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                }
+            }
+        } else {
+            items(filteredTickets, key = { "req_ticket_${it.id}" }) { ticket ->
+                SupportTicketCard(
+                    ticket = ticket,
+                    onAssignTechnician = { onAssignTicketTechnician(ticket) },
+                    onOpenOtpVerify = { onOpenTicketOtpVerify(ticket) }
+                )
+            }
+        }
+    }
+
+    if (requestFilter != "Activity" && requestFilter != "Tickets") {
         item(key = "req_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -258,6 +342,121 @@ fun LazyListScope.customerRequestsAndActivityItems(
             items(filteredActivities, key = { "cact_${it.id}" }) { act ->
                 CustomerActivityCard(activity = act)
             }
+        }
+    }
+}
+
+@Composable
+private fun SupportTicketCard(
+    ticket: TransactionItem,
+    onAssignTechnician: () -> Unit,
+    onOpenOtpVerify: () -> Unit
+) {
+    val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
+    val dateStr = try {
+        dateFormat.format(ticket.timestamp.toDate())
+    } catch (_: Exception) {
+        "Just now"
+    }
+    val resolved = ticket.isInstalledOrResolved
+    val statusBg = if (resolved) Color(0xFF064E3B) else Color(0xFF451A03)
+    val statusFg = if (resolved) Color(0xFF34D399) else Color(0xFFFBBF24)
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("support_ticket_card_${ticket.id}"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "🎫 ${ticket.planType}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${ticket.customerName} • ${ticket.mobileNumber.ifBlank { ticket.userId }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = ticket.status.uppercase(),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusFg,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (ticket.description.isNotBlank() || ticket.customerAddress.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (ticket.description.isNotBlank()) {
+                            Text(
+                                text = ticket.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (ticket.customerAddress.isNotBlank()) {
+                            Text(
+                                text = "Address: ${ticket.customerAddress}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            TechnicianStatusStrip(
+                technicianName = ticket.technicianName,
+                technicianPhone = ticket.technicianPhone,
+                technicianStatus = ticket.technicianStatus,
+                otpVerified = ticket.otpVerified,
+                isCompleted = resolved,
+                isBooking = false
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = dateStr,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline
+            )
+
+            BookingTicketActionButtons(
+                isBooking = false,
+                isCompleted = resolved,
+                isTechnicianAssigned = ticket.isTechnicianAssigned,
+                docId = "req_ticket_${ticket.id}",
+                onAssignTechnician = onAssignTechnician,
+                onOpenOtpVerify = onOpenOtpVerify
+            )
         }
     }
 }

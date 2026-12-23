@@ -19,9 +19,16 @@ data class UnifiedCustomerEntry(
     val kycDocumentUrl: String = "",
     val sourceRaw: String = "",
     val paymentStatus: String = "Pending",
+    val status: String = "Pending",
     val planType: String = "",
     val amount: Double = 0.0,
-    val timestamp: Timestamp = Timestamp.now()
+    val timestamp: Timestamp = Timestamp.now(),
+    val technicianStatus: String = "",
+    val technicianName: String = "",
+    val technicianPhone: String = "",
+    val hasCompletionOtp: Boolean = false,
+    val otpVerified: Boolean = false,
+    val otpLocked: Boolean = false
 ) {
     val isFiberApp: Boolean
         get() {
@@ -47,7 +54,17 @@ data class UnifiedCustomerEntry(
         get() = paymentStatus.equals("Paid", ignoreCase = true) ||
             paymentStatus.equals("Success", ignoreCase = true) ||
             paymentStatus.equals("Completed", ignoreCase = true) ||
-            paymentStatus.equals("Active", ignoreCase = true)
+            paymentStatus.equals("Active", ignoreCase = true) ||
+            paymentStatus.equals("Installed & Active", ignoreCase = true)
+
+    val isInstalledOrActive: Boolean
+        get() {
+            val s = status.trim().lowercase()
+            return s == "installed & active" || s == "installed" || s == "completed" || s == "cancelled"
+        }
+
+    val isTechnicianAssigned: Boolean
+        get() = technicianStatus.equals("Technician Assigned", ignoreCase = true) || technicianName.isNotBlank()
 
     val safeDocumentUrl: String
         get() = sanitizeHttpUrl(kycDocumentUrl)

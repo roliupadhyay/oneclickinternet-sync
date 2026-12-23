@@ -87,6 +87,14 @@ fun DashboardScreen(
     var showExportDialog by remember { mutableStateOf(false) }
     var newAlertMessage by remember { mutableStateOf<String?>(null) }
 
+    var assignTechTarget by remember { mutableStateOf<TechnicianDispatchTarget?>(null) }
+    var isAssigningTech by remember { mutableStateOf(false) }
+    var assignTechError by remember { mutableStateOf<String?>(null) }
+
+    var otpVerifyTarget by remember { mutableStateOf<TechnicianDispatchTarget?>(null) }
+    var isVerifyingOtp by remember { mutableStateOf(false) }
+    var otpVerifyError by remember { mutableStateOf<String?>(null) }
+
     // In-App Direct APK Update State (downloads directly inside app, never kicks out to GitHub)
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -150,13 +158,17 @@ fun DashboardScreen(
                     val latest = list.firstOrNull()
                     // Avoid double-notifying bookings; observeUnifiedCustomerEntries sends full rich alert
                     if (latest?.collection != "bookings") {
-                        val title = if (latest?.isRenewal == true) {
-                            "♻️ New Plan Renewal"
-                        } else {
-                            "💰 New Payment Received"
+                        val title = when {
+                            latest?.isTicket == true -> "🎫 New Support Ticket"
+                            latest?.isRenewal == true -> "♻️ New Plan Renewal"
+                            else -> "💰 New Payment Received"
                         }
                         val alert = if (latest != null) {
-                            "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
+                            if (latest.isTicket) {
+                                "${latest.customerName} (${latest.planType})"
+                            } else {
+                                "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
+                            }
                         } else {
                             "New transaction received in real time!"
                         }
@@ -228,25 +240,48 @@ fun DashboardScreen(
     val todayTotal = remember(transactions) {
         transactions.filter {
             val cal = Calendar.getInstance().apply { time = it.timestamp.toDate() }
-            it.isPaid && cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
+            !it.isTicket && it.isPaid && cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
         }.sumOf { it.amount }
     }
 
     val monthTotal = remember(transactions) {
         transactions.filter {
             val cal = Calendar.getInstance().apply { time = it.timestamp.toDate() }
-            it.isPaid && cal.get(Calendar.MONTH) == currentMonth && cal.get(Calendar.YEAR) == currentYear
+            !it.isTicket && it.isPaid && cal.get(Calendar.MONTH) == currentMonth && cal.get(Calendar.YEAR) == currentYear
         }.sumOf { it.amount }
     }
 
     val pendingCount = remember(transactions) {
-        transactions.count { !it.isPaid && !it.status.equals("Failed", ignoreCase = true) }
+        transactions.count { !it.isTicket && !it.isPaid && !it.status.equals("Failed", ignoreCase = true) }
     }
     val successfulCount = remember(transactions) {
-        transactions.count { it.isPaid }
+        transactions.count { !it.isTicket && it.isPaid }
     }
-    val pendingServiceRequestsCount = remember(serviceRequests) {
-        serviceRequests.count { !it.isCompleted }
+    val tickets = remember(transactions) {
+        transactions.filter { it.isTicket }
+    }
+    val pendingServiceRequestsCount = remember(serviceRequests, tickets) {
+        serviceRequests.count { !it.isCompleted } + tickets.count { !it.isInstalledOrResolved }
+    }
+    val recentTechnicians = remember(transactions, customerEntries) {
+        val map = LinkedHashMap<String, TechnicianPreset>()
+        transactions.forEach { t ->
+            if (t.technicianName.isNotBlank()) {
+                val key = t.technicianName.trim().lowercase(Locale.ROOT)
+                if (!map.containsKey(key)) {
+                    map[key] = TechnicianPreset(t.technicianName.trim(), t.technicianPhone.trim())
+                }
+            }
+        }
+        customerEntries.forEach { e ->
+            if (e.technicianName.isNotBlank()) {
+                val key = e.technicianName.trim().lowercase(Locale.ROOT)
+                if (!map.containsKey(key)) {
+                    map[key] = TechnicianPreset(e.technicianName.trim(), e.technicianPhone.trim())
+                }
+            }
+        }
+        map.values.toList()
     }
 
     val filteredTransactions = remember(transactions, searchQuery, selectedFilter, selectedMode) {
@@ -255,7 +290,8 @@ fun DashboardScreen(
                 item.customerName.contains(searchQuery, ignoreCase = true) ||
                 item.mobileNumber.contains(searchQuery, ignoreCase = true) ||
                 item.utrId.contains(searchQuery, ignoreCase = true) ||
-                item.userId.contains(searchQuery, ignoreCase = true)
+                item.userId.contains(searchQuery, ignoreCase = true) ||
+                item.technicianName.contains(searchQuery, ignoreCase = true)
 
             val matchesTab = when (selectedFilter) {
                 "Today" -> {
@@ -265,6 +301,7 @@ fun DashboardScreen(
                 "Pending" -> !item.isPaid && !item.status.equals("Failed", ignoreCase = true)
                 "Verified" -> item.isPaid
                 "Bookings" -> item.isBooking
+                "Tickets" -> item.isTicket
                 "Renewals" -> item.isRenewal
                 else -> true
             }
@@ -640,7 +677,31 @@ fun DashboardScreen(
                     entries = customerEntries,
                     searchQuery = searchQuery,
                     entryFilter = entryFilter,
-                    onFilterChange = { entryFilter = it }
+                    onFilterChange = { entryFilter = it },
+                    onAssignTechnician = { entry ->
+                        assignTechError = null
+                        assignTechTarget = TechnicianDispatchTarget(
+                            collection = entry.collection,
+                            docId = entry.id,
+                            customerName = entry.name,
+                            userId = entry.userId.ifBlank { entry.id },
+                            mobileNumber = entry.mobile,
+                            planOrIssue = entry.planType.ifBlank { "₹300 New Connection" },
+                            currentTechName = entry.technicianName,
+                            currentTechPhone = entry.technicianPhone
+                        )
+                    },
+                    onOpenOtpVerify = { entry ->
+                        otpVerifyError = null
+                        otpVerifyTarget = TechnicianDispatchTarget(
+                            collection = entry.collection,
+                            docId = entry.id,
+                            customerName = entry.name,
+                            userId = entry.userId.ifBlank { entry.id },
+                            mobileNumber = entry.mobile,
+                            planOrIssue = entry.planType.ifBlank { "₹300 New Connection" }
+                        )
+                    }
                 )
             } else if (activeSection == "requests") {
                 item(key = "req_search_bar") {
@@ -672,6 +733,7 @@ fun DashboardScreen(
 
                 customerRequestsAndActivityItems(
                     requests = serviceRequests,
+                    tickets = tickets,
                     activities = customerActivities,
                     searchQuery = searchQuery,
                     requestFilter = requestFilter,
@@ -696,6 +758,30 @@ fun DashboardScreen(
                                 ).show()
                             }
                         }
+                    },
+                    onAssignTicketTechnician = { ticket ->
+                        assignTechError = null
+                        assignTechTarget = TechnicianDispatchTarget(
+                            collection = ticket.collection,
+                            docId = ticket.id,
+                            customerName = ticket.customerName,
+                            userId = ticket.userId,
+                            mobileNumber = ticket.mobileNumber,
+                            planOrIssue = ticket.planType,
+                            currentTechName = ticket.technicianName,
+                            currentTechPhone = ticket.technicianPhone
+                        )
+                    },
+                    onOpenTicketOtpVerify = { ticket ->
+                        otpVerifyError = null
+                        otpVerifyTarget = TechnicianDispatchTarget(
+                            collection = ticket.collection,
+                            docId = ticket.id,
+                            customerName = ticket.customerName,
+                            userId = ticket.userId,
+                            mobileNumber = ticket.mobileNumber,
+                            planOrIssue = ticket.planType
+                        )
                     }
                 )
             } else {
@@ -806,7 +892,7 @@ fun DashboardScreen(
 
             // Primary Filter Selection Chips (Mobile-Fit Horizontal Row)
             item {
-                val tabs = listOf("All", "Today", "Pending", "Verified", "Bookings", "Renewals")
+                val tabs = listOf("All", "Today", "Pending", "Verified", "Bookings", "Tickets", "Renewals")
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -949,6 +1035,30 @@ fun DashboardScreen(
                                     ).show()
                                 }
                             }
+                        },
+                        onAssignTechnician = {
+                            assignTechError = null
+                            assignTechTarget = TechnicianDispatchTarget(
+                                collection = item.collection,
+                                docId = item.id,
+                                customerName = item.customerName,
+                                userId = item.userId,
+                                mobileNumber = item.mobileNumber,
+                                planOrIssue = item.planType,
+                                currentTechName = item.technicianName,
+                                currentTechPhone = item.technicianPhone
+                            )
+                        },
+                        onOpenOtpVerify = {
+                            otpVerifyError = null
+                            otpVerifyTarget = TechnicianDispatchTarget(
+                                collection = item.collection,
+                                docId = item.id,
+                                customerName = item.customerName,
+                                userId = item.userId,
+                                mobileNumber = item.mobileNumber,
+                                planOrIssue = item.planType
+                            )
                         }
                     )
                 }
@@ -1028,6 +1138,82 @@ fun DashboardScreen(
         ExportCsvDialog(
             transactions = transactions,
             onDismiss = { showExportDialog = false }
+        )
+    }
+
+    if (assignTechTarget != null) {
+        val target = assignTechTarget!!
+        AssignTechnicianDialog(
+            target = target,
+            recentTechnicians = recentTechnicians,
+            isSaving = isAssigningTech,
+            errorText = assignTechError,
+            onDismiss = { assignTechTarget = null },
+            onConfirm = { techName, techPhone ->
+                isAssigningTech = true
+                assignTechError = null
+                scope.launch {
+                    val res = repository.assignTechnician(
+                        collection = target.collection,
+                        docId = target.docId,
+                        customerName = target.customerName,
+                        userId = target.userId,
+                        mobileNumber = target.mobileNumber,
+                        technicianName = techName,
+                        technicianPhone = techPhone
+                    )
+                    isAssigningTech = false
+                    res.fold(
+                        onSuccess = {
+                            assignTechTarget = null
+                            Toast.makeText(
+                                context,
+                                "👷 Technician $techName assigned & synced live!",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            assignTechError = err.message ?: "Failed to assign technician."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (otpVerifyTarget != null) {
+        val target = otpVerifyTarget!!
+        OtpVerificationDialog(
+            target = target,
+            isVerifying = isVerifyingOtp,
+            errorText = otpVerifyError,
+            onDismiss = { otpVerifyTarget = null },
+            onVerifyOtp = { enteredOtp ->
+                isVerifyingOtp = true
+                otpVerifyError = null
+                scope.launch {
+                    val res = repository.verifyOtpAndComplete(
+                        collection = target.collection,
+                        docId = target.docId,
+                        enteredOtp = enteredOtp
+                    )
+                    isVerifyingOtp = false
+                    res.fold(
+                        onSuccess = { newStatus ->
+                            otpVerifyTarget = null
+                            val msg = if (target.collection == "bookings") {
+                                "✅ OTP Verified! Booking marked $newStatus & customer notified."
+                            } else {
+                                "✅ OTP Verified! Support Ticket marked $newStatus & customer notified."
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        },
+                        onFailure = { err ->
+                            otpVerifyError = err.message ?: "Invalid 4-digit OTP."
+                        }
+                    )
+                }
+            }
         )
     }
 
@@ -1181,7 +1367,9 @@ fun SummaryCard(
 fun TransactionCard(
     item: TransactionItem,
     onOpenInvoice: () -> Unit,
-    onVerify: () -> Unit
+    onVerify: () -> Unit,
+    onAssignTechnician: () -> Unit = {},
+    onOpenOtpVerify: () -> Unit = {}
 ) {
     val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
@@ -1192,13 +1380,16 @@ fun TransactionCard(
 
     val isPaid = item.isPaid
     val isFailed = item.status.equals("Failed", ignoreCase = true)
+    val isCompletedWorkflow = item.isBookingOrTicket && item.isInstalledOrResolved
     val statusColor = when {
-        isPaid -> Color(0xFF34D399)
+        isCompletedWorkflow || (!item.isBookingOrTicket && isPaid) -> Color(0xFF34D399)
+        item.isBooking && isPaid -> Color(0xFF38BDF8)
         isFailed -> Color(0xFFF87171)
         else -> Color(0xFFFBBF24)
     }
     val statusBg = when {
-        isPaid -> Color(0xFF064E3B)
+        isCompletedWorkflow || (!item.isBookingOrTicket && isPaid) -> Color(0xFF064E3B)
+        item.isBooking && isPaid -> Color(0xFF0C4A6E)
         isFailed -> Color(0xFF450A0A)
         else -> Color(0xFF451A03)
     }
@@ -1350,7 +1541,7 @@ fun TransactionCard(
                         Text("PDF Bill", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
-                    if (!isPaid) {
+                    if (!isPaid && !item.isTicket) {
                         Button(
                             onClick = onVerify,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1361,7 +1552,7 @@ fun TransactionCard(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Mark Paid", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
-                    } else {
+                    } else if (!item.isBookingOrTicket) {
                         Icon(
                             Icons.Default.Verified,
                             contentDescription = "Verified & Synced",
@@ -1370,6 +1561,25 @@ fun TransactionCard(
                         )
                     }
                 }
+            }
+
+            if (item.isBookingOrTicket) {
+                TechnicianStatusStrip(
+                    technicianName = item.technicianName,
+                    technicianPhone = item.technicianPhone,
+                    technicianStatus = item.technicianStatus,
+                    otpVerified = item.otpVerified,
+                    isCompleted = item.isInstalledOrResolved,
+                    isBooking = item.collection == "bookings"
+                )
+                BookingTicketActionButtons(
+                    isBooking = item.collection == "bookings",
+                    isCompleted = item.isInstalledOrResolved,
+                    isTechnicianAssigned = item.isTechnicianAssigned,
+                    docId = item.id,
+                    onAssignTechnician = onAssignTechnician,
+                    onOpenOtpVerify = onOpenOtpVerify
+                )
             }
         }
     }

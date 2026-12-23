@@ -33,7 +33,9 @@ fun LazyListScope.allCustomersAndEntriesItems(
     entries: List<UnifiedCustomerEntry>,
     searchQuery: String,
     entryFilter: String,
-    onFilterChange: (String) -> Unit
+    onFilterChange: (String) -> Unit,
+    onAssignTechnician: (UnifiedCustomerEntry) -> Unit = {},
+    onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit = {}
 ) {
     val websiteCount = entries.count { !it.isFiberApp }
     val appCount = entries.count { it.isFiberApp }
@@ -215,7 +217,11 @@ fun LazyListScope.allCustomersAndEntriesItems(
         }
     } else {
         items(filtered, key = { "entry_${it.collection}_${it.id}" }) { entry ->
-            UnifiedCustomerEntryCard(entry = entry)
+            UnifiedCustomerEntryCard(
+                entry = entry,
+                onAssignTechnician = { onAssignTechnician(entry) },
+                onOpenOtpVerify = { onOpenOtpVerify(entry) }
+            )
         }
     }
 }
@@ -251,7 +257,11 @@ private fun dialPhone(context: Context, digits: String) {
 }
 
 @Composable
-private fun UnifiedCustomerEntryCard(entry: UnifiedCustomerEntry) {
+private fun UnifiedCustomerEntryCard(
+    entry: UnifiedCustomerEntry,
+    onAssignTechnician: () -> Unit,
+    onOpenOtpVerify: () -> Unit
+) {
     val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
@@ -518,6 +528,25 @@ private fun UnifiedCustomerEntryCard(entry: UnifiedCustomerEntry) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Maps", fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
                 }
+            }
+
+            if (entry.collection == "bookings") {
+                TechnicianStatusStrip(
+                    technicianName = entry.technicianName,
+                    technicianPhone = entry.technicianPhone,
+                    technicianStatus = entry.technicianStatus,
+                    otpVerified = entry.otpVerified,
+                    isCompleted = entry.isInstalledOrActive,
+                    isBooking = true
+                )
+                BookingTicketActionButtons(
+                    isBooking = true,
+                    isCompleted = entry.isInstalledOrActive,
+                    isTechnicianAssigned = entry.isTechnicianAssigned,
+                    docId = "cust_${entry.id}",
+                    onAssignTechnician = onAssignTechnician,
+                    onOpenOtpVerify = onOpenOtpVerify
+                )
             }
         }
     }

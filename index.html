@@ -240,10 +240,20 @@
                     <button onclick="setRequestFilter('All')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white" data-req-filter="All">All</button>
                     <button onclick="setRequestFilter('Pending')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="Pending">Pending</button>
                     <button onclick="setRequestFilter('Completed')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="Completed">Completed</button>
+                    <button onclick="setRequestFilter('tickets')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="tickets">🎫 Tickets</button>
                     <button onclick="setRequestFilter('address')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="address">🏠 Address</button>
                     <button onclick="setRequestFilter('wifi')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="wifi">🔑 Wi-Fi</button>
                     <button onclick="setRequestFilter('mac')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="mac">🔄 MAC Reset</button>
                     <button onclick="setRequestFilter('activity')" class="req-filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-req-filter="activity">📌 Activity</button>
+                </div>
+
+                <!-- Support Tickets (OTP Completion Workflow) -->
+                <div id="supportTicketsWrapper" class="space-y-2.5">
+                    <div class="flex justify-between items-center">
+                        <h2 id="supportTicketsHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Support Tickets (0)</h2>
+                        <span class="text-[11px] text-sky-400 flex items-center shrink-0">tickets • OTP Verify</span>
+                    </div>
+                    <div id="supportTicketsFeed" class="space-y-2.5"></div>
                 </div>
 
                 <!-- Incoming Service Requests -->
@@ -527,6 +537,65 @@
                 <div class="flex justify-end space-x-2 pt-1">
                     <button type="button" onclick="closeCustomBillModal()" class="bg-slate-800 hover:bg-slate-700 px-4 py-2.5 rounded-xl text-xs font-semibold">Cancel</button>
                     <button type="submit" id="cbSubmitBtn" class="bg-sky-600 hover:bg-sky-500 px-4 py-2.5 rounded-xl text-xs font-bold text-white shadow-md">Generate Bill & PDF</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Assign Technician Modal -->
+    <div id="assignTechModal" class="fixed inset-0 bg-slate-950/85 backdrop-blur-sm hidden items-center justify-center p-4 z-[9997] overflow-y-auto">
+        <div class="bg-slate-900 border border-blue-500/40 rounded-2xl p-5 max-w-md w-full shadow-2xl my-auto space-y-3.5">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <h2 class="text-base font-bold text-slate-100">👷 Assign Technician</h2>
+                    <p id="assignTechSubtitle" class="text-[11px] text-blue-400 mt-0.5">Updates OneClick Fiber live tracker immediately</p>
+                </div>
+                <button type="button" onclick="closeAssignTechModal()" class="text-slate-400 hover:text-white px-2 py-1 text-lg leading-none">×</button>
+            </div>
+            <div id="assignTechTargetBox" class="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 text-xs space-y-0.5"></div>
+            <div>
+                <label class="block text-xs font-medium text-slate-300 mb-1.5">Quick Select Technician</label>
+                <div id="assignTechQuickChips" class="flex flex-wrap gap-1.5"></div>
+            </div>
+            <form onsubmit="handleAssignTechnician(event)" class="space-y-3">
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Technician Name *</label>
+                    <input type="text" id="assignTechName" required placeholder="Enter technician full name" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-blue-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1">Technician Phone (Optional)</label>
+                    <input type="tel" id="assignTechPhone" placeholder="e.g. 9876543210" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none focus:border-blue-500">
+                </div>
+                <div id="assignTechError" class="hidden text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2"></div>
+                <div class="flex justify-end space-x-2 pt-1">
+                    <button type="button" onclick="closeAssignTechModal()" class="bg-slate-800 hover:bg-slate-700 px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[44px]">Cancel</button>
+                    <button type="submit" id="assignTechSubmitBtn" class="bg-blue-600 hover:bg-blue-500 px-4 py-2.5 rounded-xl text-xs font-bold text-white shadow-md min-h-[44px]">👷 Assign &amp; Sync Live</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Mandatory 4-Digit Customer OTP Verification Modal -->
+    <div id="otpVerifyModal" class="fixed inset-0 bg-slate-950/90 backdrop-blur-sm hidden items-center justify-center p-4 z-[9998] overflow-y-auto">
+        <div class="bg-slate-900 border border-sky-500/40 rounded-2xl p-5 max-w-md w-full shadow-2xl my-auto space-y-3.5">
+            <div class="flex items-start justify-between gap-2">
+                <div>
+                    <h2 class="text-base font-bold text-slate-100">🔐 Enter Customer 4-Digit OTP to Complete</h2>
+                    <p id="otpVerifySubtitle" class="text-[11px] text-sky-400 mt-0.5">Strictly verified against Firestore completionOtp</p>
+                </div>
+                <button type="button" onclick="closeOtpVerifyModal()" class="text-slate-400 hover:text-white px-2 py-1 text-lg leading-none">×</button>
+            </div>
+            <div id="otpVerifyTargetBox" class="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 text-xs space-y-0.5"></div>
+            <form onsubmit="handleVerifyOtpComplete(event)" class="space-y-3">
+                <div>
+                    <label class="block text-xs font-medium text-slate-300 mb-1.5">Customer 4-Digit Completion OTP</label>
+                    <input type="text" id="otpVerifyInput" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" autocomplete="one-time-code" required placeholder="• • • •" oninput="this.value=this.value.replace(/\D/g,'').slice(0,4)" class="w-full bg-slate-950 border border-slate-700 focus:border-sky-500 rounded-xl px-4 py-3 text-center text-2xl font-mono font-bold tracking-[0.5em] text-sky-300 focus:outline-none">
+                    <p class="text-[11px] text-slate-400 mt-1.5">Ask the customer for the 4-digit OTP shown in their OneClick Fiber app before marking complete.</p>
+                </div>
+                <div id="otpVerifyError" class="hidden text-xs text-red-400 bg-red-500/10 border border-red-500/30 rounded-xl px-3 py-2"></div>
+                <div class="flex justify-end space-x-2 pt-1">
+                    <button type="button" onclick="closeOtpVerifyModal()" class="bg-slate-800 hover:bg-slate-700 px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[44px]">Cancel</button>
+                    <button type="submit" id="otpVerifySubmitBtn" class="bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 rounded-xl text-xs font-bold text-white shadow-md min-h-[44px]">✅ Verify OTP &amp; Complete</button>
                 </div>
             </form>
         </div>
@@ -837,13 +906,19 @@
                 speedOrValidity: d.speedOrValidity || d.speed || d.validityLabel || '',
                 validityDays: validityDays,
                 amount: amountVal,
-                paymentMethod: d.paymentMethod || d.paymentMode || d.method || 'UPI',
+                paymentMethod: d.paymentMethod || d.paymentMode || d.method || (col === 'tickets' ? 'Support' : 'UPI'),
                 utrId: d.utrId || d.utr || d.transactionId || d.txnId || '',
                 timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || null,
-                status: d.status || d.paymentStatus || d.ticketStatus || d.accountStatus || 'Pending',
-                description: d.description || d.message || d.notes || d.note || '',
+                status: d.status || d.bookingStatus || d.ticketStatus || d.paymentStatus || d.accountStatus || 'Pending',
+                paymentStatus: d.paymentStatus || d.status || 'Pending',
+                description: d.description || d.details || d.message || d.notes || d.note || '',
                 billCategory: d.billCategory || d.category || '',
-                isCustomBill: isCustomBill
+                isCustomBill: isCustomBill,
+                technicianStatus: String(d.technicianStatus || d.techStatus || '').trim(),
+                technicianName: String(d.technicianName || d.assignedTechnician || d.techName || '').trim(),
+                technicianPhone: String(d.technicianPhone || d.assignedTechnicianPhone || d.techPhone || '').trim(),
+                otpVerified: d.otpVerified === true,
+                otpLocked: d.otpLocked === true
             };
         }
 
@@ -1019,8 +1094,9 @@
             const plan = String(d.planType || d.planName || d.plan || d.selectedPlan || d.packageName || '').trim();
             const amount = Number(String(d.amount ?? d.price ?? d.total ?? (col === 'bookings' ? 300 : 0)).replace(/[^0-9.]/g, '')) || 0;
             const paymentStatus = String(d.paymentStatus || d.status || d.leadStatus || d.bookingStatus || (col === 'partial_leads' ? 'Partial Lead' : 'Pending')).trim();
+            const bookingStatus = String(d.status || d.bookingStatus || d.leadStatus || d.accountStatus || paymentStatus).trim();
             const lowerStatus = paymentStatus.toLowerCase();
-            const isPaid = ['paid', 'active', 'success', 'verified', 'completed'].some(s => lowerStatus.includes(s));
+            const isPaid = ['paid', 'active', 'success', 'verified', 'completed', 'installed & active'].some(s => lowerStatus.includes(s));
 
             const digits = mobile.replace(/\D/g, '');
             const safePhoneDigits = digits.length === 10 ? digits : (digits.length > 10 && digits.startsWith('91') ? digits.slice(2) : digits);
@@ -1040,7 +1116,10 @@
                 collection: col,
                 collectionLabel,
                 name,
+                customerName: name,
                 mobile,
+                mobileNumber: mobile,
+                userId: String(d.userId || d.customerId || d.uid || doc.id).trim(),
                 safePhoneDigits,
                 email,
                 address,
@@ -1054,10 +1133,17 @@
                 rawMapsUrl,
                 mapsPinDisplay,
                 plan,
+                planType: plan || (col === 'bookings' ? '₹300 New Connection' : ''),
                 amount,
                 paymentStatus,
+                status: bookingStatus,
                 isPaid,
                 whatsAppUrl,
+                technicianStatus: String(d.technicianStatus || d.techStatus || '').trim(),
+                technicianName: String(d.technicianName || d.assignedTechnician || d.techName || '').trim(),
+                technicianPhone: String(d.technicianPhone || d.assignedTechnicianPhone || d.techPhone || '').trim(),
+                otpVerified: d.otpVerified === true,
+                otpLocked: d.otpLocked === true,
                 timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || d.submittedAt || null,
                 alertTitle,
                 alertBody
@@ -1181,6 +1267,7 @@
                                 ${safeMaps ? `<a href="${safeMaps}" target="_blank" rel="noopener noreferrer" class="flex-1 sm:flex-none inline-flex items-center justify-center bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1">📍 Maps</a>` : `<span class="flex-1 sm:flex-none inline-flex items-center justify-center bg-slate-800 text-slate-500 px-3.5 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] gap-1 opacity-60">📍 Maps</span>`}
                             </div>
                         </div>
+                        ${e.collection === 'bookings' ? buildTechAndOtpHtml('bookings', e.id, e) : ''}
                     </div>
                 `;
             }).join('');
@@ -1283,8 +1370,10 @@
 
         function renderRequestsAndActivity() {
             const search = (document.getElementById('requestSearchInput')?.value || '').toLowerCase();
-            const pendingCount = allServiceRequests.filter(r => !r.isCompleted).length;
-            const completedCount = allServiceRequests.filter(r => r.isCompleted).length;
+            const tickets = allTransactions.filter(t => t.collection === 'tickets');
+            const openTicketsCount = tickets.filter(t => !isBookingOrTicketCompleted(t)).length;
+            const pendingCount = allServiceRequests.filter(r => !r.isCompleted).length + openTicketsCount;
+            const completedCount = allServiceRequests.filter(r => r.isCompleted).length + tickets.filter(t => isBookingOrTicketCompleted(t)).length;
 
             document.getElementById('reqPendingCount').innerText = pendingCount;
             document.getElementById('reqCompletedCount').innerText = completedCount;
@@ -1298,10 +1387,57 @@
                 badge.classList.add('hidden');
             }
 
+            const ticketsWrapper = document.getElementById('supportTicketsWrapper');
             const reqWrapper = document.getElementById('serviceRequestsWrapper');
             const actWrapper = document.getElementById('customerActivitiesWrapper');
-            reqWrapper.style.display = currentRequestFilter === 'activity' ? 'none' : 'block';
+            const showTickets = ['All', 'Pending', 'Completed', 'tickets'].includes(currentRequestFilter);
+            ticketsWrapper.style.display = showTickets ? 'block' : 'none';
+            reqWrapper.style.display = (currentRequestFilter === 'activity' || currentRequestFilter === 'tickets') ? 'none' : 'block';
             actWrapper.style.display = (currentRequestFilter === 'All' || currentRequestFilter === 'activity') ? 'block' : 'none';
+
+            const filteredTickets = tickets.filter(t => {
+                const matchesSearch = !search ||
+                    t.customerName.toLowerCase().includes(search) ||
+                    t.userId.toLowerCase().includes(search) ||
+                    t.mobileNumber.toLowerCase().includes(search) ||
+                    t.planType.toLowerCase().includes(search) ||
+                    t.description.toLowerCase().includes(search) ||
+                    t.technicianName.toLowerCase().includes(search);
+                let matchesFilter = true;
+                if (currentRequestFilter === 'Pending') matchesFilter = !isBookingOrTicketCompleted(t);
+                else if (currentRequestFilter === 'Completed') matchesFilter = isBookingOrTicketCompleted(t);
+                return matchesSearch && matchesFilter;
+            });
+
+            document.getElementById('supportTicketsHeading').innerText = `Support Tickets (${filteredTickets.length})`;
+            const ticketsFeed = document.getElementById('supportTicketsFeed');
+            if (filteredTickets.length === 0) {
+                ticketsFeed.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-5 rounded-2xl text-center text-slate-500 text-xs">No matching support tickets</div>`;
+            } else {
+                ticketsFeed.innerHTML = filteredTickets.map(t => {
+                    const dateStr = getTxDate(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+                    const done = isBookingOrTicketCompleted(t);
+                    return `
+                        <div class="bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-2xl space-y-2.5">
+                            <div class="flex items-start justify-between gap-2">
+                                <div class="min-w-0">
+                                    <div class="font-bold text-sm text-slate-100">🎫 ${escapeHtml(t.planType)}</div>
+                                    <div class="text-xs text-slate-400 mt-0.5">${escapeHtml(t.customerName)} • <b class="text-slate-200">${escapeHtml(t.mobileNumber || t.userId)}</b></div>
+                                </div>
+                                <span class="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase ${done ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}">${escapeHtml(t.status)}</span>
+                            </div>
+                            ${t.description || t.customerAddress ? `
+                                <div class="bg-slate-800/70 border border-slate-700/70 rounded-xl p-3 text-xs text-slate-200 space-y-1">
+                                    ${t.description ? `<div>${escapeHtml(t.description)}</div>` : ''}
+                                    ${t.customerAddress ? `<div class="text-[11px] text-slate-400">Address: ${escapeHtml(t.customerAddress)}</div>` : ''}
+                                </div>
+                            ` : ''}
+                            <div class="text-[10px] text-slate-500">${escapeHtml(dateStr)}</div>
+                            ${buildTechAndOtpHtml('tickets', t.id, t)}
+                        </div>
+                    `;
+                }).join('');
+            }
 
             const filteredReqs = allServiceRequests.filter(r => {
                 const matchesSearch = !search ||
@@ -1458,6 +1594,7 @@
                     allTransactions = combined;
                     updateDashboardMetrics();
                     renderFeed();
+                    renderRequestsAndActivity();
                 }, err => {
                     console.error(`Firestore error on ${col}:`, err);
                 });
@@ -1556,10 +1693,11 @@
             let ticketCount = 0;
 
             allTransactions.forEach(t => {
-                const isPaid = (t.status || '').toLowerCase() === 'paid' || (t.status || '').toLowerCase() === 'active' || (t.status || '').toLowerCase() === 'success';
+                const pStatus = String(t.paymentStatus || t.status || '').toLowerCase();
+                const isPaid = ['paid', 'active', 'success', 'completed', 'verified', 'installed & active'].includes(pStatus);
                 const d = getTxDate(t);
 
-                if (isPaid && t.amount > 0) {
+                if (t.collection !== 'tickets' && isPaid && t.amount > 0) {
                     if (d.getDate() === todayDay && d.getMonth() === todayMonth && d.getFullYear() === todayYear) {
                         todayTotal += t.amount;
                     }
@@ -1567,7 +1705,7 @@
                         monthTotal += t.amount;
                     }
                 }
-                if (t.collection === 'tickets' && (t.status || '').toLowerCase() !== 'resolved' && (t.status || '').toLowerCase() !== 'closed') {
+                if (t.collection === 'tickets' && !isBookingOrTicketCompleted(t)) {
                     ticketCount++;
                 }
             });
@@ -1576,6 +1714,59 @@
             document.getElementById('monthTotal').innerText = '₹' + monthTotal.toLocaleString('en-IN');
             document.getElementById('totalSyncCount').innerText = allTransactions.length;
             document.getElementById('ticketCount').innerText = ticketCount;
+        }
+
+        function isBookingOrTicketCompleted(item) {
+            if (!item) return false;
+            const s = String(item.status || item.bookingStatus || '').trim().toLowerCase();
+            if (item.collection === 'bookings') {
+                return ['installed & active', 'installed', 'completed', 'cancelled'].includes(s);
+            }
+            if (item.collection === 'tickets') {
+                return ['resolved', 'closed', 'completed'].includes(s);
+            }
+            return false;
+        }
+
+        function buildTechAndOtpHtml(col, id, item) {
+            if (col !== 'bookings' && col !== 'tickets') return '';
+            const safeCol = escapeHtml(col);
+            const safeId = escapeHtml(id);
+            const isBooking = col === 'bookings';
+            const done = isBookingOrTicketCompleted(item);
+            const hasTech = String(item.technicianStatus || '').toLowerCase() === 'technician assigned' || Boolean(item.technicianName);
+            const techDisplay = item.technicianName
+                ? `${item.technicianName}${item.technicianPhone ? ' • ' + item.technicianPhone : ''}`
+                : (item.technicianStatus || 'Technician Assigned');
+
+            const techBadge = hasTech
+                ? `<div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[11px] font-semibold">👷 ${escapeHtml(techDisplay)}</div>`
+                : '';
+
+            if (done) {
+                return `
+                    <div class="pt-2 space-y-2 border-t border-slate-800/80">
+                        ${techBadge}
+                        <div class="w-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 px-3 py-2.5 rounded-xl text-xs font-bold text-center">
+                            ${isBooking ? '✅ Installed &amp; Active (OTP Verified)' : '✅ Resolved (OTP Verified)'}
+                        </div>
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="pt-2 space-y-2 border-t border-slate-800/80">
+                    ${techBadge}
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button type="button" data-tech-col="${safeCol}" data-tech-id="${safeId}" onclick="openAssignTechModal(this.getAttribute('data-tech-col'), this.getAttribute('data-tech-id'))" class="w-full bg-slate-800 hover:bg-slate-700 border border-blue-500/40 text-blue-300 px-3 py-2.5 rounded-xl text-xs font-bold min-h-[44px] transition">
+                            ${hasTech ? '👷 Reassign Technician' : '👷 Assign Technician'}
+                        </button>
+                        <button type="button" data-otp-col="${safeCol}" data-otp-id="${safeId}" onclick="openOtpVerifyModal(this.getAttribute('data-otp-col'), this.getAttribute('data-otp-id'))" class="w-full bg-sky-600 hover:bg-sky-500 text-white px-3 py-2.5 rounded-xl text-xs font-bold shadow-md min-h-[44px] transition">
+                            🔐 Enter Customer 4-Digit OTP to Complete
+                        </button>
+                    </div>
+                </div>
+            `;
         }
 
         function setFilter(filter) {
@@ -1622,6 +1813,7 @@
                 const invNo = getInvoiceNo(t);
                 const safeId = escapeHtml(t.id);
                 const safeCol = escapeHtml(t.collection);
+                const isWorkflowItem = t.collection === 'bookings' || t.collection === 'tickets';
                 const dateStr = getTxDate(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
                 return `
                     <div class="bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-2xl flex flex-col gap-2.5">
@@ -1657,17 +1849,330 @@
                                 ` : ''}
                             </div>
                         </div>
+                        ${isWorkflowItem ? buildTechAndOtpHtml(t.collection, t.id, t) : ''}
                     </div>
                 `;
             }).join('');
         }
 
         function verifyUtr(col, id) {
-            db.collection(col).doc(id).update({ status: 'Paid' }).then(() => {
+            const payload = col === 'bookings'
+                ? { paymentStatus: 'Paid' }
+                : { status: 'Paid', paymentStatus: 'Paid' };
+            db.collection(col).doc(id).update(payload).then(() => {
                 // Updated via onSnapshot
             }).catch(err => {
                 alert('Error updating: ' + err.message);
             });
+        }
+
+        let activeTechTarget = null;
+        let activeOtpTarget = null;
+
+        function findDispatchItem(col, id) {
+            const tx = allTransactions.find(x => x.collection === col && x.id === id);
+            if (tx) return tx;
+            if (col === 'bookings') {
+                return allCustomerEntries.find(x => x.collection === 'bookings' && x.id === id) || null;
+            }
+            return null;
+        }
+
+        function getSavedTechnicians() {
+            const map = new Map();
+            try {
+                const stored = JSON.parse(localStorage.getItem('oneclick_tech_presets') || '[]');
+                if (Array.isArray(stored)) {
+                    stored.forEach(p => {
+                        if (p && p.name) map.set(String(p.name).toLowerCase(), { name: String(p.name).trim(), phone: String(p.phone || '').trim() });
+                    });
+                }
+            } catch (e) {}
+            allTransactions.concat(allCustomerEntries).forEach(item => {
+                if (item.technicianName) {
+                    const k = item.technicianName.toLowerCase();
+                    if (!map.has(k)) {
+                        map.set(k, { name: item.technicianName, phone: item.technicianPhone || '' });
+                    }
+                }
+            });
+            if (map.size === 0) {
+                return [
+                    { name: 'Kalyan East Field Tech', phone: '' },
+                    { name: 'Senior Fiber Engineer', phone: '' }
+                ];
+            }
+            return Array.from(map.values()).slice(0, 10);
+        }
+
+        function saveTechnicianPreset(name, phone) {
+            const cleanName = String(name || '').trim();
+            const cleanPhone = String(phone || '').trim();
+            if (!cleanName) return;
+            try {
+                const existing = JSON.parse(localStorage.getItem('oneclick_tech_presets') || '[]');
+                const filtered = Array.isArray(existing)
+                    ? existing.filter(x => x && x.name && String(x.name).toLowerCase() !== cleanName.toLowerCase())
+                    : [];
+                const updated = [{ name: cleanName, phone: cleanPhone }, ...filtered].slice(0, 12);
+                localStorage.setItem('oneclick_tech_presets', JSON.stringify(updated));
+            } catch (e) {}
+        }
+
+        function selectQuickTechnician(name, phone) {
+            document.getElementById('assignTechName').value = name || '';
+            if (phone) document.getElementById('assignTechPhone').value = phone;
+            document.getElementById('assignTechError').classList.add('hidden');
+        }
+
+        function openAssignTechModal(col, id) {
+            const item = findDispatchItem(col, id);
+            if (!item) return;
+            activeTechTarget = { col, id, item };
+            const customerName = item.customerName || item.name || 'Customer';
+            const mobile = item.mobileNumber || item.mobile || item.userId || '-';
+            const plan = item.planType || item.plan || (col === 'bookings' ? '₹300 New Connection' : 'Support Ticket');
+
+            document.getElementById('assignTechTargetBox').innerHTML = `
+                <div class="text-[10px] font-bold uppercase text-blue-400">${col === 'bookings' ? '₹300 New Connection Booking' : 'Support Ticket'}</div>
+                <div class="font-bold text-slate-100">${escapeHtml(customerName)} (${escapeHtml(mobile)})</div>
+                <div class="text-slate-400">${escapeHtml(plan)}</div>
+            `;
+            document.getElementById('assignTechName').value = item.technicianName || '';
+            document.getElementById('assignTechPhone').value = item.technicianPhone || '';
+            document.getElementById('assignTechError').classList.add('hidden');
+
+            const chips = getSavedTechnicians();
+            document.getElementById('assignTechQuickChips').innerHTML = chips.map(p => {
+                const label = p.phone ? `${p.name} (${p.phone})` : p.name;
+                return `<button type="button" data-t-name="${escapeHtml(p.name)}" data-t-phone="${escapeHtml(p.phone)}" onclick="selectQuickTechnician(this.getAttribute('data-t-name'), this.getAttribute('data-t-phone'))" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-blue-600/30 border border-slate-700 text-[11px] font-semibold text-slate-200">${escapeHtml(label)}</button>`;
+            }).join('');
+
+            const modal = document.getElementById('assignTechModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeAssignTechModal() {
+            const modal = document.getElementById('assignTechModal');
+            modal.classList.remove('flex');
+            modal.classList.add('hidden');
+            activeTechTarget = null;
+        }
+
+        async function handleAssignTechnician(e) {
+            e.preventDefault();
+            if (!activeTechTarget) return;
+            const { col, id, item } = activeTechTarget;
+            const techName = document.getElementById('assignTechName').value.trim();
+            const techPhone = document.getElementById('assignTechPhone').value.trim();
+            const errEl = document.getElementById('assignTechError');
+            const btn = document.getElementById('assignTechSubmitBtn');
+
+            if (!techName) {
+                errEl.innerText = 'Please enter or select a technician name.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerText = 'Assigning...';
+            errEl.classList.add('hidden');
+
+            try {
+                const customerName = item.customerName || item.name || 'Customer';
+                const userId = item.userId || id;
+                const mobile = item.mobileNumber || item.mobile || '';
+                const itemLabel = col === 'bookings' ? 'new connection booking' : 'support ticket';
+                const notifTitle = '👷 Technician Assigned';
+                const notifBody = `Technician ${techName}${techPhone ? ' (' + techPhone + ')' : ''} has been assigned to your ${itemLabel}.`;
+
+                await db.collection(col).doc(id).update({
+                    technicianStatus: 'Technician Assigned',
+                    technicianName: techName,
+                    technicianPhone: techPhone,
+                    assignedTechnicianPhone: techPhone,
+                    technicianAssignedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    assignedBy: 'oneclicknet',
+                    customerNotificationTitle: notifTitle,
+                    customerNotificationBody: notifBody,
+                    customerNotificationAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+
+                try {
+                    await db.collection('customer_notifications').add({
+                        collection: col,
+                        docId: id,
+                        userId,
+                        targetUserId: userId,
+                        customerName,
+                        mobileNumber: mobile,
+                        mobile,
+                        type: 'technician_assigned',
+                        technicianName: techName,
+                        technicianPhone: techPhone,
+                        title: notifTitle,
+                        body: notifBody,
+                        message: notifBody,
+                        read: false,
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                        timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                } catch (ne) {
+                    console.warn('Non-fatal notification log error:', ne);
+                }
+
+                saveTechnicianPreset(techName, techPhone);
+                closeAssignTechModal();
+                triggerAlert('👷 Technician Assigned', `${techName} assigned to ${customerName} & synced live!`);
+            } catch (err) {
+                errEl.innerText = 'Error assigning technician: ' + err.message;
+                errEl.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.innerText = '👷 Assign & Sync Live';
+            }
+        }
+
+        function openOtpVerifyModal(col, id) {
+            const item = findDispatchItem(col, id);
+            if (!item) return;
+            activeOtpTarget = { col, id, item };
+            const customerName = item.customerName || item.name || 'Customer';
+            const mobile = item.mobileNumber || item.mobile || item.userId || '-';
+            const plan = item.planType || item.plan || (col === 'bookings' ? '₹300 New Connection' : 'Support Ticket');
+
+            document.getElementById('otpVerifyTargetBox').innerHTML = `
+                <div class="text-[10px] font-bold uppercase text-sky-400">${col === 'bookings' ? 'Activate Connection → Installed & Active' : 'Close Support Ticket → Resolved'}</div>
+                <div class="font-bold text-slate-100">${escapeHtml(customerName)} (${escapeHtml(mobile)})</div>
+                <div class="text-slate-400">${escapeHtml(plan)}</div>
+            `;
+            document.getElementById('otpVerifyInput').value = '';
+            document.getElementById('otpVerifyError').classList.add('hidden');
+
+            const modal = document.getElementById('otpVerifyModal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => document.getElementById('otpVerifyInput').focus(), 100);
+        }
+
+        function closeOtpVerifyModal() {
+            const modal = document.getElementById('otpVerifyModal');
+            modal.classList.remove('flex');
+            modal.classList.add('hidden');
+            activeOtpTarget = null;
+        }
+
+        async function handleVerifyOtpComplete(e) {
+            e.preventDefault();
+            if (!activeOtpTarget) return;
+            const { col, id } = activeOtpTarget;
+            const enteredOtp = document.getElementById('otpVerifyInput').value.trim();
+            const errEl = document.getElementById('otpVerifyError');
+            const btn = document.getElementById('otpVerifySubmitBtn');
+
+            if (!/^\d{4}$/.test(enteredOtp)) {
+                errEl.innerText = 'Please enter the exact 4-digit customer OTP.';
+                errEl.classList.remove('hidden');
+                return;
+            }
+
+            btn.disabled = true;
+            btn.innerText = 'Verifying OTP...';
+            errEl.classList.add('hidden');
+
+            try {
+                const docRef = db.collection(col).doc(id);
+                const snap = await docRef.get();
+                if (!snap.exists) {
+                    errEl.innerText = 'Record not found in Firestore.';
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+
+                const d = snap.data() || {};
+                if (d.otpLocked === true || d.otpVerified === true) {
+                    errEl.innerText = 'This OTP has already been verified and locked.';
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+
+                const rawOtp = d.completionOtp;
+                const serverOtp = (rawOtp === null || rawOtp === undefined || rawOtp === '')
+                    ? ''
+                    : (typeof rawOtp === 'number'
+                        ? (rawOtp >= 0 ? String(Math.trunc(rawOtp)).padStart(4, '0') : '')
+                        : String(rawOtp).trim());
+
+                if (!serverOtp) {
+                    errEl.innerText = 'No completionOtp found on this record in Firestore.';
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+
+                if (enteredOtp !== serverOtp) {
+                    errEl.innerText = '❌ Incorrect 4-digit OTP. Ask the customer for the exact code.';
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+
+                const targetStatus = col === 'bookings' ? 'Installed & Active' : 'Resolved';
+                const customerName = String(d.customerName || d.name || d.fullName || d.userName || 'Customer').trim();
+                const userId = String(d.userId || d.customerId || d.uid || id).trim();
+                const mobile = String(d.mobileNumber || d.mobile || d.phone || d.phoneNumber || '').trim();
+                const notifTitle = col === 'bookings' ? '✅ Connection Installed & Active!' : '✅ Support Ticket Resolved!';
+                const notifBody = col === 'bookings'
+                    ? `Hi ${customerName}, your OneClick Fiber connection is now Installed & Active! Thank you for choosing OneClick Internet.`
+                    : `Hi ${customerName}, your support ticket has been verified with OTP and marked Resolved.`;
+
+                const updatePayload = {
+                    status: targetStatus,
+                    [col === 'bookings' ? 'bookingStatus' : 'ticketStatus']: targetStatus,
+                    technicianStatus: 'Completed',
+                    completionOtp: '',
+                    otpVerified: true,
+                    otpLocked: true,
+                    otpVerifiedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                    [col === 'bookings' ? 'completedAt' : 'resolvedAt']: firebase.firestore.FieldValue.serverTimestamp(),
+                    [col === 'bookings' ? 'completedBy' : 'resolvedBy']: 'oneclicknet',
+                    customerNotificationTitle: notifTitle,
+                    customerNotificationBody: notifBody,
+                    customerNotificationAt: firebase.firestore.FieldValue.serverTimestamp()
+                };
+
+                await docRef.update(updatePayload);
+
+                try {
+                    await db.collection('customer_notifications').add({
+                        collection: col,
+                        docId: id,
+                        userId,
+                        targetUserId: userId,
+                        customerName,
+                        mobileNumber: mobile,
+                        mobile,
+                        type: col === 'bookings' ? 'booking_installed' : 'ticket_resolved',
+                        status: targetStatus,
+                        title: notifTitle,
+                        body: notifBody,
+                        message: notifBody,
+                        read: false,
+                        createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                        timestamp: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                } catch (ne) {
+                    console.warn('Non-fatal customer notification write error:', ne);
+                }
+
+                closeOtpVerifyModal();
+                triggerAlert(notifTitle, `${customerName} marked ${targetStatus} (OTP Verified & Locked)`);
+            } catch (err) {
+                errEl.innerText = 'Verification error: ' + err.message;
+                errEl.classList.remove('hidden');
+            } finally {
+                btn.disabled = false;
+                btn.innerText = '✅ Verify OTP & Complete';
+            }
         }
 
         function openInvoiceModalById(id) {

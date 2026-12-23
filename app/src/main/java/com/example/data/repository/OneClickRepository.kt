@@ -27,7 +27,7 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
     // Strictly connect to the (default) Firestore database of project oneclick-internet
     private val db = FirebaseFirestore.getInstance()
 
-    private val collections = listOf("payments", "bookings", "renewals")
+    private val collections = listOf("payments", "bookings", "renewals", "tickets")
 
     fun observeAllTransactions(): Flow<List<TransactionItem>> = callbackFlow {
         val listMap = mutableMapOf<String, MutableMap<String, TransactionItem>>()
@@ -190,6 +190,15 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val defaultStatus = if (col == "partial_leads") "Partial Lead" else "Pending"
         val defaultSource = if (col == "customers") "OneClick Fiber App" else "Website"
 
+        val rawOtp = data["completionOtp"]
+        val otpStr = when (rawOtp) {
+            is String -> rawOtp.trim()
+            is Number -> rawOtp.toLong().let { if (it >= 0) it.toString().padStart(4, '0') else "" }
+            else -> ""
+        }
+        val otpVerified = (data["otpVerified"] as? Boolean) == true
+        val otpLocked = (data["otpLocked"] as? Boolean) == true
+
         return UnifiedCustomerEntry(
             id = doc.id,
             collection = col,
@@ -206,9 +215,16 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             kycDocumentUrl = extractString(data, "kycDocumentUrl", "documentUrl", "docUrl", "kycUrl", "idProofUrl", "documentLink", "proofUrl", "kycFileUrl"),
             sourceRaw = extractString(data, "source", "platform", "origin", "channel", "appSource", "submittedFrom").ifBlank { defaultSource },
             paymentStatus = extractString(data, "paymentStatus", "status", "leadStatus", "accountStatus").ifBlank { defaultStatus },
+            status = extractString(data, "status", "bookingStatus", "leadStatus", "accountStatus", "paymentStatus").ifBlank { defaultStatus },
             planType = extractString(data, "planType", "planName", "plan", "serviceName", "connectionType"),
             amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"]),
-            timestamp = extractTimestamp(data)
+            timestamp = extractTimestamp(data),
+            technicianStatus = extractString(data, "technicianStatus", "techStatus"),
+            technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
+            technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
+            hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
+            otpVerified = otpVerified,
+            otpLocked = otpLocked
         )
     }
 
@@ -305,7 +321,11 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"])
         val timestamp = extractTimestamp(data)
 
-        val defaultPlan = if (col == "bookings") "₹300 New Connection" else "Broadband Plan"
+        val defaultPlan = when (col) {
+            "bookings" -> "₹300 New Connection"
+            "tickets" -> "Support Ticket"
+            else -> "Broadband Plan"
+        }
         val defaultAmount = if (amount == 0.0 && col == "bookings") 300.0 else amount
         val rawValidity = data["validityDays"] ?: data["validity"]
         val validityDays = when (rawValidity) {
@@ -315,28 +335,43 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
         val isCustom = (data["isCustomBill"] as? Boolean) == true ||
             extractString(data, "billCategory", "category").contains("custom", ignoreCase = true)
+        val rawOtp = data["completionOtp"]
+        val otpStr = when (rawOtp) {
+            is String -> rawOtp.trim()
+            is Number -> rawOtp.toLong().let { if (it >= 0) it.toString().padStart(4, '0') else "" }
+            else -> ""
+        }
+        val otpVerified = (data["otpVerified"] as? Boolean) == true
+        val otpLocked = (data["otpLocked"] as? Boolean) == true
 
         return TransactionItem(
             id = doc.id,
             collection = col,
-            customerName = extractString(data, "customerName", "name", "fullName").ifBlank { "Customer" },
+            customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
             mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
             userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
             customerAddress = extractString(data, "customerAddress", "fullAddress", "address", "installationAddress"),
-            planType = extractString(data, "planType", "planName", "itemName", "plan", "serviceName", "connectionType").ifBlank { defaultPlan },
-            description = extractString(data, "description", "notes", "note", "remarks"),
+            planType = extractString(data, "planType", "planName", "itemName", "plan", "serviceName", "connectionType", "issueType", "title").ifBlank { defaultPlan },
+            description = extractString(data, "description", "details", "message", "notes", "note", "remarks"),
             speedOrValidity = extractString(data, "speedOrValidity", "speed", "validityLabel"),
             validityDays = validityDays,
             amount = defaultAmount,
-            paymentMethod = extractString(data, "paymentMethod", "paymentMode", "method", "mode").ifBlank { "UPI" },
+            paymentMethod = extractString(data, "paymentMethod", "paymentMode", "method", "mode").ifBlank { if (col == "tickets") "Support" else "UPI" },
             utrId = extractString(data, "utrId", "utr", "transactionId", "txnId", "referenceId"),
             invoiceNo = extractString(data, "invoiceNo", "receiptNo", "billNo"),
             timestamp = timestamp,
-            status = extractString(data, "status", "paymentStatus").ifBlank { "Pending" },
+            status = extractString(data, "status", "bookingStatus", "ticketStatus", "paymentStatus").ifBlank { "Pending" },
+            paymentStatus = extractString(data, "paymentStatus", "status").ifBlank { "Pending" },
             operatorId = extractString(data, "operatorId", "verifiedBy").ifBlank { "oneclicknet" },
             billCategory = extractString(data, "billCategory", "category", "itemType"),
             isCustomBill = isCustom,
-            source = extractString(data, "source", "platform").ifBlank { "Website" }
+            source = extractString(data, "source", "platform").ifBlank { "Website" },
+            technicianStatus = extractString(data, "technicianStatus", "techStatus"),
+            technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
+            technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
+            hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
+            otpVerified = otpVerified,
+            otpLocked = otpLocked
         )
     }
 
@@ -361,13 +396,201 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
 
     suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> {
         return try {
+            val updates = if (item.collection == "bookings") {
+                val base = mutableMapOf<String, Any>("paymentStatus" to newStatus)
+                if (item.status.equals("Pending", ignoreCase = true)) {
+                    base["status"] = newStatus
+                }
+                base
+            } else {
+                mapOf("status" to newStatus, "paymentStatus" to newStatus)
+            }
             db.collection(item.collection).document(item.id)
-                .update("status", newStatus)
+                .update(updates)
                 .await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun assignTechnician(
+        collection: String,
+        docId: String,
+        customerName: String,
+        userId: String,
+        mobileNumber: String,
+        technicianName: String,
+        technicianPhone: String
+    ): Result<Unit> {
+        if (collection != "bookings" && collection != "tickets") {
+            return Result.failure(IllegalArgumentException("Technician assignment is supported for bookings and tickets only."))
+        }
+        val cleanName = technicianName.trim()
+        val cleanPhone = technicianPhone.trim()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter or select a technician name."))
+        }
+        return try {
+            val itemLabel = if (collection == "bookings") "new connection booking" else "support ticket"
+            val phonePart = if (cleanPhone.isNotBlank()) " ($cleanPhone)" else ""
+            val notifTitle = "👷 Technician Assigned"
+            val notifBody = "Technician $cleanName$phonePart has been assigned to your $itemLabel."
+
+            val updates = hashMapOf<String, Any>(
+                "technicianStatus" to "Technician Assigned",
+                "technicianName" to cleanName,
+                "technicianPhone" to cleanPhone,
+                "assignedTechnicianPhone" to cleanPhone,
+                "technicianAssignedAt" to FieldValue.serverTimestamp(),
+                "assignedBy" to "oneclicknet",
+                "customerNotificationTitle" to notifTitle,
+                "customerNotificationBody" to notifBody,
+                "customerNotificationAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(collection).document(docId).update(updates).await()
+
+            try {
+                db.collection("customer_notifications").add(
+                    hashMapOf(
+                        "collection" to collection,
+                        "docId" to docId,
+                        "userId" to userId,
+                        "targetUserId" to userId,
+                        "customerName" to customerName,
+                        "mobileNumber" to mobileNumber,
+                        "mobile" to mobileNumber,
+                        "type" to "technician_assigned",
+                        "technicianName" to cleanName,
+                        "technicianPhone" to cleanPhone,
+                        "title" to notifTitle,
+                        "body" to notifBody,
+                        "message" to notifBody,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ne: Exception) {
+                Log.w("OneClickRepo", "Non-fatal notification log error", ne)
+            }
+
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to assign technician on $collection/$docId", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyOtpAndComplete(
+        collection: String,
+        docId: String,
+        enteredOtp: String
+    ): Result<String> {
+        if (collection != "bookings" && collection != "tickets") {
+            return Result.failure(IllegalArgumentException("OTP verification applies only to bookings and support tickets."))
+        }
+        val cleanEntered = enteredOtp.trim()
+        if (cleanEntered.length != 4 || !cleanEntered.all { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException("Please enter the exact 4-digit customer OTP."))
+        }
+
+        return try {
+            val docRef = db.collection(collection).document(docId)
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                return Result.failure(IllegalStateException("Record not found in Firestore."))
+            }
+
+            val alreadyLocked = snapshot.getBoolean("otpLocked") == true || snapshot.getBoolean("otpVerified") == true
+            if (alreadyLocked) {
+                return Result.failure(IllegalStateException("This OTP has already been verified and locked."))
+            }
+
+            val data = snapshot.data ?: emptyMap()
+            val rawOtp = data["completionOtp"]
+            val serverOtp = when (rawOtp) {
+                is String -> rawOtp.trim()
+                is Number -> rawOtp.toLong().let { if (it >= 0) it.toString().padStart(4, '0') else "" }
+                else -> ""
+            }
+
+            if (serverOtp.isBlank()) {
+                return Result.failure(IllegalStateException("No completionOtp found on this record in Firestore."))
+            }
+            if (cleanEntered != serverOtp) {
+                return Result.failure(IllegalArgumentException("Incorrect 4-digit OTP. Ask the customer for the exact code."))
+            }
+
+            val targetStatus = if (collection == "bookings") "Installed & Active" else "Resolved"
+            val customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" }
+            val userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { docId }
+            val mobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber")
+
+            val notifTitle = if (collection == "bookings") {
+                "✅ Connection Installed & Active!"
+            } else {
+                "✅ Support Ticket Resolved!"
+            }
+            val notifBody = if (collection == "bookings") {
+                "Hi $customerName, your OneClick Fiber connection is now Installed & Active! Thank you for choosing OneClick Internet."
+            } else {
+                "Hi $customerName, your support ticket has been verified with OTP and marked Resolved."
+            }
+
+            val updates = hashMapOf<String, Any>(
+                "status" to targetStatus,
+                (if (collection == "bookings") "bookingStatus" else "ticketStatus") to targetStatus,
+                "technicianStatus" to "Completed",
+                "completionOtp" to "",
+                "otpVerified" to true,
+                "otpLocked" to true,
+                "otpVerifiedAt" to FieldValue.serverTimestamp(),
+                (if (collection == "bookings") "completedAt" else "resolvedAt") to FieldValue.serverTimestamp(),
+                (if (collection == "bookings") "completedBy" else "resolvedBy") to "oneclicknet",
+                "customerNotificationTitle" to notifTitle,
+                "customerNotificationBody" to notifBody,
+                "customerNotificationAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(updates).await()
+
+            try {
+                db.collection("customer_notifications").add(
+                    hashMapOf(
+                        "collection" to collection,
+                        "docId" to docId,
+                        "userId" to userId,
+                        "targetUserId" to userId,
+                        "customerName" to customerName,
+                        "mobileNumber" to mobile,
+                        "mobile" to mobile,
+                        "type" to if (collection == "bookings") "booking_installed" else "ticket_resolved",
+                        "status" to targetStatus,
+                        "title" to notifTitle,
+                        "body" to notifBody,
+                        "message" to notifBody,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ne: Exception) {
+                Log.w("OneClickRepo", "Non-fatal customer notification write error", ne)
+            }
+
+            Result.success(targetStatus)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "OTP verification failed on $collection/$docId", e)
             Result.failure(e)
         }
     }
