@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -49,7 +50,13 @@ import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
 import com.example.data.repository.OneClickRepository
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.notifications.AdminAlertMessagingService
+import com.example.notifications.AdminAlertMonitorService
 import com.example.notifications.AdminAlertNotifier
+import com.example.notifications.BatteryOptimizationHelper
 import com.example.pdf.InvoicePdfHelper
 import com.example.BuildConfig
 import com.example.update.AppUpdateInfo
@@ -117,10 +124,28 @@ fun DashboardScreen(
     var updateErrorText by remember { mutableStateOf<String?>(null) }
 
     var previousCount by remember { mutableIntStateOf(-1) }
+    var isBatteryUnrestricted by remember {
+        mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                isBatteryUnrestricted = BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
-    ) { /* handled gracefully; in-app banner still works even if denied */ }
+    ) { granted ->
+        if (granted) {
+            AdminAlertMonitorService.start(context)
+        }
+    }
 
     LaunchedEffect(initialTab) {
         if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments") {
@@ -131,6 +156,9 @@ fun DashboardScreen(
 
     LaunchedEffect(Unit) {
         AdminAlertNotifier.ensureChannel(context)
+        AdminAlertMessagingService.subscribeToAdminAlerts(context)
+        AdminAlertMonitorService.start(context)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -139,6 +167,15 @@ fun DashboardScreen(
             if (!granted) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
+        }
+
+        // Politely request unrestricted battery optimization once so 24×7 alerts survive doze/swipe-away
+        val prefs = context.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
+        if (!BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context) &&
+            !prefs.getBoolean("battery_opt_prompted", false)
+        ) {
+            prefs.edit().putBoolean("battery_opt_prompted", true).apply()
+            BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
         }
     }
 
@@ -209,12 +246,16 @@ fun DashboardScreen(
                         } else {
                             "New transaction received in real time!"
                         }
-                        AdminAlertNotifier.notifyTransaction(
-                            context = context,
-                            title = title,
-                            body = alert,
-                            notificationKey = latest?.id ?: System.currentTimeMillis().toString()
-                        )
+                        if (latest != null) {
+                            AdminAlertNotifier.notifyTransactionItem(context, latest)
+                        } else {
+                            AdminAlertNotifier.notifyTransaction(
+                                context = context,
+                                title = title,
+                                body = alert,
+                                notificationKey = System.currentTimeMillis().toString()
+                            )
+                        }
                         newAlertMessage = "$title • $alert"
                         Toast.makeText(context, "$title: $alert", Toast.LENGTH_LONG).show()
                     }
@@ -496,7 +537,8 @@ fun DashboardScreen(
                             )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.horizontalScroll(rememberScrollState())
                             ) {
                                 when {
                                     availableUpdate != null -> {
@@ -554,6 +596,38 @@ fun DashboardScreen(
                                         .clickable { triggerUpdateCheck(true) }
                                         .testTag("check_for_updates_button")
                                 )
+                                Surface(
+                                    color = if (isBatteryUnrestricted) {
+                                        Color(0xFF10B981).copy(alpha = 0.16f)
+                                    } else {
+                                        Color(0xFFF59E0B).copy(alpha = 0.20f)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            if (!isBatteryUnrestricted) {
+                                                BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                                            } else {
+                                                AdminAlertMessagingService.subscribeToAdminAlerts(context)
+                                                AdminAlertMonitorService.start(context)
+                                                Toast.makeText(
+                                                    context,
+                                                    "24×7 alerts active • Unrestricted battery & admin_alerts FCM enabled",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                        .testTag("battery_unrestricted_badge")
+                                ) {
+                                    Text(
+                                        text = if (isBatteryUnrestricted) "24×7 ✓" else "Allow 24×7",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isBatteryUnrestricted) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }

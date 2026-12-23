@@ -3,9 +3,12 @@ package com.example.pdf
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
@@ -22,6 +25,7 @@ import android.print.PrintManager
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.data.model.TransactionItem
 import java.io.File
 import java.io.FileInputStream
@@ -140,7 +144,7 @@ object InvoicePdfHelper {
             val page = document.startPage(pageInfo)
             val canvas = page.canvas
 
-            drawCorporateA4Invoice(canvas, item)
+            drawCorporateA4Invoice(context, canvas, item)
 
             document.finishPage(page)
 
@@ -157,7 +161,40 @@ object InvoicePdfHelper {
         }
     }
 
-    private fun drawCorporateA4Invoice(canvas: Canvas, item: TransactionItem) {
+    private fun drawRoundedLogo(
+        context: Context,
+        canvas: Canvas,
+        left: Float,
+        top: Float,
+        size: Float,
+        cornerRadius: Float
+    ) {
+        try {
+            val opts = BitmapFactory.Options().apply { inScaled = false }
+            val bitmap = BitmapFactory.decodeResource(context.resources, R.drawable.ic_oneclick_logo, opts) ?: return
+            try {
+                val srcSize = minOf(bitmap.width, bitmap.height)
+                val srcLeft = (bitmap.width - srcSize) / 2
+                val srcTop = (bitmap.height - srcSize) / 2
+                val srcRect = Rect(srcLeft, srcTop, srcLeft + srcSize, srcTop + srcSize)
+                val destRect = RectF(left, top, left + size, top + size)
+
+                val clipPath = Path().apply {
+                    addRoundRect(destRect, cornerRadius, cornerRadius, Path.Direction.CW)
+                }
+                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                val saved = canvas.save()
+                canvas.clipPath(clipPath)
+                canvas.drawBitmap(bitmap, srcRect, destRect, paint)
+                canvas.restoreToCount(saved)
+            } finally {
+                bitmap.recycle()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun drawCorporateA4Invoice(context: Context, canvas: Canvas, item: TransactionItem) {
         val contentWidth = PAGE_WIDTH - MARGIN * 2
 
         // Crisp #FFFFFF White Background
@@ -223,27 +260,33 @@ object InvoicePdfHelper {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
 
-        // 1. TOP LETTERHEAD: ONECLICK INTERNET BROADBAND SERVICES • Kalyan East - 421306
-        var y = 52f
-        canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", MARGIN, y, letterheadPaint)
+        // 1. TOP LETTERHEAD: Logo + ONECLICK INTERNET BROADBAND SERVICES • Kalyan East - 421306
+        val logoSize = 44f
+        val logoTop = 34f
+        drawRoundedLogo(context, canvas, MARGIN, logoTop, logoSize, 8f)
+        val textX = MARGIN + logoSize + 10f
+
+        var y = 49f
+        val headerTitlePaint = Paint(letterheadPaint).apply { textSize = 13.8f }
+        canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", textX, y, headerTitlePaint)
 
         // Right-aligned Tax/Payment Receipt Label
         val tagRightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_ACCENT_BLUE
-            textSize = 9.5f
+            textSize = 8.6f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.RIGHT
         }
-        canvas.drawText("OFFICIAL PAYMENT RECEIPT", PAGE_WIDTH - MARGIN, y - 2f, tagRightPaint)
-
-        y += 15f
-        canvas.drawText("Kalyan East - 421306  •  High-Speed FTTH Fiber & IPTV", MARGIN, y, letterheadSubPaint)
-        y += 13f
-        val linePrefix = "Kalyan East, Maharashtra - 421306  •  Helpline: +91 7208749934  •  "
-        canvas.drawText(linePrefix, MARGIN, y, letterheadSubPaint)
-        canvas.drawText("oneclickinternetbroadbandservices.com", MARGIN + letterheadSubPaint.measureText(linePrefix), y, linkPaint)
+        canvas.drawText("OFFICIAL PAYMENT RECEIPT", PAGE_WIDTH - MARGIN, y - 1f, tagRightPaint)
 
         y += 14f
+        canvas.drawText("Kalyan East - 421306  •  High-Speed FTTH Fiber & IPTV", textX, y, letterheadSubPaint)
+        y += 12.5f
+        val linePrefix = "Helpline: +91 7208749934  •  "
+        canvas.drawText(linePrefix, textX, y, letterheadSubPaint)
+        canvas.drawText("oneclickinternetbroadbandservices.com", textX + letterheadSubPaint.measureText(linePrefix), y, linkPaint)
+
+        y = maxOf(y, logoTop + logoSize) + 12f
         val dividerPaint = Paint().apply { color = COLOR_ACCENT_BLUE; strokeWidth = 1.5f }
         canvas.drawLine(MARGIN, y, PAGE_WIDTH - MARGIN, y, dividerPaint)
 
@@ -558,12 +601,16 @@ object InvoicePdfHelper {
                 canvas.drawRect(18f, 18f, PAGE_WIDTH - 18f, PAGE_HEIGHT - 18f, divider)
                 canvas.drawRect(18f, 18f, PAGE_WIDTH - 18f, 24f, accentBarPaint)
 
-                var y = 48f
-                canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", MARGIN, y, titlePaint)
-                y += 14f
+                val sumLogoSize = 30f
+                val sumLogoTop = 32f
+                drawRoundedLogo(context, canvas, MARGIN, sumLogoTop, sumLogoSize, 6f)
+                val sumTextX = MARGIN + sumLogoSize + 9f
+                var y = 45f
+                canvas.drawText("ONECLICK INTERNET BROADBAND SERVICES", sumTextX, y, titlePaint)
+                y += 13f
                 canvas.drawText(
                     "Collection & Billing Summary ($filterLabel) • Kalyan East - 421306 • +91 7208749934",
-                    MARGIN,
+                    sumTextX,
                     y,
                     subPaint
                 )

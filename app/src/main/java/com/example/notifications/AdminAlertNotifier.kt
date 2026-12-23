@@ -25,63 +25,144 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.CustomerActivityItem
 import com.example.data.model.ServiceRequestItem
+import com.example.data.model.TransactionItem
+import com.example.data.model.UnifiedCustomerEntry
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object AdminAlertNotifier {
     const val CHANNEL_ID = "admin_sync_requests_channel"
+    const val MONITOR_CHANNEL_ID = "admin_sync_monitor_channel"
+
     private const val CHANNEL_NAME = "Customer Requests & Live Alerts"
-    private const val CHANNEL_DESC = "High-priority lock-screen alerts for Address Update, Wi-Fi Password, MAC Reset, Payments, and Bookings"
+    private const val CHANNEL_DESC =
+        "High-priority lock-screen alerts for Renewals, Bookings, Complaints, Service Requests, and Payments"
+    private const val MONITOR_CHANNEL_NAME = "24×7 Background Alert Sync"
+    private const val MONITOR_CHANNEL_DESC =
+        "Keeps real-time OneClickInternet Sync listener active in the background"
+
+    private const val WAKE_LOCK_TIMEOUT_MS = 5000L
+    private const val DEDUP_WINDOW_MS = 120_000L
+    private const val MAX_DEDUP_ENTRIES = 250
+
     private val VIBRATION_PATTERN = longArrayOf(0, 350, 150, 350, 150, 450)
+    private val recentAlertTimestamps = ConcurrentHashMap<String, Long>()
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val existing = manager.getNotificationChannel(CHANNEL_ID)
-            if (existing != null) return
 
-            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val audioAttrs = AudioAttributes.Builder()
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-                .build()
+            // 1. High-priority WhatsApp-style lock-screen alert channel
+            if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+                val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val audioAttrs = AudioAttributes.Builder()
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .build()
 
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                CHANNEL_NAME,
-                NotificationManager.IMPORTANCE_HIGH
-            ).apply {
-                description = CHANNEL_DESC
-                enableLights(true)
-                enableVibration(true)
-                vibrationPattern = VIBRATION_PATTERN
-                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-                setSound(soundUri, audioAttrs)
-                setShowBadge(true)
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = CHANNEL_DESC
+                    enableLights(true)
+                    enableVibration(true)
+                    vibrationPattern = VIBRATION_PATTERN
+                    lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    setSound(soundUri, audioAttrs)
+                    setShowBadge(true)
+                }
+                manager.createNotificationChannel(channel)
             }
-            manager.createNotificationChannel(channel)
+
+            // 2. Quiet persistent channel for the foreground monitor service
+            if (manager.getNotificationChannel(MONITOR_CHANNEL_ID) == null) {
+                val monitorChannel = NotificationChannel(
+                    MONITOR_CHANNEL_ID,
+                    MONITOR_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_LOW
+                ).apply {
+                    description = MONITOR_CHANNEL_DESC
+                    setShowBadge(false)
+                    enableVibration(false)
+                    enableLights(false)
+                    lockscreenVisibility = Notification.VISIBILITY_SECRET
+                }
+                manager.createNotificationChannel(monitorChannel)
+            }
+        }
+    }
+
+    fun buildMonitorNotification(context: Context): Notification {
+        ensureChannel(context)
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            9001,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(context, MONITOR_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("OneClickInternet Sync • 24×7 Live")
+            .setContentText("Listening for instant customer payments, bookings & tickets")
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setContentIntent(pendingIntent)
+            .build()
+    }
+
+    private fun shouldEmitAlert(dedupKey: String): Boolean {
+        if (dedupKey.isBlank()) return true
+        val now = System.currentTimeMillis()
+        if (recentAlertTimestamps.size > MAX_DEDUP_ENTRIES) {
+            val cutoff = now - DEDUP_WINDOW_MS
+            recentAlertTimestamps.entries.removeIf { it.value < cutoff }
+        }
+        val previous = recentAlertTimestamps.putIfAbsent(dedupKey, now)
+        if (previous == null) return true
+        return if (now - previous >= DEDUP_WINDOW_MS) {
+            recentAlertTimestamps[dedupKey] = now
+            true
+        } else {
+            false
         }
     }
 
     fun notifyServiceRequest(context: Context, request: ServiceRequestItem) {
+        if (!shouldEmitAlert("req_${request.id}")) return
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = ("req_${request.id}").hashCode(),
             title = request.notificationTitle,
-            body = request.notificationBody
+            body = request.notificationBody,
+            openTab = "requests"
         )
     }
 
     fun notifyCustomerActivity(context: Context, activity: CustomerActivityItem) {
+        if (!shouldEmitAlert("act_${activity.id}")) return
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = ("act_${activity.id}").hashCode(),
             title = "📌 ${activity.displayTitle}",
-            body = activity.displayBody
+            body = activity.displayBody,
+            openTab = "requests"
         )
     }
 
-    fun notifyCustomerEntry(context: Context, entry: com.example.data.model.UnifiedCustomerEntry) {
+    fun notifyCustomerEntry(context: Context, entry: UnifiedCustomerEntry) {
+        if (!shouldEmitAlert("entry_${entry.collection}_${entry.id}")) return
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
@@ -92,7 +173,58 @@ object AdminAlertNotifier {
         )
     }
 
+    fun notifyTransactionItem(context: Context, item: TransactionItem) {
+        val trackId = deriveTrackId(item)
+        val dedupKey = "txn_${item.collection}_${item.id.ifBlank { trackId }}"
+        if (!shouldEmitAlert(dedupKey)) return
+        // Cross-dedup with FCM alerts carrying the same trackId / invoiceNo
+        if (trackId.isNotBlank() && !shouldEmitAlert("track_$trackId")) return
+
+        val amountStr = item.amount.toInt().toString()
+        val mode = item.paymentMethod.ifBlank { "UPI" }
+        val userId = item.userId.ifBlank { "-" }
+        val name = item.customerName.ifBlank { "Customer" }
+        val plan = item.planType.ifBlank { item.displayDescription }
+        val utr = item.utrId.ifBlank { item.id.ifBlank { "-" } }
+        val invoiceNo = item.displayInvoiceNo
+
+        val (title, body, openTab) = when {
+            item.isTicket -> {
+                val issue = item.description.ifBlank { item.planType.ifBlank { "Support Complaint" } }
+                Triple(
+                    "🎫 $trackId • Support Ticket",
+                    "User ID: $userId | Name: $name | Mobile: ${item.mobileNumber.ifBlank { "-" }} | Issue: $issue",
+                    "payments"
+                )
+            }
+            item.isBooking -> {
+                Triple(
+                    "🆕 $trackId • New Booking ₹$amountStr",
+                    "Name: $name | Mobile: ${item.mobileNumber.ifBlank { "-" }} | Plan: $plan | Area: ${item.displayAddress} | Mode: $mode | UTR: $utr | Invoice: $invoiceNo",
+                    "customers"
+                )
+            }
+            else -> {
+                Triple(
+                    "💰 $trackId • ₹$amountStr Paid ($mode)",
+                    "User ID: $userId | Name: $name | Plan: $plan | Amount: ₹$amountStr | Mode: $mode | UTR: $utr | Invoice: $invoiceNo",
+                    "payments"
+                )
+            }
+        }
+
+        triggerSoundVibrationAndWake(context)
+        postLockScreenNotification(
+            context = context,
+            notificationId = dedupKey.hashCode(),
+            title = title,
+            body = body,
+            openTab = openTab
+        )
+    }
+
     fun notifyTransaction(context: Context, title: String, body: String, notificationKey: String) {
+        if (!shouldEmitAlert("txn_$notificationKey")) return
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
@@ -103,6 +235,130 @@ object AdminAlertNotifier {
         )
     }
 
+    fun notifyFcmAlert(context: Context, data: Map<String, String>) {
+        val trackId = data["trackId"].orEmpty().trim()
+        val invoiceNo = data["invoiceNo"].orEmpty().trim()
+        val userId = data["userId"].orEmpty().trim()
+        val customerName = data["customerName"].orEmpty().trim()
+        val mobile = data["mobile"].orEmpty().trim()
+        val area = data["area"].orEmpty().trim()
+        val planPackage = data["planPackage"].orEmpty().trim()
+        val amount = data["amount"].orEmpty().trim()
+        val paymentMethod = data["paymentMethod"].orEmpty().trim()
+        val utr = data["utr"].orEmpty().trim()
+        val requestDetail = data["requestDetail"].orEmpty().trim()
+        val customTitle = data["title"].orEmpty().trim()
+        val customBody = data["body"].orEmpty().trim()
+        val docId = data["docId"].orEmpty().trim()
+        val typeUpper = data["type"].orEmpty().uppercase(Locale.ROOT)
+        val trackUpper = trackId.uppercase(Locale.ROOT)
+
+        val dedupSeed = when {
+            trackId.isNotBlank() -> "track_$trackId"
+            invoiceNo.isNotBlank() -> "inv_$invoiceNo"
+            docId.isNotBlank() -> "fcm_$docId"
+            else -> "fcm_${customTitle}_${customerName}_${amount}_${utr}"
+        }
+        if (!shouldEmitAlert(dedupSeed)) return
+
+        val (title, body, openTab) = when {
+            trackUpper.startsWith("RENEW/") || typeUpper.contains("RENEW") -> {
+                val t = customTitle.ifBlank {
+                    "💰 ${trackId.ifBlank { "RENEW" }} • ₹${amount.ifBlank { "0" }} Paid (${paymentMethod.ifBlank { "Online" }})"
+                }
+                val b = customBody.ifBlank {
+                    buildString {
+                        append("User ID: ${userId.ifBlank { "-" }}")
+                        append(" | Name: ${customerName.ifBlank { "Customer" }}")
+                        if (planPackage.isNotBlank()) append(" | Plan: $planPackage")
+                        if (amount.isNotBlank()) append(" | Amount: ₹$amount")
+                        if (paymentMethod.isNotBlank()) append(" | Mode: $paymentMethod")
+                        if (utr.isNotBlank()) append(" | UTR: $utr")
+                        if (invoiceNo.isNotBlank()) append(" | Invoice: $invoiceNo")
+                    }
+                }
+                Triple(t, b, "payments")
+            }
+
+            trackUpper.startsWith("NEW/") || typeUpper.contains("BOOK") || typeUpper.contains("NEW") -> {
+                val t = customTitle.ifBlank {
+                    "🆕 ${trackId.ifBlank { "NEW" }} • New Booking ₹${amount.ifBlank { "300" }}"
+                }
+                val b = customBody.ifBlank {
+                    buildString {
+                        append("Name: ${customerName.ifBlank { "Customer" }}")
+                        if (mobile.isNotBlank()) append(" | Mobile: $mobile")
+                        if (planPackage.isNotBlank()) append(" | Plan: $planPackage")
+                        if (area.isNotBlank()) append(" | Area: $area")
+                        if (paymentMethod.isNotBlank()) append(" | Mode: $paymentMethod")
+                        if (utr.isNotBlank()) append(" | UTR: $utr")
+                        if (invoiceNo.isNotBlank()) append(" | Invoice: $invoiceNo")
+                    }
+                }
+                Triple(t, b, "customers")
+            }
+
+            trackUpper.startsWith("COMP/") || trackUpper.startsWith("REQ/") ||
+                typeUpper.contains("COMPLAINT") || typeUpper.contains("TICKET") || typeUpper.contains("REQUEST") -> {
+                val icon = if (trackUpper.startsWith("COMP/") || typeUpper.contains("COMPLAINT") || typeUpper.contains("TICKET")) "🎫" else "📌"
+                val t = customTitle.ifBlank {
+                    "$icon ${trackId.ifBlank { "ALERT" }} • ${requestDetail.take(40).ifBlank { "Customer Alert" }}"
+                }
+                val b = customBody.ifBlank {
+                    buildString {
+                        append("User ID: ${userId.ifBlank { "-" }}")
+                        append(" | Name: ${customerName.ifBlank { "Customer" }}")
+                        if (mobile.isNotBlank()) append(" | Mobile: $mobile")
+                        if (requestDetail.isNotBlank()) append(" | Detail: $requestDetail")
+                    }
+                }
+                Triple(t, b, if (trackUpper.startsWith("REQ/")) "requests" else "payments")
+            }
+
+            else -> {
+                val t = customTitle.ifBlank {
+                    val label = trackId.ifBlank { "OneClick Alert" }
+                    if (amount.isNotBlank()) "💰 $label • ₹$amount (${paymentMethod.ifBlank { "Online" }})"
+                    else "🔔 $label • ${customerName.ifBlank { "New Activity" }}"
+                }
+                val b = customBody.ifBlank {
+                    listOfNotNull(
+                        userId.takeIf { it.isNotBlank() }?.let { "User ID: $it" },
+                        customerName.takeIf { it.isNotBlank() }?.let { "Name: $it" },
+                        planPackage.takeIf { it.isNotBlank() }?.let { "Plan: $it" },
+                        amount.takeIf { it.isNotBlank() }?.let { "Amount: ₹$it" },
+                        paymentMethod.takeIf { it.isNotBlank() }?.let { "Mode: $it" },
+                        utr.takeIf { it.isNotBlank() }?.let { "UTR: $it" },
+                        invoiceNo.takeIf { it.isNotBlank() }?.let { "Invoice: $it" },
+                        requestDetail.takeIf { it.isNotBlank() }?.let { "Detail: $it" }
+                    ).joinToString(" | ").ifBlank { "New update received in OneClickInternet Sync." }
+                }
+                Triple(t, b, data["openTab"]?.takeIf { it.isNotBlank() } ?: "payments")
+            }
+        }
+
+        triggerSoundVibrationAndWake(context)
+        postLockScreenNotification(
+            context = context,
+            notificationId = dedupSeed.hashCode(),
+            title = title,
+            body = body,
+            openTab = openTab
+        )
+    }
+
+    private fun deriveTrackId(item: TransactionItem): String {
+        val prefix = when {
+            item.isTicket -> "COMP"
+            item.isBooking -> "NEW"
+            else -> "RENEW"
+        }
+        val suffix = item.displayInvoiceNo.removePrefix("OCF-")
+            .ifBlank { item.id.filter { it.isLetterOrDigit() }.takeLast(5).uppercase(Locale.ROOT) }
+            .takeLast(5)
+        return "$prefix/$suffix"
+    }
+
     fun triggerSoundVibrationAndWake(context: Context) {
         // 1. Crisp alert tone
         try {
@@ -111,7 +367,7 @@ object AdminAlertNotifier {
         } catch (_: Exception) {
         }
 
-        // 2. API-safe vibration
+        // 2. API-safe heavy vibration pattern
         try {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
@@ -131,7 +387,7 @@ object AdminAlertNotifier {
         } catch (_: Exception) {
         }
 
-        // 3. Brief WakeLock to wake screen on lock-screen alert
+        // 3. 5-second WakeLock to light up the screen immediately on lock-screen alerts
         try {
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
             if (!pm.isInteractive) {
@@ -143,7 +399,7 @@ object AdminAlertNotifier {
                     "OneClickAdminSync:RequestAlertWakeLock"
                 )
                 wakeLock.setReferenceCounted(false)
-                wakeLock.acquire(4000L)
+                wakeLock.acquire(WAKE_LOCK_TIMEOUT_MS)
             }
         } catch (e: Exception) {
             Log.w("AdminAlertNotifier", "WakeLock unavailable: ${e.message}")
