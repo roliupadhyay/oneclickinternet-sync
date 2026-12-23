@@ -16,8 +16,10 @@ android {
     applicationId = "com.oneclick.adminsync"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val propVersionCode = (project.findProperty("APP_VERSION_CODE") as? String)?.trim()?.toIntOrNull() ?: 1
+    val propVersionName = (project.findProperty("APP_VERSION_NAME") as? String)?.trim()?.takeIf { it.isNotBlank() } ?: "v$propVersionCode"
+    versionCode = propVersionCode
+    versionName = propVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

@@ -51,8 +51,10 @@ import com.example.data.model.UnifiedCustomerEntry
 import com.example.data.repository.OneClickRepository
 import com.example.notifications.AdminAlertNotifier
 import com.example.pdf.InvoicePdfHelper
+import com.example.BuildConfig
 import com.example.update.AppUpdateInfo
 import com.example.update.InAppUpdater
+import com.example.update.UpdateCheckResult
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -102,12 +104,16 @@ fun DashboardScreen(
     var isVerifyingOtp by remember { mutableStateOf(false) }
     var otpVerifyError by remember { mutableStateOf<String?>(null) }
 
-    // In-App Direct APK Update State (downloads directly inside app, never kicks out to GitHub)
+    // In-App Direct APK Update State (downloads into cacheDir/updates/AdminSync-update.apk)
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isUpToDate by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(0) }
     var downloadStatusText by remember { mutableStateOf("") }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var needsInstallPermissionHint by remember { mutableStateOf(false) }
     var updateErrorText by remember { mutableStateOf<String?>(null) }
 
     var previousCount by remember { mutableIntStateOf(-1) }
@@ -140,17 +146,41 @@ fun DashboardScreen(
         if (isCheckingUpdate) return
         isCheckingUpdate = true
         scope.launch {
-            val info = InAppUpdater.checkForUpdate()
+            val result = InAppUpdater.checkForUpdate()
             isCheckingUpdate = false
-            if (info != null) {
-                availableUpdate = info
-                updateErrorText = null
-            } else if (isManual) {
-                Toast.makeText(
-                    context,
-                    "App is up to date (${InAppUpdater.INSTALLED_VERSION_LABEL})",
-                    Toast.LENGTH_SHORT
-                ).show()
+            when (result) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val isDifferentVersion = availableUpdate?.buildIndex != result.info.buildIndex
+                    availableUpdate = result.info
+                    isUpToDate = false
+                    updateErrorText = null
+                    if (isDifferentVersion) {
+                        downloadedApkFile = null
+                        downloadProgress = 0
+                        needsInstallPermissionHint = false
+                    }
+                    showUpdateDialog = true
+                }
+                is UpdateCheckResult.UpToDate -> {
+                    availableUpdate = null
+                    isUpToDate = true
+                    if (isManual) {
+                        Toast.makeText(
+                            context,
+                            "${BuildConfig.VERSION_NAME} • Latest ✓ (No update needed)",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                is UpdateCheckResult.Failed -> {
+                    if (isManual) {
+                        Toast.makeText(
+                            context,
+                            result.message,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
         }
     }
@@ -464,25 +494,65 @@ fun DashboardScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                when {
+                                    availableUpdate != null -> {
+                                        Surface(
+                                            color = Color(0xFFF59E0B).copy(alpha = 0.22f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .clickable { showUpdateDialog = true }
+                                                .testTag("header_update_available_badge")
+                                        ) {
+                                            Text(
+                                                text = "Update ${availableUpdate!!.versionLabel}",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFBBF24),
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    isUpToDate -> {
+                                        Surface(
+                                            color = Color(0xFF10B981).copy(alpha = 0.20f),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier.testTag("header_latest_badge")
+                                        ) {
+                                            Text(
+                                                text = "${BuildConfig.VERSION_NAME} • Latest ✓",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF34D399),
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        Text(
+                                            text = BuildConfig.VERSION_NAME,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = "App: ${InAppUpdater.INSTALLED_VERSION_LABEL}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = " • ",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = if (isCheckingUpdate) "Checking..." else "Check Update",
-                                    fontSize = 11.sp,
+                                    text = if (isCheckingUpdate) "Checking..." else "Check for Updates",
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
-                                    modifier = Modifier.clickable { triggerUpdateCheck(true) }
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .clickable { triggerUpdateCheck(true) }
+                                        .testTag("check_for_updates_button")
                                 )
                             }
                         }
@@ -1347,97 +1417,73 @@ fun DashboardScreen(
         )
     }
 
-    if (availableUpdate != null) {
+    if (showUpdateDialog && availableUpdate != null) {
         val info = availableUpdate!!
-        AlertDialog(
-            onDismissRequest = { if (!isDownloadingUpdate) availableUpdate = null },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.SystemUpdate,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
-                )
-            },
-            title = {
-                Text(
-                    text = "Update Available: ${info.versionLabel}",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "OneClickInternet Sync ${info.versionLabel} (${info.fileName}) is ready. Tap below to download and install directly inside the app.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (isDownloadingUpdate) {
-                        if (downloadProgress >= 0) {
-                            LinearProgressIndicator(
-                                progress = { downloadProgress / 100f },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                        Text(
-                            text = downloadStatusText.ifBlank { "Downloading inside app..." },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    if (updateErrorText != null) {
-                        Text(
-                            text = updateErrorText!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !isDownloadingUpdate,
-                    onClick = {
-                        isDownloadingUpdate = true
-                        updateErrorText = null
-                        downloadProgress = 0
-                        downloadStatusText = "Starting direct download..."
-                        scope.launch {
-                            val result = InAppUpdater.downloadAndInstallApk(
-                                context = context,
-                                updateInfo = info,
-                                onProgress = { pct, bytesRead, totalBytes ->
-                                    downloadProgress = pct
-                                    val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
-                                    val mbTotal = if (totalBytes > 0) {
-                                        String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
-                                    } else {
-                                        "?"
-                                    }
-                                    downloadStatusText = if (pct >= 0) {
-                                        "Downloading $pct% ($mbRead / $mbTotal MB)"
-                                    } else {
-                                        "Downloading $mbRead MB..."
-                                    }
-                                }
-                            )
-                            isDownloadingUpdate = false
-                            if (result.isFailure) {
-                                updateErrorText =
-                                    "Download failed: ${result.exceptionOrNull()?.message ?: "Check network"}"
+        InAppUpdateDialog(
+            updateInfo = info,
+            isDownloading = isDownloadingUpdate,
+            downloadProgress = downloadProgress,
+            downloadStatusText = downloadStatusText,
+            downloadedApkFile = downloadedApkFile,
+            needsInstallPermissionHint = needsInstallPermissionHint,
+            errorText = updateErrorText,
+            onDownloadClick = {
+                isDownloadingUpdate = true
+                updateErrorText = null
+                downloadedApkFile = null
+                needsInstallPermissionHint = false
+                downloadProgress = 0
+                downloadStatusText = "Starting..."
+                scope.launch {
+                    val result = InAppUpdater.downloadUpdateApk(
+                        context = context,
+                        updateInfo = info,
+                        onProgress = { pct, bytesRead, totalBytes ->
+                            downloadProgress = pct
+                            val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
+                            downloadStatusText = if (totalBytes > 0) {
+                                val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                                "$mbRead / $mbTotal MB"
+                            } else {
+                                "$mbRead MB"
                             }
                         }
-                    }
-                ) {
-                    Text(if (isDownloadingUpdate) "Downloading..." else "Install Update Now")
+                    )
+                    isDownloadingUpdate = false
+                    result.fold(
+                        onSuccess = { apkFile ->
+                            downloadProgress = 100
+                            downloadedApkFile = apkFile
+                            updateErrorText = null
+                        },
+                        onFailure = { err ->
+                            updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
+                        }
+                    )
                 }
             },
-            dismissButton = {
-                if (!isDownloadingUpdate) {
-                    TextButton(onClick = { availableUpdate = null }) {
-                        Text("Later")
+            onInstallClick = {
+                val apkFile = downloadedApkFile ?: return@InAppUpdateDialog
+                val installResult = InAppUpdater.installDownloadedApk(context, apkFile)
+                installResult.fold(
+                    onSuccess = { launched ->
+                        needsInstallPermissionHint = !launched
+                        if (!launched) {
+                            Toast.makeText(
+                                context,
+                                "Allow 'Install unknown apps' for OneClickInternet Sync, then tap Install Update Now.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    onFailure = { err ->
+                        updateErrorText = "Installer error: ${err.message ?: "Unable to launch package installer"}"
                     }
+                )
+            },
+            onDismiss = {
+                if (!isDownloadingUpdate) {
+                    showUpdateDialog = false
                 }
             }
         )

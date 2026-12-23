@@ -140,7 +140,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = "Version ${InAppUpdater.INSTALLED_VERSION_LABEL}",
+                        text = "Version ${InAppUpdater.installedVersionLabel}",
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,

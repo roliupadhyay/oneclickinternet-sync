@@ -19,64 +19,155 @@ data class AppUpdateInfo(
     val buildIndex: Int,
     val versionLabel: String,
     val fileName: String,
-    val apkUrl: String
+    val apkUrl: String,
+    val releaseNotes: String = ""
 )
 
-object InAppUpdater {
-    const val INSTALLED_BUILD_INDEX = BuildConfig.VERSION_CODE
-    const val INSTALLED_VERSION_LABEL = "v${BuildConfig.VERSION_CODE}"
+sealed interface UpdateCheckResult {
+    data class UpToDate(val currentVersion: String, val currentCode: Int) : UpdateCheckResult
+    data class UpdateAvailable(val info: AppUpdateInfo) : UpdateCheckResult
+    data class Failed(val message: String) : UpdateCheckResult
+}
 
-    private const val UPDATE_URL =
+object InAppUpdater {
+    val installedBuildIndex: Int
+        get() = BuildConfig.VERSION_CODE
+
+    val installedVersionLabel: String
+        get() = BuildConfig.VERSION_NAME.ifBlank { "v${BuildConfig.VERSION_CODE}" }
+
+    private const val GITHUB_LATEST_RELEASE_URL =
+        "https://api.github.com/repos/roliupadhyay/oneclick-admin-sync/releases/latest"
+
+    private const val FIRESTORE_UPDATE_URL =
         "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update"
 
-    suspend fun checkForUpdate(): AppUpdateInfo? = withContext(Dispatchers.IO) {
-        try {
-            val url = URL("$UPDATE_URL?t=${System.currentTimeMillis()}")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+    const val UPDATE_APK_FILENAME = "AdminSync-update.apk"
+
+    suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val githubInfo = fetchFromGitHubReleases()
+        if (githubInfo != null) {
+            return@withContext if (githubInfo.buildIndex > installedBuildIndex) {
+                UpdateCheckResult.UpdateAvailable(githubInfo)
+            } else {
+                UpdateCheckResult.UpToDate(installedVersionLabel, installedBuildIndex)
+            }
+        }
+
+        val firestoreInfo = fetchFromFirestore()
+        if (firestoreInfo != null) {
+            return@withContext if (firestoreInfo.buildIndex > installedBuildIndex) {
+                UpdateCheckResult.UpdateAvailable(firestoreInfo)
+            } else {
+                UpdateCheckResult.UpToDate(installedVersionLabel, installedBuildIndex)
+            }
+        }
+
+        UpdateCheckResult.Failed("Could not reach update server")
+    }
+
+    private fun fetchFromGitHubReleases(): AppUpdateInfo? {
+        return try {
+            val conn = (URL(GITHUB_LATEST_RELEASE_URL).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
                 readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "OneClickInternet-Sync-Android")
             }
-            if (conn.responseCode !in 200..299) return@withContext null
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return null
+            }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
             val json = JSONObject(body)
-            val fields = json.optJSONObject("fields") ?: return@withContext null
+            val tagName = json.optString("tag_name").trim()
+            val remoteCode = Regex("\\d+").find(tagName)?.value?.toIntOrNull() ?: return null
+            val versionLabel = tagName.ifBlank { "v$remoteCode" }
+            val releaseNotes = json.optString("body").trim()
 
-            val remoteIndex = fields.optJSONObject("buildIndex")
-                ?.optString("integerValue")?.toIntOrNull() ?: 0
-            val versionLabel = fields.optJSONObject("versionLabel")
-                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "v$remoteIndex"
-            val fileName = fields.optJSONObject("fileName")
-                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "AdminSync.apk"
-            val apkUrl = fields.optJSONObject("apkUrl")
-                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: return@withContext null
+            val assets = json.optJSONArray("assets")
+            var chosenUrl = ""
+            var chosenName = "AdminSync-$versionLabel.apk"
 
-            if (remoteIndex > INSTALLED_BUILD_INDEX) {
-                AppUpdateInfo(
-                    buildIndex = remoteIndex,
-                    versionLabel = versionLabel,
-                    fileName = fileName,
-                    apkUrl = apkUrl
-                )
-            } else {
-                null
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val name = asset.optString("name")
+                    val downloadUrl = asset.optString("browser_download_url")
+                    if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                        if (chosenUrl.isBlank() || name.contains("latest", ignoreCase = true) || name.contains("AdminSync-$versionLabel", ignoreCase = true)) {
+                            chosenUrl = downloadUrl
+                            chosenName = name
+                        }
+                    }
+                }
             }
+
+            if (chosenUrl.isBlank()) return null
+
+            AppUpdateInfo(
+                buildIndex = remoteCode,
+                versionLabel = versionLabel,
+                fileName = chosenName,
+                apkUrl = chosenUrl,
+                releaseNotes = releaseNotes
+            )
         } catch (_: Exception) {
             null
         }
     }
 
-    suspend fun downloadAndInstallApk(
+    private fun fetchFromFirestore(): AppUpdateInfo? {
+        return try {
+            val conn = (URL("$FIRESTORE_UPDATE_URL?t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+
+            val json = JSONObject(body)
+            val fields = json.optJSONObject("fields") ?: return null
+
+            val remoteIndex = fields.optJSONObject("buildIndex")
+                ?.optString("integerValue")?.toIntOrNull() ?: return null
+            val versionLabel = fields.optJSONObject("versionLabel")
+                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "v$remoteIndex"
+            val fileName = fields.optJSONObject("fileName")
+                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "AdminSync-$versionLabel.apk"
+            val apkUrl = fields.optJSONObject("apkUrl")
+                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: return null
+
+            AppUpdateInfo(
+                buildIndex = remoteIndex,
+                versionLabel = versionLabel,
+                fileName = fileName,
+                apkUrl = apkUrl
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun downloadUpdateApk(
         context: Context,
         updateInfo: AppUpdateInfo,
         onProgress: (progressPercent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
-    ): Result<Unit> = withContext(Dispatchers.IO) {
+    ): Result<File> = withContext(Dispatchers.IO) {
         try {
             var currentUrl = updateInfo.apkUrl
             var connection: HttpURLConnection? = null
             var redirects = 0
 
-            while (redirects < 8) {
+            while (redirects < 10) {
                 connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                     instanceFollowRedirects = false
                     connectTimeout = 15000
@@ -99,74 +190,99 @@ object InAppUpdater {
             }
 
             val activeConn = connection ?: return@withContext Result.failure(
-                IllegalStateException("Unable to open update stream")
+                IllegalStateException("Unable to open update download stream")
             )
             if (activeConn.responseCode !in 200..299) {
+                val errCode = activeConn.responseCode
+                activeConn.disconnect()
                 return@withContext Result.failure(
-                    IllegalStateException("Update server returned HTTP ${activeConn.responseCode}")
+                    IllegalStateException("Update server returned HTTP $errCode")
                 )
             }
 
             val totalLength = activeConn.contentLengthLong
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val safeName = updateInfo.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val apkFile = File(updatesDir, safeName)
+            val apkFile = File(updatesDir, UPDATE_APK_FILENAME)
+            if (apkFile.exists()) {
+                apkFile.delete()
+            }
 
             activeConn.inputStream.use { input ->
                 FileOutputStream(apkFile).use { output ->
-                    val buffer = ByteArray(8192)
+                    val buffer = ByteArray(16 * 1024)
                     var totalRead = 0L
                     var bytesRead: Int
+                    var lastReportedPct = -2
+                    var lastReportTime = 0L
+
                     while (input.read(buffer).also { bytesRead = it } != -1) {
                         output.write(buffer, 0, bytesRead)
                         totalRead += bytesRead
                         val pct = if (totalLength > 0) {
-                            ((totalRead * 100) / totalLength).toInt().coerceIn(0, 100)
+                            ((totalRead * 100L) / totalLength).toInt().coerceIn(0, 99)
                         } else {
                             -1
                         }
-                        withContext(Dispatchers.Main) {
-                            onProgress(pct, totalRead, totalLength)
+                        val now = System.currentTimeMillis()
+                        if (pct != lastReportedPct && (now - lastReportTime >= 80L || pct >= 99)) {
+                            lastReportedPct = pct
+                            lastReportTime = now
+                            withContext(Dispatchers.Main) {
+                                onProgress(pct, totalRead, totalLength)
+                            }
                         }
                     }
                     output.flush()
+                    withContext(Dispatchers.Main) {
+                        onProgress(100, totalRead, if (totalLength > 0) totalLength else totalRead)
+                    }
                 }
             }
             activeConn.disconnect()
 
-            withContext(Dispatchers.Main) {
-                launchApkInstaller(context, apkFile)
+            if (!apkFile.exists() || apkFile.length() == 0L) {
+                return@withContext Result.failure(IllegalStateException("Downloaded APK file is empty"))
             }
-            Result.success(Unit)
+
+            Result.success(apkFile)
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    private fun launchApkInstaller(context: Context, apkFile: File) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-            !context.packageManager.canRequestPackageInstalls()
-        ) {
-            val permIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    /**
+     * Checks unknown-app-sources permission and launches Android's package installer via FileProvider.
+     * Returns true if the installer intent was launched, false if user was directed to Settings first.
+     */
+    fun installDownloadedApk(context: Context, apkFile: File): Result<Boolean> {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !context.packageManager.canRequestPackageInstalls()
+            ) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+                return Result.success(false)
             }
-            context.startActivity(permIntent)
-            return
-        }
 
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val apkUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            Result.success(true)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
-        context.startActivity(installIntent)
     }
 }
