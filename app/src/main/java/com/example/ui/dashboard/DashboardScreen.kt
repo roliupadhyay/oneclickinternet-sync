@@ -44,6 +44,7 @@ import com.example.R
 import com.example.data.model.CustomerActivityItem
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
+import com.example.data.model.PaymentModeKey
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
@@ -78,7 +79,8 @@ fun DashboardScreen(
     var completingRequestIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var paymentGatewaysConfig by remember { mutableStateOf(PaymentGatewaysConfig()) }
     var paymentGatewaysSynced by remember { mutableStateOf(false) }
-    var updatingGatewayKeys by remember { mutableStateOf<Set<PaymentGatewayKey>>(emptySet()) }
+    var updatingGatewayKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showGatewayManager by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("All") }
@@ -329,6 +331,112 @@ fun DashboardScreen(
 
             matchesSearch && matchesTab && matchesMode
         }
+    }
+
+    if (showGatewayManager) {
+        PaymentGatewayManagerScreen(
+            config = paymentGatewaysConfig,
+            isSynced = paymentGatewaysSynced,
+            updatingKeys = updatingGatewayKeys,
+            onBack = { showGatewayManager = false },
+            onToggleGateway = { key, enabled ->
+                val prev = paymentGatewaysConfig
+                paymentGatewaysConfig = paymentGatewaysConfig.withGateway(key, enabled)
+                updatingGatewayKeys = updatingGatewayKeys + key.docKey
+                scope.launch {
+                    val res = repository.updatePaymentGateway(
+                        key = key,
+                        enabled = enabled,
+                        easebuzzUpiEnabled = paymentGatewaysConfig.modesFor(PaymentGatewayKey.EASEBUZZ).upi
+                    )
+                    updatingGatewayKeys = updatingGatewayKeys - key.docKey
+                    res.fold(
+                        onSuccess = {
+                            val label = if (enabled) "GATEWAY ON" else "ALL HIDE"
+                            Toast.makeText(
+                                context,
+                                "${key.displayName}: $label synced to Website & Fiber App",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            paymentGatewaysConfig = prev
+                            Toast.makeText(
+                                context,
+                                "Failed to update ${key.displayName}: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+            },
+            onToggleMode = { key, mode, enabled ->
+                val opKey = "${key.docKey}.${mode.docKey}"
+                val prev = paymentGatewaysConfig
+                paymentGatewaysConfig = paymentGatewaysConfig.withGatewayMode(key, mode, enabled)
+                updatingGatewayKeys = updatingGatewayKeys + opKey
+                scope.launch {
+                    val res = repository.updatePaymentGatewayMode(
+                        key = key,
+                        mode = mode,
+                        enabled = enabled,
+                        gatewayMasterEnabled = paymentGatewaysConfig.isEnabled(key)
+                    )
+                    updatingGatewayKeys = updatingGatewayKeys - opKey
+                    res.fold(
+                        onSuccess = {
+                            val stateWord = if (enabled) "ON" else "HIDDEN"
+                            Toast.makeText(
+                                context,
+                                "${key.displayName} • ${mode.displayName}: $stateWord synced",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            paymentGatewaysConfig = prev
+                            Toast.makeText(
+                                context,
+                                "Failed to update ${mode.displayName}: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+            },
+            onSetAllModes = { key, enabled ->
+                val opKey = "${key.docKey}_all"
+                val prev = paymentGatewaysConfig
+                val updated = paymentGatewaysConfig.withAllModesFor(key, enabled)
+                paymentGatewaysConfig = updated
+                updatingGatewayKeys = updatingGatewayKeys + opKey
+                scope.launch {
+                    val res = repository.updateAllModesForGateway(
+                        key = key,
+                        modes = updated.modesFor(key),
+                        gatewayMasterEnabled = updated.isEnabled(key)
+                    )
+                    updatingGatewayKeys = updatingGatewayKeys - opKey
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(
+                                context,
+                                "${key.displayName}: All 5 modes set ${if (enabled) "ON" else "OFF"}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            paymentGatewaysConfig = prev
+                            Toast.makeText(
+                                context,
+                                "Failed to update modes: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+            }
+        )
+        return
     }
 
     Scaffold(
@@ -875,39 +983,12 @@ fun DashboardScreen(
                 }
             }
 
-            // Payment Gateway Hide / Unhide Card (PayU, Paytm, Zaakpay, Easebuzz / Direct UPI)
-            item(key = "payment_gateways_card") {
-                PaymentGatewaysCard(
+            // Standalone Payment Gateway & Mode Manager Button
+            item(key = "payment_gateway_manager_entry") {
+                PaymentGatewayManagerButton(
                     config = paymentGatewaysConfig,
                     isSynced = paymentGatewaysSynced,
-                    updatingKeys = updatingGatewayKeys,
-                    onToggleGateway = { key, enabled ->
-                        val previousConfig = paymentGatewaysConfig
-                        paymentGatewaysConfig = paymentGatewaysConfig.withGateway(key, enabled)
-                        updatingGatewayKeys = updatingGatewayKeys + key
-                        scope.launch {
-                            val res = repository.updatePaymentGateway(key, enabled)
-                            updatingGatewayKeys = updatingGatewayKeys - key
-                            res.fold(
-                                onSuccess = {
-                                    val stateWord = if (enabled) "LIVE" else "HIDDEN"
-                                    Toast.makeText(
-                                        context,
-                                        "${key.displayName} is now $stateWord on Website & Fiber App",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                onFailure = { err ->
-                                    paymentGatewaysConfig = previousConfig
-                                    Toast.makeText(
-                                        context,
-                                        "Failed to update ${key.displayName}: ${err.message}",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            )
-                        }
-                    }
+                    onClick = { showGatewayManager = true }
                 )
             }
 

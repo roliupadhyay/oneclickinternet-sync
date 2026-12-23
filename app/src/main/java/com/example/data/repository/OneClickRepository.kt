@@ -3,8 +3,10 @@ package com.example.data.repository
 import android.content.Context
 import android.util.Log
 import com.example.data.model.CustomerActivityItem
+import com.example.data.model.GatewayModesState
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
+import com.example.data.model.PaymentModeKey
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
@@ -439,6 +441,49 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         return defaultVal
     }
 
+    private fun parseModesMap(raw: Any?): GatewayModesState {
+        val map = (raw as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to v } ?: emptyMap()
+        return GatewayModesState(
+            upi = extractBoolean(map, true, "upi", "upiQr", "qr", "upiEnabled"),
+            debitCard = extractBoolean(map, true, "debitCard", "debit_card", "debit", "debitCardEnabled"),
+            creditCard = extractBoolean(map, true, "creditCard", "credit_card", "credit", "creditCardEnabled"),
+            netBanking = extractBoolean(map, true, "netBanking", "net_banking", "netbanking", "netBankingEnabled"),
+            payLater = extractBoolean(map, true, "payLater", "pay_later", "paylater", "bnpl", "payLaterEnabled")
+        )
+    }
+
+    private fun extractGatewayEnabled(
+        data: Map<String, Any?>,
+        gatewaysMap: Map<*, *>?,
+        key: PaymentGatewayKey,
+        defaultVal: Boolean,
+        vararg flatKeys: String
+    ): Boolean {
+        val gwEntry = gatewaysMap?.get(key.docKey) as? Map<*, *>
+        if (gwEntry != null && gwEntry.containsKey("enabled")) {
+            val gwEntryStrMap = gwEntry.entries.associate { (k, v) -> k.toString() to v }
+            return extractBoolean(gwEntryStrMap, defaultVal, "enabled")
+        }
+        return extractBoolean(data, defaultVal, *flatKeys)
+    }
+
+    private fun extractGatewayModes(
+        data: Map<String, Any?>,
+        gatewaysMap: Map<*, *>?,
+        key: PaymentGatewayKey
+    ): GatewayModesState {
+        val gwEntry = gatewaysMap?.get(key.docKey) as? Map<*, *>
+        val nestedModes = gwEntry?.get("modes")
+        if (nestedModes is Map<*, *>) {
+            return parseModesMap(nestedModes)
+        }
+        val flatModes = data["${key.docKey}Modes"]
+        if (flatModes is Map<*, *>) {
+            return parseModesMap(flatModes)
+        }
+        return GatewayModesState()
+    }
+
     fun observePaymentGatewaysConfig(): Flow<PaymentGatewaysConfig> = callbackFlow {
         val listener = db.collection("app_config").document("payment_gateways")
             .addSnapshotListener { snapshot, error ->
@@ -447,6 +492,7 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                     return@addSnapshotListener
                 }
                 val data = snapshot?.data ?: emptyMap()
+                val gatewaysMap = data["gateways"] as? Map<*, *>
                 val updatedRaw = data["updatedAt"]
                 val updatedTs = when (updatedRaw) {
                     is Timestamp -> updatedRaw
@@ -455,19 +501,26 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 }
                 trySend(
                     PaymentGatewaysConfig(
-                        payuEnabled = extractBoolean(data, true, "payu", "payuEnabled", "showPayu"),
-                        paytmEnabled = extractBoolean(data, true, "paytm", "paytmEnabled", "showPaytm"),
-                        zaakpayEnabled = extractBoolean(data, false, "zaakpay", "zaakpayEnabled", "showZaakpay"),
-                        easebuzzEnabled = extractBoolean(
-                            data,
-                            true,
-                            "easebuzz",
-                            "easebuzzEnabled",
-                            "showEasebuzz",
-                            "easebuzzUpi",
-                            "directUpi",
-                            "directUpiEnabled"
+                        payuEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.PAYU, true,
+                            "payu", "payuEnabled", "showPayu"
                         ),
+                        paytmEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.PAYTM, true,
+                            "paytm", "paytmEnabled", "showPaytm"
+                        ),
+                        zaakpayEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.ZAAKPAY, false,
+                            "zaakpay", "zaakpayEnabled", "showZaakpay"
+                        ),
+                        easebuzzEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.EASEBUZZ, true,
+                            "easebuzz", "easebuzzEnabled", "showEasebuzz", "easebuzzUpi", "directUpi", "directUpiEnabled"
+                        ),
+                        payuModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.PAYU),
+                        paytmModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.PAYTM),
+                        zaakpayModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.ZAAKPAY),
+                        easebuzzModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.EASEBUZZ),
                         updatedAt = updatedTs,
                         updatedBy = extractString(data, "updatedBy").ifBlank { "oneclicknet" }
                     )
@@ -477,9 +530,18 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         awaitClose { listener.remove() }
     }
 
-    suspend fun updatePaymentGateway(key: PaymentGatewayKey, enabled: Boolean): Result<Unit> {
+    suspend fun updatePaymentGateway(
+        key: PaymentGatewayKey,
+        enabled: Boolean,
+        easebuzzUpiEnabled: Boolean = true
+    ): Result<Unit> {
         return try {
             val payload = hashMapOf<String, Any>(
+                "gateways" to hashMapOf(
+                    key.docKey to hashMapOf(
+                        "enabled" to enabled
+                    )
+                ),
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "updatedBy" to "oneclicknet"
             )
@@ -499,8 +561,8 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 PaymentGatewayKey.EASEBUZZ -> {
                     payload["easebuzz"] = enabled
                     payload["easebuzzEnabled"] = enabled
-                    payload["directUpi"] = enabled
-                    payload["directUpiEnabled"] = enabled
+                    payload["directUpi"] = enabled && easebuzzUpiEnabled
+                    payload["directUpiEnabled"] = enabled && easebuzzUpiEnabled
                 }
             }
             db.collection("app_config").document("payment_gateways")
@@ -511,6 +573,76 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "Failed to update payment gateway ${key.name}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePaymentGatewayMode(
+        key: PaymentGatewayKey,
+        mode: PaymentModeKey,
+        enabled: Boolean,
+        gatewayMasterEnabled: Boolean
+    ): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "gateways" to hashMapOf(
+                    key.docKey to hashMapOf(
+                        "modes" to hashMapOf(
+                            mode.docKey to enabled
+                        )
+                    )
+                ),
+                "${key.docKey}Modes" to hashMapOf(
+                    mode.docKey to enabled
+                ),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "oneclicknet"
+            )
+            if (key == PaymentGatewayKey.EASEBUZZ && mode == PaymentModeKey.UPI) {
+                payload["directUpi"] = gatewayMasterEnabled && enabled
+                payload["directUpiEnabled"] = gatewayMasterEnabled && enabled
+            }
+            db.collection("app_config").document("payment_gateways")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to update ${key.docKey}.${mode.docKey}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAllModesForGateway(
+        key: PaymentGatewayKey,
+        modes: GatewayModesState,
+        gatewayMasterEnabled: Boolean
+    ): Result<Unit> {
+        return try {
+            val modesMap = modes.toMap()
+            val payload = hashMapOf<String, Any>(
+                "gateways" to hashMapOf(
+                    key.docKey to hashMapOf(
+                        "modes" to modesMap
+                    )
+                ),
+                "${key.docKey}Modes" to modesMap,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "oneclicknet"
+            )
+            if (key == PaymentGatewayKey.EASEBUZZ) {
+                payload["directUpi"] = gatewayMasterEnabled && modes.upi
+                payload["directUpiEnabled"] = gatewayMasterEnabled && modes.upi
+            }
+            db.collection("app_config").document("payment_gateways")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to update all modes for ${key.docKey}", e)
             Result.failure(e)
         }
     }
