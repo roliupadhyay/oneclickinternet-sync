@@ -2258,7 +2258,8 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
                 OutlinedTextField(
                     value = userId,
                     onValueChange = { userId = it },
-                    label = { Text("User ID (e.g. OC-12345)") },
+                    label = { Text("User ID") },
+                    placeholder = { Text("Enter User ID") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )

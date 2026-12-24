@@ -361,7 +361,7 @@ fun BilingualNoticeCreatorScreen(
                                 value = targetUserId,
                                 onValueChange = { targetUserId = it; statusBanner = null },
                                 label = { Text("Target User ID") },
-                                placeholder = { Text("e.g. OCF102") },
+                                placeholder = { Text("Enter User ID") },
                                 leadingIcon = { Icon(Icons.Default.PersonSearch, contentDescription = null) },
                                 supportingText = {
                                     val cleanId = targetUserId.trim().ifBlank { "{userId}" }
@@ -612,7 +612,7 @@ fun BilingualNoticeCreatorScreen(
                         Button(
                             onClick = {
                                 if (targetAudience == NoticeTargetAudience.SINGLE_USER && targetUserId.isBlank()) {
-                                    statusBanner = false to "Please enter a Target User ID (e.g. OCF102) for single-customer delivery."
+                                    statusBanner = false to "Please enter a Target User ID for single-customer delivery."
                                 } else {
                                     isPublishing = true
                                     statusBanner = null

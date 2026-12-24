@@ -201,7 +201,7 @@ fun CreateCustomBillDialog(
                         value = userId,
                         onValueChange = { userId = it },
                         label = { Text("User ID") },
-                        placeholder = { Text("OC-12345") },
+                        placeholder = { Text("Enter User ID") },
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)

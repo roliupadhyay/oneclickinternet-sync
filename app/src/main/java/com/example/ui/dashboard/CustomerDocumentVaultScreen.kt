@@ -352,7 +352,7 @@ fun CustomerDocumentVaultScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            "Find by User ID or Mobile Number (e.g. OCF102 or 98...)",
+                            "Enter User ID or Mobile Number",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

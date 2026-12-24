@@ -1,5 +1,5 @@
 {
-  "name": "OneClick_Sync",
+  "name": "OneClickAdmin_Sync",
   "description": "OneClickInternet Sync - Real-Time Payment & UTR Sync",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

@@ -565,7 +565,8 @@ fun AttachKycDocumentDialog(
                 OutlinedTextField(
                     value = userId,
                     onValueChange = { userId = it },
-                    label = { Text("Customer User ID (e.g. OCF102)") },
+                    label = { Text("Customer User ID") },
+                    placeholder = { Text("Enter User ID") },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
