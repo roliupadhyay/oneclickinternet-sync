@@ -415,69 +415,82 @@ class OneClickRepository(context: Context) {
             "deviceMac"
         )
 
-        return TransactionItem(
-            id = doc.id,
-            collection = col,
-            customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
-            mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
-            userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
-            customerAddress = extractString(data, "customerAddress", "fullAddress", "address", "installationAddress"),
-            planType = planTitle,
-            description = descText,
-            speedOrValidity = extractString(data, "speedOrValidity", "speed", "validityLabel"),
-            validityDays = validityDays,
-            amount = defaultAmount,
-            paymentMethod = extractString(data, "paymentMethod", "paymentMode", "method", "mode").ifBlank {
+            val gwName = extractString(data, "gateway", "paymentGateway", "paymentMethod", "paymentMode")
+            val payMethodVal = extractString(data, "gateway", "paymentMethod", "paymentMode", "method", "mode").ifBlank {
                 when (col) {
                     "tickets" -> "Support"
                     "iptv_activations" -> "One IPTV"
                     else -> "UPI"
                 }
-            },
-            utrId = extractUtrString(
-                data,
-                "bankUtr",
-                "bank_ref_num",
-                "bankRefNum",
-                "bankRefNo",
-                "utr",
-                "utrId",
-                "utrNumber",
-                "bankTxnId",
-                "BANKTXNID",
-                "rrn",
-                "easepayid",
-                "mihpayid",
-                "transactionId",
-                "txnId",
-                "referenceId",
-                "refId"
-            ),
-            invoiceNo = extractString(data, "invoiceNo", "receiptNo", "billNo"),
-            timestamp = timestamp,
-            status = extractString(
-                data,
-                "status",
-                "activationStatus",
-                "iptvStatus",
-                "bookingStatus",
-                "ticketStatus",
-                "paymentStatus"
-            ).ifBlank { "Pending" },
-            paymentStatus = extractString(data, "paymentStatus", "activationStatus", "status").ifBlank { "Pending" },
-            operatorId = extractString(data, "operatorId", "verifiedBy").ifBlank { "oneclicknet" },
-            billCategory = extractString(data, "billCategory", "category", "itemType"),
-            isCustomBill = isCustom,
-            source = extractString(data, "source", "platform").ifBlank {
-                if (col == "iptv_activations") "OneClick Fiber App" else "Website"
-            },
-            technicianStatus = extractString(data, "technicianStatus", "techStatus"),
-            technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
-            technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
-            hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
-            otpVerified = otpVerified,
-            otpLocked = otpLocked
-        )
+            }
+            val invNoVal = extractString(data, "invoiceNo", "receiptNo", "billNo")
+            val trackIdVal = extractString(data, "trackId", "trackingId", "udf5")
+            val catVal = extractString(data, "billCategory", "category", "itemType")
+            val isTestVal = (data["isTest"] as? Boolean) == true ||
+                catVal.contains("test", ignoreCase = true) ||
+                invNoVal.startsWith("OCF-TEST-", ignoreCase = true) ||
+                trackIdVal.startsWith("TEST/", ignoreCase = true)
+
+            return TransactionItem(
+                id = doc.id,
+                collection = col,
+                customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+                mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
+                userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
+                customerAddress = extractString(data, "customerAddress", "fullAddress", "address", "installationAddress"),
+                planType = planTitle,
+                description = descText,
+                speedOrValidity = extractString(data, "speedOrValidity", "speed", "validityLabel"),
+                validityDays = validityDays,
+                amount = defaultAmount,
+                paymentMethod = payMethodVal,
+                utrId = extractUtrString(
+                    data,
+                    "bankUtr",
+                    "bank_ref_num",
+                    "bankRefNum",
+                    "bankRefNo",
+                    "utr",
+                    "utrId",
+                    "utrNumber",
+                    "bankTxnId",
+                    "BANKTXNID",
+                    "rrn",
+                    "easepayid",
+                    "mihpayid",
+                    "transactionId",
+                    "txnId",
+                    "referenceId",
+                    "refId"
+                ),
+                invoiceNo = invNoVal,
+                timestamp = timestamp,
+                status = extractString(
+                    data,
+                    "status",
+                    "activationStatus",
+                    "iptvStatus",
+                    "bookingStatus",
+                    "ticketStatus",
+                    "paymentStatus"
+                ).ifBlank { "Pending" },
+                paymentStatus = extractString(data, "paymentStatus", "activationStatus", "status").ifBlank { "Pending" },
+                operatorId = extractString(data, "operatorId", "verifiedBy").ifBlank { "oneclicknet" },
+                billCategory = catVal,
+                isCustomBill = isCustom,
+                isTest = isTestVal,
+                gateway = gwName.ifBlank { payMethodVal },
+                trackId = trackIdVal,
+                source = extractString(data, "source", "platform").ifBlank {
+                    if (col == "iptv_activations") "OneClick Fiber App" else "Website"
+                },
+                technicianStatus = extractString(data, "technicianStatus", "techStatus"),
+                technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
+                technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
+                hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
+                otpVerified = otpVerified,
+                otpLocked = otpLocked
+            )
     }
 
     private suspend fun getOperatorAuthDocument(): DocumentSnapshot? {
@@ -1823,9 +1836,23 @@ class OneClickRepository(context: Context) {
                     mobile
                 }
 
+                val catVal = extractString(data, "category", "intent", "intentLabel")
+                val trackIdVal = extractString(data, "trackId", "trackingId")
+                val isTestVal = (data["isTest"] as? Boolean) == true ||
+                    catVal.contains("test", ignoreCase = true) ||
+                    trackIdVal.startsWith("TEST/", ignoreCase = true) ||
+                    typed.contains("Gateway Test", ignoreCase = true)
+
                 CustomerLogItem(
                     id = doc.id,
                     sourceRaw = rawSource,
+                    isTest = isTestVal,
+                    category = catVal,
+                    gateway = extractString(data, "gateway", "paymentMethod", "paymentMode"),
+                    status = extractString(data, "status", "paymentStatus"),
+                    utr = extractUtrString(data, "utr", "utrId", "bank_ref_num", "mihpayid", "bankTxnId"),
+                    trackId = trackIdVal,
+                    invoiceNo = extractString(data, "invoiceNo", "receiptNo"),
                     customerName = extractString(data, "customerName", "name", "fullName", "visitorName", "userName"),
                     userId = extractString(data, "userId", "customerId", "uid", "accountId", "visitorId"),
                     mobileNumber = inferredMobile,
@@ -2123,5 +2150,444 @@ class OneClickRepository(context: Context) {
             extension = "jpg",
             fileName = finalName
         )
+    }
+
+    // =========================================================================
+    // ₹10 PAYMENT GATEWAY LIVE TEST (PayU, Easebuzz, Paytm, Zaakpay)
+    // =========================================================================
+
+    sealed class GatewayCheckoutLaunch {
+        data class HtmlFormPost(val actionUrl: String, val params: Map<String, String>) : GatewayCheckoutLaunch()
+        data class DirectUrl(
+            val url: String,
+            val sessionId: String = "",
+            val authToken: String = ""
+        ) : GatewayCheckoutLaunch()
+        data class Error(val message: String) : GatewayCheckoutLaunch()
+    }
+
+    suspend fun initiateGatewayTestTransaction(
+        gatewayKey: PaymentGatewayKey,
+        txnid: String,
+        trackId: String,
+        invoiceNo: String
+    ): Result<Unit> {
+        return try {
+            val gwLabel = gatewayKey.displayName
+            val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
+            val paymentPayload = hashMapOf<String, Any>(
+                "txnid" to txnid,
+                "transactionId" to txnid,
+                "trackId" to trackId,
+                "trackingId" to trackId,
+                "invoiceNo" to invoiceNo,
+                "receiptNo" to invoiceNo,
+                "customerName" to "Operator Test",
+                "mobileNumber" to "7208749934",
+                "mobile" to "7208749934",
+                "userId" to "OPERATOR_TEST",
+                "email" to "support@oneclickinternetbroadbandservices.com",
+                "customerAddress" to "Kalyan East, Maharashtra - 421306",
+                "planType" to "OneClick Gateway Test ₹10",
+                "planName" to "OneClick Gateway Test ₹10",
+                "speedOrValidity" to "Gateway Test ₹10",
+                "amount" to 10.0,
+                "paymentMethod" to gwLabel,
+                "paymentMode" to gwLabel,
+                "gateway" to gwLabel,
+                "status" to "In Process",
+                "paymentStatus" to "In Process",
+                "utr" to "",
+                "utrId" to "",
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "billCategory" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "operatorId" to "oneclicknet",
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("payments").document(txnid)
+                .set(paymentPayload, SetOptions.merge())
+                .await()
+
+            val logPayload = hashMapOf<String, Any>(
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "gateway" to gwLabel,
+                "paymentMethod" to gwLabel,
+                "status" to "In Process",
+                "utr" to "",
+                "utrId" to "",
+                "trackId" to trackId,
+                "invoiceNo" to invoiceNo,
+                "txnid" to txnid,
+                "amount" to 10.0,
+                "userId" to "OPERATOR_TEST",
+                "customerName" to "Operator Test",
+                "mobileNumber" to "7208749934",
+                "email" to "support@oneclickinternetbroadbandservices.com",
+                "action" to "gateway_test_initiated",
+                "intent" to "Gateway Test ₹10",
+                "fieldName" to "$gwLabel Live Test ₹10",
+                "typedText" to "Initiated $gwLabel ₹10 Live Test • $trackId • $invoiceNo",
+                "isTyping" to false,
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("customer_logs").add(logPayload).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to initiate gateway test transaction", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGatewayCheckoutSession(
+        gatewayKey: PaymentGatewayKey,
+        txnid: String,
+        trackId: String
+    ): GatewayCheckoutLaunch = withContext(Dispatchers.IO) {
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val baseUrl = "https://oneclickinternetbroadbandservices.com"
+        try {
+            when (gatewayKey) {
+                PaymentGatewayKey.PAYU -> {
+                    val reqJson = JSONObject().apply {
+                        put("txnid", txnid)
+                        put("amount", 10)
+                        put("productinfo", "OneClick Gateway Test ₹10")
+                        put("firstname", "Operator Test")
+                        put("email", "support@oneclickinternetbroadbandservices.com")
+                        put("phone", "7208749934")
+                        put("surl", "$baseUrl/api/payu/callback")
+                        put("furl", "$baseUrl/api/payu/callback")
+                        put("udf1", "OPERATOR_TEST")
+                        put("udf2", "7208749934")
+                        put("udf3", "gateway_test")
+                        put("udf4", "1")
+                        put("udf5", trackId)
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/payu/create-hash")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "PayU create-hash failed (HTTP ${resp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        val actionUrl = obj.optString("actionUrl")
+                        val paramsObj = obj.optJSONObject("params")
+                        if (actionUrl.isBlank() || paramsObj == null) {
+                            return@withContext GatewayCheckoutLaunch.Error("Incomplete PayU hash payload from server.")
+                        }
+                        val paramsMap = linkedMapOf<String, String>()
+                        val keys = paramsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            paramsMap[k] = paramsObj.optString(k)
+                        }
+                        GatewayCheckoutLaunch.HtmlFormPost(actionUrl = actionUrl, params = paramsMap)
+                    }
+                }
+
+                PaymentGatewayKey.ZAAKPAY -> {
+                    val reqJson = JSONObject().apply {
+                        put("orderId", txnid)
+                        put("amount", "10.00")
+                        put("amountPaise", 1000)
+                        put("currency", "INR")
+                        put("buyerEmail", "support@oneclickinternetbroadbandservices.com")
+                        put("buyerPhoneNumber", "7208749934")
+                        put("buyerFirstName", "Operator")
+                        put("buyerLastName", "Test")
+                        put("productDescription", "OneClick Gateway Test ₹10")
+                        put("returnUrl", "$baseUrl/api/zaakpay/callback")
+                        put("udf1", "OPERATOR_TEST")
+                        put("udf2", "7208749934")
+                        put("udf3", "gateway_test")
+                        put("udf4", "1")
+                        put("udf5", trackId)
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/zaakpay/create-checkout")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Zaakpay checkout failed (HTTP ${resp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        val actionUrl = obj.optString("actionUrl")
+                        val paramsObj = obj.optJSONObject("params")
+                        if (actionUrl.isBlank() || paramsObj == null) {
+                            return@withContext GatewayCheckoutLaunch.Error("Incomplete Zaakpay checkout payload.")
+                        }
+                        val paramsMap = linkedMapOf<String, String>()
+                        val keys = paramsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            paramsMap[k] = paramsObj.optString(k)
+                        }
+                        GatewayCheckoutLaunch.HtmlFormPost(actionUrl = actionUrl, params = paramsMap)
+                    }
+                }
+
+                PaymentGatewayKey.PAYTM -> {
+                    val authJson = JSONObject().apply {
+                        put("mobile", "7208749934")
+                        put("userId", "OPERATOR_TEST")
+                    }
+                    val authReq = Request.Builder()
+                        .url("$baseUrl/api/auth/customer-session")
+                        .post(authJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    val authToken = notifyHttpClient.newCall(authReq).execute().use { authResp ->
+                        val bodyStr = authResp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        if (!authResp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Paytm auth session failed (HTTP ${authResp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        obj.optString("authToken")
+                    }
+                    if (authToken.isBlank()) {
+                        return@withContext GatewayCheckoutLaunch.Error("Empty authToken from customer-session")
+                    }
+
+                    val sessJson = JSONObject().apply {
+                        put("paymentType", "gateway_test")
+                        put("planId", "gateway-test-10")
+                        put("planName", "OneClick Gateway Test ₹10")
+                        put("speedMbps", 0)
+                        put("months", 1)
+                        put("planValidity", "Gateway Test ₹10")
+                        put("amount", 10)
+                        put("customerUserId", "OPERATOR_TEST")
+                        put("customerName", "Operator Test")
+                        put("customerMobile", "7208749934")
+                        put("trackId", trackId)
+                        put("txnid", txnid)
+                        put("source", "Mobile App (OneClickAdmin_Sync)")
+                    }
+                    val sessReq = Request.Builder()
+                        .url("$baseUrl/api/paytm/create-session")
+                        .addHeader("Authorization", "Bearer $authToken")
+                        .post(sessJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(sessReq).execute().use { sessResp ->
+                        val bodyStr = sessResp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        val sessionObj = obj?.optJSONObject("session")
+                        val paytmUrl = sessionObj?.optString("paytmLinkUrl")?.ifBlank { obj.optString("paytmLinkUrl") }
+                            ?: obj?.optString("paytmLinkUrl").orEmpty()
+                        val sessionId = sessionObj?.optString("sessionId")?.ifBlank { obj.optString("sessionId") }
+                            ?: obj?.optString("sessionId").orEmpty()
+                        if (!sessResp.isSuccessful || obj == null || !obj.optBoolean("ok", false) || paytmUrl.isBlank()) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Paytm session creation failed (HTTP ${sessResp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        GatewayCheckoutLaunch.DirectUrl(
+                            url = paytmUrl,
+                            sessionId = sessionId,
+                            authToken = authToken
+                        )
+                    }
+                }
+
+                PaymentGatewayKey.EASEBUZZ -> {
+                    val reqJson = JSONObject().apply {
+                        put("txnid", txnid)
+                        put("amount", "10.00")
+                        put("productinfo", "OneClick Gateway Test ₹10")
+                        put("firstname", "Operator Test")
+                        put("email", "support@oneclickinternetbroadbandservices.com")
+                        put("phone", "7208749934")
+                        put("udf1", "OPERATOR_TEST")
+                        put("udf5", trackId)
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/easebuzz/create-checkout")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        val payUrl = obj?.optString("paymentUrl")
+                            ?.ifBlank { obj.optString("url") }
+                            ?.ifBlank { obj.optString("redirectUrl") }
+                            .orEmpty()
+                        if (!resp.isSuccessful || payUrl.isBlank()) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Easebuzz checkout endpoint is not configured on backend (HTTP ${resp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        GatewayCheckoutLaunch.DirectUrl(url = payUrl)
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "createGatewayCheckoutSession error", e)
+            GatewayCheckoutLaunch.Error(e.localizedMessage ?: "Network error contacting gateway backend.")
+        }
+    }
+
+    fun observePaymentTransactionDoc(txnid: String): Flow<TransactionItem?> = callbackFlow {
+        val listener = db.collection("payments").document(txnid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) return@addSnapshotListener
+                if (snap != null && snap.exists()) {
+                    trySend(mapDocumentToTransaction(snap, "payments"))
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun pollPaytmSessionStatus(sessionId: String, authToken: String): Pair<String, String>? =
+        withContext(Dispatchers.IO) {
+            if (sessionId.isBlank() || authToken.isBlank()) return@withContext null
+            try {
+                val req = Request.Builder()
+                    .url("https://oneclickinternetbroadbandservices.com/api/paytm/session/${Uri.encode(sessionId)}")
+                    .addHeader("Authorization", "Bearer $authToken")
+                    .get()
+                    .build()
+                notifyHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                        ?: return@withContext null
+                    val sess = obj.optJSONObject("session")
+                    val rawStatus = (sess?.optString("status") ?: obj.optString("status")).lowercase(Locale.ROOT)
+                    val utr = (sess?.optString("utr")?.ifBlank { sess.optString("bankTxnId") } ?: sessionId)
+                    when {
+                        rawStatus in listOf("paid", "success", "completed") -> "Paid" to utr
+                        rawStatus.contains("fail") || rawStatus == "expired" -> "Failed" to utr
+                        else -> null
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun finalizeGatewayTestAttempt(
+        txnid: String,
+        trackId: String,
+        invoiceNo: String,
+        gatewayDisplay: String,
+        status: String,
+        utr: String,
+        note: String = ""
+    ): Result<TransactionItem> {
+        return try {
+            val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
+            val finalUtr = utr.trim().ifBlank { txnid }
+            val updatePayload = hashMapOf<String, Any>(
+                "status" to status,
+                "paymentStatus" to status,
+                "utr" to finalUtr,
+                "utrId" to finalUtr,
+                "bankUtr" to finalUtr,
+                "gateway" to gatewayDisplay,
+                "paymentMethod" to gatewayDisplay,
+                "paymentMode" to gatewayDisplay,
+                "invoiceNo" to invoiceNo,
+                "receiptNo" to invoiceNo,
+                "trackId" to trackId,
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "billCategory" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "description" to (note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("payments").document(txnid)
+                .set(updatePayload, SetOptions.merge())
+                .await()
+
+            val actionName = when {
+                status.equals("Paid", ignoreCase = true) -> "gateway_test_paid"
+                status.equals("Failed", ignoreCase = true) -> "gateway_test_failed"
+                else -> "gateway_test_updated"
+            }
+            val logPayload = hashMapOf<String, Any>(
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "gateway" to gatewayDisplay,
+                "paymentMethod" to gatewayDisplay,
+                "status" to status,
+                "utr" to finalUtr,
+                "utrId" to finalUtr,
+                "trackId" to trackId,
+                "invoiceNo" to invoiceNo,
+                "txnid" to txnid,
+                "amount" to 10.0,
+                "userId" to "OPERATOR_TEST",
+                "customerName" to "Operator Test",
+                "mobileNumber" to "7208749934",
+                "email" to "support@oneclickinternetbroadbandservices.com",
+                "action" to actionName,
+                "intent" to "Gateway Test ₹10",
+                "fieldName" to "$gatewayDisplay Live Test ₹10",
+                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $invoiceNo",
+                "isTyping" to false,
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("customer_logs").add(logPayload).await()
+
+            Result.success(
+                TransactionItem(
+                    id = txnid,
+                    collection = "payments",
+                    customerName = "Operator Test",
+                    mobileNumber = "7208749934",
+                    userId = "OPERATOR_TEST",
+                    customerAddress = "Kalyan East, Maharashtra - 421306",
+                    planType = "OneClick Gateway Test ₹10",
+                    description = note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" },
+                    speedOrValidity = "Gateway Test ₹10",
+                    validityDays = 0,
+                    amount = 10.0,
+                    paymentMethod = gatewayDisplay,
+                    utrId = finalUtr,
+                    invoiceNo = invoiceNo,
+                    timestamp = Timestamp.now(),
+                    status = status,
+                    paymentStatus = status,
+                    operatorId = "oneclicknet",
+                    billCategory = "Gateway Test ₹10",
+                    isCustomBill = false,
+                    isTest = true,
+                    gateway = gatewayDisplay,
+                    trackId = trackId,
+                    source = sourceLabel
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to finalize gateway test attempt", e)
+            Result.failure(e)
+        }
     }
 }

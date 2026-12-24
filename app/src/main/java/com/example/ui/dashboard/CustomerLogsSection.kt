@@ -91,7 +91,18 @@ fun LazyListScope.customerLogsItems(
 
     // Quick Filter Chips
     item(key = "logs_filter_chips") {
-        val filters = listOf("All Logs", "Typing Leads", "Book ₹300", "Renew", "IPTV", "Login", "Complaint")
+        val filters = listOf(
+            "All Logs",
+            "🧪 TEST ₹10",
+            "Website",
+            "Mobile App",
+            "Typing Leads",
+            "Book ₹300",
+            "Renew",
+            "IPTV",
+            "Login",
+            "Complaint"
+        )
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -132,10 +143,17 @@ fun LazyListScope.customerLogsItems(
             log.mobileNumber.contains(searchQuery, ignoreCase = true) ||
             log.locationArea.contains(searchQuery, ignoreCase = true) ||
             log.typedText.contains(searchQuery, ignoreCase = true) ||
+            log.gateway.contains(searchQuery, ignoreCase = true) ||
+            log.trackId.contains(searchQuery, ignoreCase = true) ||
+            log.invoiceNo.contains(searchQuery, ignoreCase = true) ||
+            log.utr.contains(searchQuery, ignoreCase = true) ||
             log.intent.badgeText.contains(searchQuery, ignoreCase = true) ||
             log.sourceBadge.contains(searchQuery, ignoreCase = true)
 
         val matchesChip = when (logFilter) {
+            "🧪 TEST ₹10" -> log.isTestPaymentLog
+            "Website" -> !log.isFiberApp
+            "Mobile App" -> log.isFiberApp
             "Typing Leads" -> log.isTypingLead
             "Book ₹300" -> log.intent == CustomerLogIntent.BOOK_300
             "Renew" -> log.intent == CustomerLogIntent.RENEW_PLAN
@@ -238,6 +256,7 @@ private fun CustomerLogCard(log: CustomerLogItem) {
     val sourceFg = if (log.isFiberApp) Color(0xFFFB923C) else Color(0xFF93C5FD)
 
     val (intentBg, intentFg) = when (log.intent) {
+        CustomerLogIntent.GATEWAY_TEST -> Color(0xFF0C4A6E) to Color(0xFF38BDF8)
         CustomerLogIntent.BOOK_300 -> Color(0xFF064E3B) to Color(0xFF34D399)
         CustomerLogIntent.RENEW_PLAN -> Color(0xFF451A03) to Color(0xFFFBBF24)
         CustomerLogIntent.IPTV -> Color(0xFF3B0764) to Color(0xFFD8B4FE)
@@ -375,6 +394,24 @@ private fun CustomerLogCard(log: CustomerLogItem) {
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (log.gateway.isNotBlank() || log.trackId.isNotBlank() || log.invoiceNo.isNotBlank() || log.utr.isNotBlank() || log.status.isNotBlank()) {
+                        val metaParts = buildList {
+                            if (log.gateway.isNotBlank()) add("Gateway: ${log.gateway}")
+                            if (log.status.isNotBlank()) add("Status: ${log.status}")
+                            if (log.trackId.isNotBlank()) add("Track: ${log.trackId}")
+                            if (log.invoiceNo.isNotBlank()) add(log.invoiceNo)
+                            if (log.utr.isNotBlank()) add("UTR: ${log.utr}")
+                        }
+                        if (metaParts.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = metaParts.joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                 }
             }
 

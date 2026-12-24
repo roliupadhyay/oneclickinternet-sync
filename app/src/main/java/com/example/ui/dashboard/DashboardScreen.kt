@@ -132,6 +132,8 @@ fun DashboardScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showCustomBillDialog by remember { mutableStateOf(false) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
+    var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
+    var activeGatewayTestRequest by remember { mutableStateOf<GatewayTestLaunchRequest?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
     var newAlertMessage by remember { mutableStateOf<String?>(null) }
     var markAsPaidTarget by remember { mutableStateOf<TransactionItem?>(null) }
@@ -446,12 +448,20 @@ fun DashboardScreen(
                 item.mobileNumber.contains(searchQuery, ignoreCase = true) ||
                 item.utrId.contains(searchQuery, ignoreCase = true) ||
                 item.userId.contains(searchQuery, ignoreCase = true) ||
-                item.technicianName.contains(searchQuery, ignoreCase = true)
+                item.technicianName.contains(searchQuery, ignoreCase = true) ||
+                item.trackId.contains(searchQuery, ignoreCase = true) ||
+                item.invoiceNo.contains(searchQuery, ignoreCase = true) ||
+                item.gateway.contains(searchQuery, ignoreCase = true) ||
+                item.sourceBadgeLabel.contains(searchQuery, ignoreCase = true)
 
             val matchesTab = classifyTransactionTab(item) == selectedFilter
 
             val matchesMode = when (selectedMode) {
-                "PayU" -> item.paymentMethod.contains("PayU", ignoreCase = true)
+                "🧪 TEST ₹10" -> item.isTestPayment
+                "PayU" -> item.paymentMethod.contains("PayU", ignoreCase = true) || item.gateway.contains("PayU", ignoreCase = true)
+                "Easebuzz" -> item.paymentMethod.contains("Easebuzz", ignoreCase = true) || item.gateway.contains("Easebuzz", ignoreCase = true)
+                "Paytm" -> item.paymentMethod.contains("Paytm", ignoreCase = true) || item.gateway.contains("Paytm", ignoreCase = true)
+                "Zaakpay" -> item.paymentMethod.contains("Zaakpay", ignoreCase = true) || item.gateway.contains("Zaakpay", ignoreCase = true)
                 "PhonePe" -> item.paymentMethod.contains("PhonePe", ignoreCase = true)
                 "UPI" -> item.paymentMethod.contains("UPI", ignoreCase = true)
                 "Cash" -> item.paymentMethod.contains("Cash", ignoreCase = true)
@@ -594,6 +604,38 @@ fun DashboardScreen(
             onDeleteNotice = { noticeId -> repository.deleteNotice(noticeId) },
             onDeleteNoticesByIds = { ids -> repository.deleteNoticesByIds(ids) },
             onDeleteAllNotices = { repository.deleteAllNotices() }
+        )
+        return
+    }
+
+    if (activeGatewayTestRequest != null) {
+        InAppPaymentScreen(
+            request = activeGatewayTestRequest!!,
+            repository = repository,
+            onCompleted = { savedTx ->
+                activeGatewayTestRequest = null
+                activeSection = "payments"
+                selectedFilter = classifyTransactionTab(savedTx)
+                previewInvoiceItem = savedTx
+                Toast.makeText(
+                    context,
+                    "${savedTx.paymentMethod} ₹10 Test (${savedTx.status}) • Opening invoice ${savedTx.displayInvoiceNo}",
+                    Toast.LENGTH_LONG
+                ).show()
+            },
+            onDismissKeepPending = {
+                val req = activeGatewayTestRequest
+                activeGatewayTestRequest = null
+                activeSection = "payments"
+                selectedFilter = "In Process"
+                if (req != null) {
+                    Toast.makeText(
+                        context,
+                        "${req.gatewayKey.displayName} test (${req.trackId}) kept in In Process",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         )
         return
     }
@@ -1387,6 +1429,27 @@ fun DashboardScreen(
                 )
             }
 
+            // Dedicated ₹10 Payment Gateway Live Test Card
+            item(key = "gateway_live_test_card") {
+                GatewayLiveTestCard(
+                    config = paymentGatewaysConfig,
+                    isSynced = paymentGatewaysSynced,
+                    selectedGateway = selectedTestGateway,
+                    onSelectGateway = { selectedTestGateway = it },
+                    onStartLiveTest = { gw ->
+                        val randTrack = (10000..99999).random()
+                        val randInv = System.currentTimeMillis().toString().takeLast(6)
+                        val randTxn = "OCTST${System.currentTimeMillis()}${(100..999).random()}"
+                        activeGatewayTestRequest = GatewayTestLaunchRequest(
+                            gatewayKey = gw,
+                            txnid = randTxn,
+                            trackId = "TEST/$randTrack",
+                            invoiceNo = "OCF-TEST-$randInv"
+                        )
+                    }
+                )
+            }
+
             // Standalone Bilingual Alert / Plan Offer Pop-Up Creator Button
             item(key = "bilingual_notice_creator_entry") {
                 val activeCount = remember(notices) { notices.count { it.active } }
@@ -1677,7 +1740,7 @@ fun DashboardScreen(
 
             // Payment Mode Selection Chips
             item {
-                val modes = listOf("All Modes", "PayU", "UPI", "Cash", "PhonePe")
+                val modes = listOf("All Modes", "🧪 TEST ₹10", "PayU", "Easebuzz", "Paytm", "Zaakpay", "UPI", "Cash", "PhonePe")
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -2229,6 +2292,54 @@ fun TransactionCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val srcBg = if (item.isMobileAppSource) Color(0xFF431407) else Color(0xFF1E3A8A)
+                        val srcFg = if (item.isMobileAppSource) Color(0xFFFB923C) else Color(0xFF93C5FD)
+                        Surface(
+                            color = srcBg,
+                            shape = RoundedCornerShape(6.dp),
+                            modifier = Modifier.testTag("txn_source_badge_${item.id}")
+                        ) {
+                            Text(
+                                text = item.sourceBadgeLabel,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = srcFg,
+                                maxLines = 1
+                            )
+                        }
+                        if (item.isTestPayment) {
+                            Surface(
+                                color = Color(0xFF0C4A6E),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.testTag("txn_test_badge_${item.id}")
+                            ) {
+                                Text(
+                                    text = "🧪 TEST ₹10",
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF38BDF8),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (item.trackId.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Track: ${item.trackId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {

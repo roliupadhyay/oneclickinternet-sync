@@ -24,6 +24,9 @@ data class TransactionItem(
     val operatorId: String = "oneclicknet",
     val billCategory: String = "",
     val isCustomBill: Boolean = false,
+    val isTest: Boolean = false,
+    val gateway: String = "",
+    val trackId: String = "",
     val source: String = "AdminSync",
     val technicianStatus: String = "",
     val technicianName: String = "",
@@ -37,6 +40,21 @@ data class TransactionItem(
     val isTicket: Boolean get() = collection == "tickets"
     val isIptvActivation: Boolean get() = collection == "iptv_activations" || planType.contains("iptv", ignoreCase = true) || billCategory.contains("iptv", ignoreCase = true)
     val isBookingOrTicket: Boolean get() = collection == "bookings" || collection == "tickets"
+
+    val isTestPayment: Boolean
+        get() = isTest ||
+            billCategory.contains("test", ignoreCase = true) ||
+            invoiceNo.startsWith("OCF-TEST-", ignoreCase = true) ||
+            trackId.startsWith("TEST/", ignoreCase = true)
+
+    val isMobileAppSource: Boolean
+        get() {
+            val s = source.trim().lowercase(Locale.ROOT)
+            return s.contains("adminsync") || s.contains("mobile") || s.contains("android") || s.contains("fiber")
+        }
+
+    val sourceBadgeLabel: String
+        get() = if (isMobileAppSource) "📱 Mobile App" else "🌐 Website"
 
     val isPaid: Boolean
         get() {

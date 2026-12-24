@@ -3,6 +3,7 @@ package com.example.data.model
 import com.google.firebase.Timestamp
 
 enum class CustomerLogIntent(val badgeText: String, val filterKey: String) {
+    GATEWAY_TEST("🧪 TEST ₹10", "TEST ₹10"),
     BOOK_300("🆕 Book ₹300", "Book ₹300"),
     RENEW_PLAN("⚡ Renew Plan", "Renew"),
     IPTV("📺 IPTV", "IPTV"),
@@ -14,6 +15,13 @@ enum class CustomerLogIntent(val badgeText: String, val filterKey: String) {
 data class CustomerLogItem(
     val id: String = "",
     val sourceRaw: String = "Website",
+    val isTest: Boolean = false,
+    val category: String = "",
+    val gateway: String = "",
+    val status: String = "",
+    val utr: String = "",
+    val trackId: String = "",
+    val invoiceNo: String = "",
     val customerName: String = "",
     val userId: String = "",
     val mobileNumber: String = "",
@@ -28,15 +36,23 @@ data class CustomerLogItem(
     val isFiberApp: Boolean
         get() {
             val s = sourceRaw.lowercase()
-            return s.contains("fiber") || s.contains("app") || s.contains("android") ||
-                s.contains("mobile") || s.contains("oneclicknetapp")
+            return s.contains("adminsync") || s.contains("fiber") || s.contains("app") ||
+                s.contains("android") || s.contains("mobile") || s.contains("oneclicknetapp")
         }
 
+    val isTestPaymentLog: Boolean
+        get() = isTest ||
+            category.contains("test", ignoreCase = true) ||
+            intentRaw.contains("test", ignoreCase = true) ||
+            trackId.startsWith("TEST/", ignoreCase = true) ||
+            typedText.contains("Gateway Test", ignoreCase = true)
+
     val sourceBadge: String
-        get() = if (isFiberApp) "Fiber App" else "Website"
+        get() = if (isFiberApp) "📱 Mobile App" else "🌐 Website"
 
     val intent: CustomerLogIntent
         get() {
+            if (isTestPaymentLog) return CustomerLogIntent.GATEWAY_TEST
             val combined = "$intentRaw $actionRaw $fieldName $typedText".lowercase()
             return when {
                 combined.contains("book") || combined.contains("300") ||

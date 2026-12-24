@@ -178,18 +178,39 @@ fun InvoicePreviewDialog(
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            color = if (item.isPaid) InvoicePaidBg else InvoicePendingBg,
-                            border = BorderStroke(1.dp, if (item.isPaid) InvoicePaidBorder else InvoicePendingBorder),
-                            shape = RoundedCornerShape(10.dp)
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT),
-                                color = if (item.isPaid) InvoicePaidText else InvoicePendingText,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                            Surface(
+                                color = if (item.isPaid) InvoicePaidBg else InvoicePendingBg,
+                                border = BorderStroke(1.dp, if (item.isPaid) InvoicePaidBorder else InvoicePendingBorder),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT),
+                                    color = if (item.isPaid) InvoicePaidText else InvoicePendingText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                            if (item.isTestPayment) {
+                                Surface(
+                                    color = Color(0xFFE0F2FE),
+                                    border = BorderStroke(1.dp, InvoiceSkyAccent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("invoice_test_payment_badge")
+                                ) {
+                                    Text(
+                                        text = "TEST PAYMENT",
+                                        color = InvoiceSkyAccent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -468,7 +489,7 @@ fun InvoicePreviewDialog(
                         ) {
                             Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Print A4", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("Print Invoice", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
 
                         Button(
@@ -498,13 +519,13 @@ fun InvoicePreviewDialog(
                             ),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1.15f)
+                                .weight(1.25f)
                                 .defaultMinSize(minHeight = 48.dp)
                                 .testTag("invoice_download_pdf_button")
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("A4 PDF", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text("Download PDF", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
 
                         Button(

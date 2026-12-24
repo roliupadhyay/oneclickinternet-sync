@@ -319,6 +319,34 @@ object InvoicePdfHelper {
             badgeTextPaint
         )
 
+        if (item.isTestPayment) {
+            val testLabel = "TEST PAYMENT"
+            val testTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_ACCENT_BLUE
+                textSize = 9.2f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            }
+            val testW = testTextPaint.measureText(testLabel) + 22f
+            val testRect = RectF(badgeRect.left - 8f - testW, y - 16f, badgeRect.left - 8f, y + 6f)
+            val testFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.parseColor("#E0F2FE")
+                style = Paint.Style.FILL
+            }
+            val testStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_ACCENT_BLUE
+                style = Paint.Style.STROKE
+                strokeWidth = 1.0f
+            }
+            canvas.drawRoundRect(testRect, 11f, 11f, testFill)
+            canvas.drawRoundRect(testRect, 11f, 11f, testStroke)
+            canvas.drawText(
+                testLabel,
+                testRect.left + (testRect.width() - testTextPaint.measureText(testLabel)) / 2f,
+                testRect.centerY() + 3.2f,
+                testTextPaint
+            )
+        }
+
         // 2. TWO-COLUMN SECTION: BILLED TO (Left) & INVOICE DETAILS (Right)
         y += 16f
         val colGap = 14f

@@ -165,10 +165,10 @@
             </div>
 
             <!-- Primary Portal Mode Tabs -->
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button id="portalTabPayments" onclick="setPortalTab('payments')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-1.5 transition min-h-[48px]">
                     <span>💰</span>
-                    <span class="truncate">Payments & UTR</span>
+                    <span class="truncate">Payments &amp; UTR</span>
                 </button>
                 <button id="portalTabCustomers" onclick="setPortalTab('customers')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]">
                     <span>👥</span>
@@ -177,8 +177,13 @@
                 </button>
                 <button id="portalTabRequests" onclick="setPortalTab('requests')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]">
                     <span>🛎️</span>
-                    <span class="truncate">Requests & Activity</span>
+                    <span class="truncate">Requests &amp; Activity</span>
                     <span id="pendingRequestsBadge" class="hidden bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">0</span>
+                </button>
+                <button id="portalTabLogs" onclick="setPortalTab('logs')" class="px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]">
+                    <span>📜</span>
+                    <span class="truncate">Logs</span>
+                    <span id="logsCountBadge" class="hidden bg-emerald-500 text-slate-950 text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">0</span>
                 </button>
             </div>
 
@@ -199,6 +204,32 @@
                     <span class="shrink-0 bg-blue-500/15 text-blue-300 border border-blue-500/30 px-3 py-1.5 rounded-xl text-[11px] font-bold">Manage →</span>
                 </button>
 
+                <!-- Dedicated ₹10 Payment Gateway Live Test Card -->
+                <div class="bg-slate-900 border border-cyan-500/45 rounded-2xl p-4 shadow-lg space-y-3">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <h2 class="text-sm sm:text-base font-bold text-slate-100">🧪 ₹10 Payment Gateway Live Test</h2>
+                            <p class="text-[11px] text-slate-400 mt-0.5">Live ₹10.00 checkout • <span class="font-mono text-cyan-300">OPERATOR_TEST</span> • <span class="font-mono text-slate-300">7208749934</span></p>
+                        </div>
+                        <span class="shrink-0 px-2.5 py-1 rounded-full text-[10px] font-extrabold bg-cyan-500/15 text-cyan-300 border border-cyan-500/35">₹10.00 LIVE</span>
+                    </div>
+
+                    <div id="gwLiveTestSelector" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <!-- Rendered dynamically from paymentGatewayState -->
+                    </div>
+
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-0.5">
+                        <div class="text-[11px] text-slate-400">
+                            Generates <b class="text-slate-200 font-mono">TEST/XXXXX</b> &amp; auto-opens <b class="text-cyan-300 font-mono">OCF-TEST-XXXXXX</b> PDF receipt
+                        </div>
+                        <button type="button" id="gwLiveTestBtn" onclick="startWebsiteGatewayTest()" class="w-full sm:w-auto bg-cyan-600 hover:bg-cyan-500 active:bg-cyan-700 disabled:opacity-50 text-white font-bold px-4 py-3 rounded-xl text-xs sm:text-sm shadow-lg shadow-cyan-600/25 transition min-h-[48px] shrink-0">
+                            ⚡ Test ₹10 Payment Now
+                        </button>
+                    </div>
+
+                    <div id="gwLiveTestStatusBox" class="hidden rounded-xl p-3 text-xs border space-y-2"></div>
+                </div>
+
                 <!-- Standalone Bilingual Alert / Plan Offer Pop-Up Creator Button -->
                 <button type="button" onclick="openNoticeCreatorScreen()" class="w-full text-left bg-gradient-to-r from-amber-500/20 via-slate-900 to-slate-900 hover:from-amber-500/30 border border-amber-500/45 rounded-2xl p-3.5 shadow-lg flex items-center justify-between gap-3 transition active:scale-[0.99] min-h-[68px]">
                     <div class="flex items-center gap-3 min-w-0">
@@ -216,14 +247,24 @@
 
                 <!-- Search Input -->
                 <div class="w-full">
-                    <input type="text" id="searchInput" oninput="renderFeed()" placeholder="Search Name, Mobile, UTR, Service, or User ID..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+                    <input type="text" id="searchInput" oninput="renderFeed()" placeholder="Search Name, Mobile, UTR, Service, Source, or User ID..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <!-- Status Tabs (All | Paid | In Process | Failed | Unpaid) -->
+                <div class="grid grid-cols-5 gap-1.5">
+                    <button type="button" onclick="setPaymentStatusFilter('All')" class="pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-blue-600 text-white min-h-[44px]" data-pay-status="All">All (<span id="statusCntAll">0</span>)</button>
+                    <button type="button" onclick="setPaymentStatusFilter('Paid')" class="pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-slate-900 border border-slate-800 text-emerald-300 min-h-[44px]" data-pay-status="Paid">✅ Paid (<span id="statusCntPaid">0</span>)</button>
+                    <button type="button" onclick="setPaymentStatusFilter('In Process')" class="pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-slate-900 border border-slate-800 text-amber-300 min-h-[44px]" data-pay-status="In Process">⏳ Process (<span id="statusCntProcess">0</span>)</button>
+                    <button type="button" onclick="setPaymentStatusFilter('Failed')" class="pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-slate-900 border border-slate-800 text-red-300 min-h-[44px]" data-pay-status="Failed">❌ Failed (<span id="statusCntFailed">0</span>)</button>
+                    <button type="button" onclick="setPaymentStatusFilter('Unpaid')" class="pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-pay-status="Unpaid">📋 Unpaid (<span id="statusCntUnpaid">0</span>)</button>
                 </div>
 
                 <!-- Category Filter Selection -->
                 <div class="space-y-2">
                     <div class="flex items-center space-x-2 overflow-x-auto no-scrollbar pb-0.5">
                         <button onclick="setFilter('All')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 text-white" data-filter="All">All Activities</button>
-                        <button onclick="setFilter('payments')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="payments">Payments & UTR</button>
+                        <button onclick="setFilter('test_10')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-cyan-500/40 text-cyan-300" data-filter="test_10">🧪 TEST ₹10</button>
+                        <button onclick="setFilter('payments')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="payments">Payments &amp; UTR</button>
                         <button onclick="setFilter('bookings')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="bookings">₹300 Bookings</button>
                         <button onclick="setFilter('renewals')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="renewals">Renewals</button>
                         <button onclick="setFilter('iptv_activations')" class="filter-btn shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300" data-filter="iptv_activations">📺 IPTV</button>
@@ -353,6 +394,50 @@
                         <span class="text-[11px] text-emerald-400 flex items-center shrink-0"><span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse mr-1.5"></span> bookings • customers • partial_leads</span>
                     </div>
                     <div id="customerEntriesFeed" class="space-y-3"></div>
+                </div>
+            </div>
+
+            <!-- LIVE LOGS SECTION (customer_logs + Gateway ₹10 Test Logs) -->
+            <div id="logsSection" class="hidden space-y-4">
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 sm:gap-4">
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">Total Logs</p>
+                        <h3 id="logsTotalCount" class="text-lg sm:text-xl font-bold mt-1 text-blue-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">🧪 TEST ₹10</p>
+                        <h3 id="logsTestCount" class="text-lg sm:text-xl font-bold mt-1 text-cyan-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">🌐 Website</p>
+                        <h3 id="logsWebsiteCount" class="text-lg sm:text-xl font-bold mt-1 text-sky-400">0</h3>
+                    </div>
+                    <div class="bg-slate-900 border border-slate-800 p-3.5 rounded-2xl">
+                        <p class="text-[11px] text-slate-400 font-medium truncate">📱 Mobile App</p>
+                        <h3 id="logsAppCount" class="text-lg sm:text-xl font-bold mt-1 text-orange-400">0</h3>
+                    </div>
+                </div>
+
+                <div class="w-full">
+                    <input type="text" id="logsSearchInput" oninput="renderCustomerLogs()" placeholder="Search User ID, Mobile, Track ID, UTR, Gateway, Source, Typed text..." class="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-xs sm:text-sm focus:outline-none focus:border-blue-500">
+                </div>
+
+                <div class="flex items-center space-x-2 overflow-x-auto no-scrollbar pb-0.5">
+                    <button type="button" onclick="setLogFilter('All Logs')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 text-white min-h-[44px]" data-log-filter="All Logs">All Logs</button>
+                    <button type="button" onclick="setLogFilter('TEST_10')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-cyan-500/40 text-cyan-300 min-h-[44px]" data-log-filter="TEST_10">🧪 TEST ₹10</button>
+                    <button type="button" onclick="setLogFilter('Website')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-log-filter="Website">🌐 Website</button>
+                    <button type="button" onclick="setLogFilter('Mobile App')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-log-filter="Mobile App">📱 Mobile App</button>
+                    <button type="button" onclick="setLogFilter('Typing Leads')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-log-filter="Typing Leads">Typing Leads</button>
+                    <button type="button" onclick="setLogFilter('Book ₹300')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-log-filter="Book ₹300">Book ₹300</button>
+                    <button type="button" onclick="setLogFilter('Renew')" class="log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]" data-log-filter="Renew">Renew</button>
+                </div>
+
+                <div class="space-y-2.5">
+                    <div class="flex justify-between items-center gap-2">
+                        <h2 id="customerLogsHeading" class="text-xs font-bold uppercase tracking-wider text-slate-400">Live Visitor &amp; Gateway Logs (0)</h2>
+                        <span class="text-[11px] text-emerald-400 flex items-center shrink-0"><span class="w-2 h-2 bg-emerald-500 rounded-full animate-pulse mr-1.5"></span> customer_logs Live</span>
+                    </div>
+                    <div id="customerLogsFeed" class="space-y-2.5"></div>
                 </div>
             </div>
         </main>
@@ -894,7 +979,7 @@
             <div id="invoicePrintArea" class="bg-white text-[#0F172A] p-4 sm:p-6 space-y-4"></div>
             <div class="bg-slate-50 border-t border-slate-200 px-4 py-3 flex flex-wrap items-center justify-end gap-2">
                 <button type="button" onclick="printInvoice()" class="flex-1 sm:flex-none bg-white hover:bg-slate-100 text-[#0F172A] border border-slate-300 px-4 py-2.5 rounded-xl text-xs font-bold min-h-[44px]">
-                    🖨️ Print
+                    🖨️ Print Invoice
                 </button>
                 <button type="button" id="invoiceDownloadBtn" onclick="downloadCurrentInvoicePdf()" class="flex-1 sm:flex-none bg-[#0284C7] hover:bg-sky-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold min-h-[44px]">
                     ⬇️ Download PDF
@@ -926,10 +1011,17 @@
         let allCustomerEntries = [];
         let allServiceRequests = [];
         let allCustomerActivities = [];
+        let allCustomerLogs = [];
         let currentFilter = 'All';
+        let currentPaymentStatusFilter = 'All';
         let currentPortalTab = 'payments';
         let currentEntryFilter = 'All';
         let currentRequestFilter = 'All';
+        let currentLogFilter = 'All Logs';
+        let selectedTestGateway = 'payu';
+        let activeGatewayTestState = null;
+        let activeGatewayWatchUnsub = null;
+        let activePaytmPollTimer = null;
         let listenersInitialized = false;
 
         function escapeHtml(value) {
@@ -1171,16 +1263,49 @@
                 : `Rupees ${rWords} Only`;
         }
 
+        function getSourceBadgeInfo(rawSource) {
+            const s = String(rawSource || '').trim().toLowerCase();
+            const isMobile = s.includes('adminsync') || s.includes('mobile app') || s.includes('mobile') || s.includes('android') || s.includes('fiber');
+            return {
+                isMobile,
+                label: isMobile ? '📱 Mobile App' : '🌐 Website',
+                cls: isMobile
+                    ? 'bg-orange-500/15 text-orange-300 border border-orange-500/30'
+                    : 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+            };
+        }
+
+        function isTestTx(t) {
+            if (!t) return false;
+            return t.isTest === true ||
+                String(t.billCategory || '').toLowerCase().includes('test') ||
+                String(t.invoiceNo || '').toUpperCase().startsWith('OCF-TEST-') ||
+                String(t.trackId || '').toUpperCase().startsWith('TEST/');
+        }
+
+        function classifyTxStatusWeb(t) {
+            const s = String(t.paymentStatus || t.status || '').trim().toLowerCase();
+            if (['paid', 'active', 'success', 'completed', 'verified', 'installed & active'].includes(s)) return 'Paid';
+            if (s === 'failed' || s === 'cancelled' || s.includes('fail')) return 'Failed';
+            if (s === 'unpaid') return 'Unpaid';
+            return 'In Process';
+        }
+
         function normalizeDoc(doc, col) {
             const d = doc.data() || {};
             const amountVal = Number(String(d.amount ?? d.price ?? d.total ?? (col === 'bookings' ? 300 : 0)).replace(/[^0-9.]/g, '')) || 0;
             const rawValDays = d.validityDays ?? d.validity ?? 0;
             const validityDays = Number(String(rawValDays).replace(/[^0-9]/g, '')) || 0;
-            const isCustomBill = d.isCustomBill === true || String(d.billCategory || d.category || '').toLowerCase().includes('custom');
+            const cat = String(d.billCategory || d.category || '').trim();
+            const isCustomBill = d.isCustomBill === true || cat.toLowerCase().includes('custom');
+            const invNo = String(d.invoiceNo || d.receiptNo || d.billNo || '').trim();
+            const trackId = String(d.trackId || d.trackingId || d.udf5 || '').trim();
+            const isTest = d.isTest === true || cat.toLowerCase().includes('test') || invNo.toUpperCase().startsWith('OCF-TEST-') || trackId.toUpperCase().startsWith('TEST/');
             return {
                 id: doc.id,
                 collection: col,
-                invoiceNo: d.invoiceNo || d.receiptNo || d.billNo || '',
+                invoiceNo: invNo,
+                trackId: trackId,
                 customerName: d.customerName || d.name || d.fullName || d.userName || 'Customer',
                 mobileNumber: d.mobileNumber || d.mobile || d.phone || d.phoneNumber || '',
                 userId: d.userId || d.customerId || d.uid || d.id || doc.id,
@@ -1189,14 +1314,17 @@
                 speedOrValidity: d.speedOrValidity || d.speed || d.validityLabel || '',
                 validityDays: validityDays,
                 amount: amountVal,
-                paymentMethod: d.paymentMethod || d.paymentMode || d.method || (col === 'tickets' ? 'Support' : col === 'iptv_activations' ? 'One IPTV' : 'UPI'),
+                paymentMethod: d.gateway || d.paymentMethod || d.paymentMode || d.method || (col === 'tickets' ? 'Support' : col === 'iptv_activations' ? 'One IPTV' : 'UPI'),
+                gateway: String(d.gateway || d.paymentGateway || d.paymentMethod || '').trim(),
                 utrId: String(d.bankUtr || d.bank_ref_num || d.bankRefNum || d.bankRefNo || d.utr || d.utrId || d.utrNumber || d.bankTxnId || d.BANKTXNID || d.rrn || d.easepayid || d.mihpayid || d.transactionId || d.txnId || d.referenceId || d.refId || '').trim(),
                 timestamp: d.timestamp || d.createdAt || d.updatedAt || d.date || null,
                 status: d.status || d.activationStatus || d.iptvStatus || d.bookingStatus || d.ticketStatus || d.paymentStatus || d.accountStatus || 'Pending',
                 paymentStatus: d.paymentStatus || d.activationStatus || d.status || 'Pending',
                 description: d.description || d.details || d.message || d.notes || d.note || d.stbNumber || d.macAddress || d.deviceMac || '',
-                billCategory: d.billCategory || d.category || '',
+                billCategory: cat,
                 isCustomBill: isCustomBill,
+                isTest: isTest,
+                source: String(d.source || d.platform || (col === 'iptv_activations' ? 'OneClick Fiber App' : 'Website')).trim(),
                 technicianStatus: String(d.technicianStatus || d.techStatus || '').trim(),
                 technicianName: String(d.technicianName || d.assignedTechnician || d.techName || '').trim(),
                 technicianPhone: String(d.technicianPhone || d.assignedTechnicianPhone || d.techPhone || '').trim(),
@@ -1282,9 +1410,11 @@
             const payBtn = document.getElementById('portalTabPayments');
             const custBtn = document.getElementById('portalTabCustomers');
             const reqBtn = document.getElementById('portalTabRequests');
+            const logBtn = document.getElementById('portalTabLogs');
             const paySec = document.getElementById('paymentsSection');
             const custSec = document.getElementById('customersSection');
             const reqSec = document.getElementById('requestsSection');
+            const logSec = document.getElementById('logsSection');
 
             const activeCls = 'px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-blue-600 text-white shadow-lg shadow-blue-600/25 flex items-center justify-center gap-1.5 transition min-h-[48px]';
             const inactiveCls = 'px-2.5 sm:px-3.5 py-3 rounded-2xl text-[11px] sm:text-sm font-bold bg-slate-900 border border-slate-800 text-slate-300 flex items-center justify-center gap-1.5 transition min-h-[48px]';
@@ -1292,9 +1422,11 @@
             paySec.classList.add('hidden');
             custSec.classList.add('hidden');
             reqSec.classList.add('hidden');
+            if (logSec) logSec.classList.add('hidden');
             payBtn.className = inactiveCls;
             custBtn.className = inactiveCls;
             reqBtn.className = inactiveCls;
+            if (logBtn) logBtn.className = inactiveCls;
 
             if (tab === 'customers') {
                 custSec.classList.remove('hidden');
@@ -1304,6 +1436,10 @@
                 reqSec.classList.remove('hidden');
                 reqBtn.className = activeCls;
                 renderRequestsAndActivity();
+            } else if (tab === 'logs' && logSec) {
+                logSec.classList.remove('hidden');
+                if (logBtn) logBtn.className = activeCls;
+                renderCustomerLogs();
             } else {
                 paySec.classList.remove('hidden');
                 payBtn.className = activeCls;
@@ -1981,6 +2117,20 @@
             }, err => {
                 console.error('Firestore error on app_config/payment_gateways:', err);
             });
+
+            // Real-time listener for customer_logs (Website & Mobile App + Gateway ₹10 Test Logs)
+            db.collection('customer_logs').onSnapshot(snapshot => {
+                const logs = [];
+                snapshot.forEach(doc => logs.push(normalizeCustomerLogWeb(doc)));
+                logs.sort((a, b) => getTxDate(b).getTime() - getTxDate(a).getTime());
+                allCustomerLogs = logs;
+                renderCustomerLogs();
+            }, err => {
+                console.error('Firestore error on customer_logs:', err);
+            });
+
+            renderGatewayLiveTestSelector();
+            handleWebsiteGatewayReturnParams();
         }
 
         const GW_META = [
@@ -2589,6 +2739,8 @@
                 }
             }
 
+            renderGatewayLiveTestSelector();
+
             const container = document.getElementById('gatewayManagerCards');
             if (!container) return;
             container.innerHTML = GW_META.map(g => {
@@ -2832,6 +2984,18 @@
             `;
         }
 
+        function setPaymentStatusFilter(statusTab) {
+            currentPaymentStatusFilter = statusTab;
+            document.querySelectorAll('.pay-status-btn').forEach(btn => {
+                const key = btn.getAttribute('data-pay-status');
+                const active = key === statusTab;
+                btn.className = active
+                    ? 'pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-blue-600 text-white shadow-md min-h-[44px]'
+                    : 'pay-status-btn px-2 py-2.5 rounded-xl text-[11px] font-bold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]';
+            });
+            renderFeed();
+        }
+
         function setFilter(filter) {
             currentFilter = filter;
             document.querySelectorAll('.filter-btn').forEach(btn => {
@@ -2845,23 +3009,52 @@
         }
 
         function renderFeed() {
-            const search = document.getElementById('searchInput').value.toLowerCase();
+            const search = (document.getElementById('searchInput')?.value || '').toLowerCase();
             const feed = document.getElementById('transactionFeed');
 
+            let paidCnt = 0, procCnt = 0, failCnt = 0, unpaidCnt = 0;
+            allTransactions.forEach(t => {
+                const cat = classifyTxStatusWeb(t);
+                if (cat === 'Paid') paidCnt++;
+                else if (cat === 'Failed') failCnt++;
+                else if (cat === 'Unpaid') unpaidCnt++;
+                else procCnt++;
+            });
+            const sAll = document.getElementById('statusCntAll');
+            const sPaid = document.getElementById('statusCntPaid');
+            const sProc = document.getElementById('statusCntProcess');
+            const sFail = document.getElementById('statusCntFailed');
+            const sUnp = document.getElementById('statusCntUnpaid');
+            if (sAll) sAll.innerText = String(allTransactions.length);
+            if (sPaid) sPaid.innerText = String(paidCnt);
+            if (sProc) sProc.innerText = String(procCnt);
+            if (sFail) sFail.innerText = String(failCnt);
+            if (sUnp) sUnp.innerText = String(unpaidCnt);
+
             const filtered = allTransactions.filter(t => {
+                const srcInfo = getSourceBadgeInfo(t.source);
                 const matchesSearch = !search ||
                     t.customerName.toLowerCase().includes(search) ||
                     t.mobileNumber.toLowerCase().includes(search) ||
                     t.utrId.toLowerCase().includes(search) ||
                     t.userId.toLowerCase().includes(search) ||
-                    t.planType.toLowerCase().includes(search);
+                    t.planType.toLowerCase().includes(search) ||
+                    t.paymentMethod.toLowerCase().includes(search) ||
+                    srcInfo.label.toLowerCase().includes(search);
 
                 let matchesTab = true;
-                if (currentFilter !== 'All') {
+                if (currentFilter === 'test_10') {
+                    matchesTab = isTestTx(t);
+                } else if (currentFilter !== 'All') {
                     matchesTab = t.collection === currentFilter;
                 }
 
-                return matchesSearch && matchesTab;
+                let matchesStatus = true;
+                if (currentPaymentStatusFilter !== 'All') {
+                    matchesStatus = classifyTxStatusWeb(t) === currentPaymentStatusFilter;
+                }
+
+                return matchesSearch && matchesTab && matchesStatus;
             });
 
             document.getElementById('feedHeading').innerText = `Live Activity & Alert Feed (${filtered.length})`;
@@ -2873,22 +3066,34 @@
 
             feed.innerHTML = filtered.map(t => {
                 const paid = isTxPaid(t);
+                const statusCat = classifyTxStatusWeb(t);
+                const testBadge = isTestTx(t)
+                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">🧪 TEST ₹10</span>`
+                    : '';
+                const srcInfo = getSourceBadgeInfo(t.source);
+                const srcPill = `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${srcInfo.cls}">${srcInfo.label}</span>`;
+                const statusPillCls = statusCat === 'Paid'
+                    ? 'bg-emerald-500/15 text-emerald-400'
+                    : (statusCat === 'Failed' ? 'bg-red-500/15 text-red-400' : 'bg-amber-500/15 text-amber-400');
+
                 const invNo = getInvoiceNo(t);
                 const safeId = escapeHtml(t.id);
                 const safeCol = escapeHtml(t.collection);
                 const isWorkflowItem = t.collection === 'bookings' || t.collection === 'tickets';
                 const dateStr = getTxDate(t).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
                 return `
-                    <div class="bg-slate-900 border border-slate-800 p-3.5 sm:p-4 rounded-2xl flex flex-col gap-2.5">
+                    <div class="bg-slate-900 border ${isTestTx(t) ? 'border-cyan-500/40' : 'border-slate-800'} p-3.5 sm:p-4 rounded-2xl flex flex-col gap-2.5">
                         <div class="flex items-start justify-between gap-2">
                             <div class="min-w-0">
                                 <div class="flex items-center flex-wrap gap-1.5">
                                     <span class="font-bold text-sm text-slate-100 truncate">${escapeHtml(t.customerName)}</span>
-                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${paid ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}">${escapeHtml(t.status)}</span>
+                                    <span class="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${statusPillCls}">${escapeHtml(t.status)}</span>
+                                    ${testBadge}
+                                    ${srcPill}
                                     <span class="text-[10px] bg-slate-800 px-2 py-0.5 rounded text-sky-400 font-mono uppercase">${t.isCustomBill ? 'CUSTOM BILL' : escapeHtml(t.collection)}</span>
                                 </div>
                                 <div class="text-xs text-slate-400 mt-1 space-y-0.5">
-                                    <div>Mob: <b class="text-slate-200">${escapeHtml(t.mobileNumber || '-')}</b> • ID: <b class="text-slate-200">${escapeHtml(t.userId)}</b></div>
+                                    <div>Mob: <b class="text-slate-200">${escapeHtml(t.mobileNumber || '-')}</b> • ID: <b class="text-slate-200">${escapeHtml(t.userId)}</b>${t.trackId ? ` • Track: <b class="text-cyan-300 font-mono">${escapeHtml(t.trackId)}</b>` : ''}</div>
                                     <div class="text-sky-400 font-semibold">${escapeHtml(t.planType)}</div>
                                     ${t.description ? `<div class="text-slate-300 italic">${escapeHtml(t.description)}</div>` : ''}
                                 </div>
@@ -2896,7 +3101,7 @@
                             <div class="text-right shrink-0">
                                 <div class="text-lg font-bold text-slate-100">₹${Number(t.amount || 0).toLocaleString('en-IN')}</div>
                                 <div class="text-[11px] text-orange-400 font-semibold">${escapeHtml(t.paymentMethod)}</div>
-                                <div class="text-[10px] text-slate-400 max-w-[130px] truncate">${escapeHtml(t.utrId || invNo)}</div>
+                                <div class="text-[10px] text-slate-400 max-w-[140px] truncate">${escapeHtml(t.utrId || invNo)}</div>
                             </div>
                         </div>
                         <div class="flex items-center justify-between border-t border-slate-800 pt-2.5 gap-2 flex-wrap">
@@ -2907,12 +3112,646 @@
                                 </button>
                                 ${!paid && t.collection !== 'customers' && t.collection !== 'tickets' ? `
                                     <button type="button" data-v-col="${safeCol}" data-v-id="${safeId}" onclick="verifyUtr(this.getAttribute('data-v-col'), this.getAttribute('data-v-id'))" class="bg-blue-600 hover:bg-blue-500 text-white px-3.5 py-2 rounded-xl text-xs font-semibold shadow-md min-h-[40px]">
-                                        Verify & Mark Paid
+                                        Verify &amp; Mark Paid
                                     </button>
                                 ` : ''}
                             </div>
                         </div>
                         ${isWorkflowItem ? buildTechAndOtpHtml(t.collection, t.id, t) : ''}
+                    </div>
+                `;
+            }).join('');
+        }
+
+        // =====================================================================
+        // ₹10 PAYMENT GATEWAY LIVE TEST (Website Portal) + LOGS TAB
+        // =====================================================================
+        const TEST_GATEWAYS = [
+            { key: 'payu', label: 'PayU', sub: 'hash + callback' },
+            { key: 'easebuzz', label: 'Easebuzz', sub: 'checkout API' },
+            { key: 'paytm', label: 'Paytm', sub: 'session link' },
+            { key: 'zaakpay', label: 'Zaakpay', sub: 'checksum POST' }
+        ];
+
+        function getGatewayApiBase() {
+            return window.location.hostname.includes('oneclickinternetbroadbandservices.com')
+                ? ''
+                : 'https://oneclickinternetbroadbandservices.com';
+        }
+
+        function selectTestGateway(key) {
+            selectedTestGateway = key;
+            renderGatewayLiveTestSelector();
+        }
+
+        function renderGatewayLiveTestSelector() {
+            const container = document.getElementById('gwLiveTestSelector');
+            if (!container) return;
+            container.innerHTML = TEST_GATEWAYS.map(gw => {
+                const st = paymentGatewayState[gw.key] || { enabled: true };
+                const active = selectedTestGateway === gw.key;
+                return `
+                    <button type="button" onclick="selectTestGateway('${gw.key}')" class="text-left p-2.5 rounded-xl border transition min-h-[56px] ${active ? 'bg-cyan-500/20 border-cyan-400 shadow-md shadow-cyan-500/15' : 'bg-slate-950/70 border-slate-800 hover:border-slate-700'}">
+                        <div class="flex items-center justify-between gap-1">
+                            <span class="text-xs font-bold ${active ? 'text-cyan-200' : 'text-slate-100'}">${escapeHtml(gw.label)}</span>
+                            <span class="text-[9px] font-extrabold px-1.5 py-0.5 rounded ${st.enabled ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'}">${st.enabled ? 'ON' : 'HIDDEN'}</span>
+                        </div>
+                        <div class="text-[10px] text-slate-400 mt-0.5 truncate">${escapeHtml(gw.sub)}</div>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function showGatewayTestStatus(kind, htmlBody) {
+            const box = document.getElementById('gwLiveTestStatusBox');
+            if (!box) return;
+            const cls = kind === 'ok'
+                ? 'rounded-xl p-3 text-xs border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 space-y-2'
+                : kind === 'err'
+                    ? 'rounded-xl p-3 text-xs border border-red-500/40 bg-red-500/10 text-red-200 space-y-2'
+                    : 'rounded-xl p-3 text-xs border border-cyan-500/40 bg-cyan-500/10 text-cyan-100 space-y-2';
+            box.className = cls;
+            box.innerHTML = htmlBody;
+            box.classList.remove('hidden');
+        }
+
+        function buildHtmlAutoSubmitForm(actionUrl, params) {
+            const inputs = Object.entries(params || {}).map(([k, v]) =>
+                `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(String(v ?? ''))}">`
+            ).join('\n');
+            return `<!doctype html><html><body style="background:#0f172a;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;text-align:center;"><div><h3>Redirecting to Payment Gateway...</h3><p>Please complete your ₹10.00 test payment.</p><form id="gwForm" method="POST" action="${escapeHtml(actionUrl)}">${inputs}</form><script>document.getElementById('gwForm').submit();<\/script></div></body></html>`;
+        }
+
+        async function writeGatewayTestCustomerLog(entry) {
+            try {
+                await db.collection('customer_logs').add({
+                    isTest: true,
+                    category: 'Gateway Test ₹10',
+                    source: 'Website',
+                    platform: 'Website',
+                    gateway: entry.gateway || '',
+                    paymentMethod: entry.gateway || '',
+                    status: entry.status || 'In Process',
+                    utr: entry.utr || '',
+                    utrId: entry.utr || '',
+                    trackId: entry.trackId || '',
+                    invoiceNo: entry.invoiceNo || '',
+                    txnid: entry.txnid || '',
+                    amount: 10,
+                    userId: 'OPERATOR_TEST',
+                    customerName: 'Operator Test',
+                    mobileNumber: '7208749934',
+                    email: 'support@oneclickinternetbroadbandservices.com',
+                    action: entry.action || 'gateway_test',
+                    intent: 'Gateway Test ₹10',
+                    fieldName: `${entry.gateway || 'Gateway'} Live Test ₹10`,
+                    typedText: entry.typedText || `${entry.gateway} ₹10 Test • ${entry.status} • Track: ${entry.trackId}`,
+                    isTyping: false,
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+            } catch (e) {
+                console.warn('customer_logs write warning:', e);
+            }
+        }
+
+        function stopGatewayTestWatchers() {
+            if (activeGatewayWatchUnsub) {
+                try { activeGatewayWatchUnsub(); } catch (_) {}
+                activeGatewayWatchUnsub = null;
+            }
+            if (activePaytmPollTimer) {
+                clearInterval(activePaytmPollTimer);
+                activePaytmPollTimer = null;
+            }
+        }
+
+        function buildTestTxForModal(txnid, trackId, invoiceNo, gwLabel, status, utr, note) {
+            return {
+                id: txnid,
+                collection: 'payments',
+                invoiceNo: invoiceNo,
+                trackId: trackId,
+                customerName: 'Operator Test',
+                mobileNumber: '7208749934',
+                userId: 'OPERATOR_TEST',
+                customerAddress: 'Kalyan East, Maharashtra - 421306',
+                planType: 'OneClick Gateway Test ₹10',
+                description: note || `${gwLabel} Gateway Live Test (${trackId})`,
+                speedOrValidity: 'Gateway Test ₹10',
+                validityDays: 0,
+                amount: 10,
+                paymentMethod: gwLabel,
+                gateway: gwLabel,
+                utrId: utr || txnid,
+                timestamp: new Date(),
+                status: status,
+                paymentStatus: status,
+                billCategory: 'Gateway Test ₹10',
+                isCustomBill: false,
+                isTest: true,
+                source: 'Website'
+            };
+        }
+
+        function watchGatewayTestCompletion(txnid, trackId, invoiceNo, gwLabel) {
+            stopGatewayTestWatchers();
+            let completed = false;
+            activeGatewayWatchUnsub = db.collection('payments').doc(txnid).onSnapshot(async (snap) => {
+                if (!snap.exists || completed) return;
+                const d = snap.data() || {};
+                const rawSt = String(d.payment_status || d.paymentStatus || d.status || '').trim();
+                const lower = rawSt.toLowerCase();
+                const realUtr = String(d.bank_ref_num || d.bankRefNum || d.utr || d.utrId || d.mihpayid || d.bankTxnId || d.BANKTXNID || '').trim();
+
+                if (['paid', 'success', 'completed', 'verified'].includes(lower) || d.hash_verified === true) {
+                    completed = true;
+                    stopGatewayTestWatchers();
+                    await db.collection('payments').doc(txnid).set({
+                        status: 'Paid',
+                        paymentStatus: 'Paid',
+                        utr: realUtr || d.mihpayid || txnid,
+                        utrId: realUtr || d.mihpayid || txnid,
+                        isTest: true,
+                        category: 'Gateway Test ₹10',
+                        billCategory: 'Gateway Test ₹10',
+                        source: 'Website',
+                        gateway: gwLabel,
+                        invoiceNo: invoiceNo
+                    }, { merge: true }).catch(() => {});
+
+                    await writeGatewayTestCustomerLog({
+                        gateway: gwLabel,
+                        status: 'Paid',
+                        utr: realUtr || d.mihpayid || txnid,
+                        trackId,
+                        invoiceNo,
+                        txnid,
+                        action: 'gateway_test_paid',
+                        typedText: `${gwLabel} ₹10 Test PAID • UTR: ${realUtr || d.mihpayid || txnid} • ${invoiceNo}`
+                    });
+
+                    const modalTx = buildTestTxForModal(txnid, trackId, invoiceNo, gwLabel, 'Paid', realUtr || d.mihpayid || txnid);
+                    window.__lastWebsiteTestTx = modalTx;
+                    showGatewayTestStatus('ok', `
+                        <div class="font-bold">✅ ₹10 ${escapeHtml(gwLabel)} Test Payment Verified (PAID)</div>
+                        <div>Track: <b class="font-mono">${escapeHtml(trackId)}</b> • Invoice: <b class="font-mono">${escapeHtml(invoiceNo)}</b> • UTR: <b class="font-mono">${escapeHtml(realUtr || d.mihpayid || txnid)}</b></div>
+                        <button type="button" onclick="openInvoiceModal(window.__lastWebsiteTestTx)" class="bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 rounded-lg font-bold text-[11px]">📄 View Test Bill PDF (${escapeHtml(invoiceNo)})</button>
+                    `);
+                    openInvoiceModal(modalTx);
+                } else if (lower.includes('fail') || lower === 'cancelled') {
+                    completed = true;
+                    stopGatewayTestWatchers();
+                    await writeGatewayTestCustomerLog({
+                        gateway: gwLabel,
+                        status: 'Failed',
+                        utr: realUtr,
+                        trackId,
+                        invoiceNo,
+                        txnid,
+                        action: 'gateway_test_failed',
+                        typedText: `${gwLabel} ₹10 Test FAILED • Track: ${trackId}`
+                    });
+                    const modalTx = buildTestTxForModal(txnid, trackId, invoiceNo, gwLabel, 'Failed', realUtr || txnid, `${gwLabel} test failed or cancelled`);
+                    window.__lastWebsiteTestTx = modalTx;
+                    showGatewayTestStatus('err', `
+                        <div class="font-bold">❌ ₹10 ${escapeHtml(gwLabel)} Test Failed</div>
+                        <div>Saved to Firestore &amp; Logs with status <b>Failed</b> (${escapeHtml(trackId)}).</div>
+                    `);
+                }
+            });
+        }
+
+        async function startWebsiteGatewayTest() {
+            const btn = document.getElementById('gwLiveTestBtn');
+            const gwMeta = TEST_GATEWAYS.find(g => g.key === selectedTestGateway) || TEST_GATEWAYS[0];
+            const gwLabel = gwMeta.label;
+            const trackId = 'TEST/' + Math.floor(10000 + Math.random() * 90000);
+            const invoiceNo = 'OCF-TEST-' + String(Date.now()).slice(-6);
+            const txnid = 'OCTST' + Date.now() + Math.floor(100 + Math.random() * 900);
+            const apiBase = getGatewayApiBase();
+
+            // Open popup synchronously on user gesture so browsers never block it
+            const checkoutWin = window.open('', 'oneclickGatewayTestWin');
+            if (checkoutWin && checkoutWin.document) {
+                checkoutWin.document.write('<body style="background:#0f172a;color:#e2e8f0;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;">Connecting to ' + escapeHtml(gwLabel) + ' for ₹10.00 Live Test...</body>');
+            }
+
+            if (btn) {
+                btn.disabled = true;
+                btn.innerText = `Connecting ${gwLabel}...`;
+            }
+
+            try {
+                // Save initial In Process record in payments/{txnid} & customer_logs
+                await db.collection('payments').doc(txnid).set({
+                    txnid: txnid,
+                    transactionId: txnid,
+                    trackId: trackId,
+                    trackingId: trackId,
+                    invoiceNo: invoiceNo,
+                    receiptNo: invoiceNo,
+                    customerName: 'Operator Test',
+                    mobileNumber: '7208749934',
+                    mobile: '7208749934',
+                    userId: 'OPERATOR_TEST',
+                    email: 'support@oneclickinternetbroadbandservices.com',
+                    customerAddress: 'Kalyan East, Maharashtra - 421306',
+                    planType: 'OneClick Gateway Test ₹10',
+                    planName: 'OneClick Gateway Test ₹10',
+                    speedOrValidity: 'Gateway Test ₹10',
+                    amount: 10,
+                    paymentMethod: gwLabel,
+                    paymentMode: gwLabel,
+                    gateway: gwLabel,
+                    status: 'In Process',
+                    paymentStatus: 'In Process',
+                    utr: '',
+                    utrId: '',
+                    isTest: true,
+                    category: 'Gateway Test ₹10',
+                    billCategory: 'Gateway Test ₹10',
+                    source: 'Website',
+                    platform: 'Website',
+                    operatorId: 'oneclicknet',
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                    createdAt: firebase.firestore.FieldValue.serverTimestamp()
+                });
+
+                await writeGatewayTestCustomerLog({
+                    gateway: gwLabel,
+                    status: 'In Process',
+                    utr: '',
+                    trackId,
+                    invoiceNo,
+                    txnid,
+                    action: 'gateway_test_initiated',
+                    typedText: `Initiated ${gwLabel} ₹10 Live Test • ${trackId} • ${invoiceNo}`
+                });
+
+                watchGatewayTestCompletion(txnid, trackId, invoiceNo, gwLabel);
+
+                if (gwMeta.key === 'payu') {
+                    const res = await fetch(`${apiBase}/api/payu/create-hash`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            txnid,
+                            amount: 10,
+                            productinfo: 'OneClick Gateway Test ₹10',
+                            firstname: 'Operator Test',
+                            email: 'support@oneclickinternetbroadbandservices.com',
+                            phone: '7208749934',
+                            surl: 'https://oneclickinternetbroadbandservices.com/api/payu/callback',
+                            furl: 'https://oneclickinternetbroadbandservices.com/api/payu/callback',
+                            udf1: 'OPERATOR_TEST',
+                            udf2: '7208749934',
+                            udf3: 'gateway_test',
+                            udf4: '1',
+                            udf5: trackId
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data.ok || !data.actionUrl || !data.params) {
+                        throw new Error(data.error || data.message || `PayU create-hash failed (HTTP ${res.status})`);
+                    }
+                    const html = buildHtmlAutoSubmitForm(data.actionUrl, data.params);
+                    if (checkoutWin && checkoutWin.document) {
+                        checkoutWin.document.open();
+                        checkoutWin.document.write(html);
+                        checkoutWin.document.close();
+                    } else {
+                        document.open();
+                        document.write(html);
+                        document.close();
+                    }
+                } else if (gwMeta.key === 'zaakpay') {
+                    const res = await fetch(`${apiBase}/api/zaakpay/create-checkout`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            orderId: txnid,
+                            amount: '10.00',
+                            amountPaise: 1000,
+                            currency: 'INR',
+                            buyerEmail: 'support@oneclickinternetbroadbandservices.com',
+                            buyerPhoneNumber: '7208749934',
+                            buyerFirstName: 'Operator',
+                            buyerLastName: 'Test',
+                            productDescription: 'OneClick Gateway Test ₹10',
+                            returnUrl: 'https://oneclickinternetbroadbandservices.com/api/zaakpay/callback',
+                            udf1: 'OPERATOR_TEST',
+                            udf2: '7208749934',
+                            udf3: 'gateway_test',
+                            udf4: '1',
+                            udf5: trackId
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    if (!res.ok || !data.ok || !data.actionUrl || !data.params) {
+                        throw new Error(data.error || data.message || `Zaakpay checkout failed (HTTP ${res.status})`);
+                    }
+                    const html = buildHtmlAutoSubmitForm(data.actionUrl, data.params);
+                    if (checkoutWin && checkoutWin.document) {
+                        checkoutWin.document.open();
+                        checkoutWin.document.write(html);
+                        checkoutWin.document.close();
+                    } else {
+                        document.open();
+                        document.write(html);
+                        document.close();
+                    }
+                } else if (gwMeta.key === 'paytm') {
+                    const authRes = await fetch(`${apiBase}/api/auth/customer-session`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ mobile: '7208749934', userId: 'OPERATOR_TEST' })
+                    });
+                    const authData = await authRes.json().catch(() => ({}));
+                    if (!authRes.ok || !authData.ok || !authData.authToken) {
+                        throw new Error(authData.error || `Auth session failed (HTTP ${authRes.status})`);
+                    }
+                    const sessRes = await fetch(`${apiBase}/api/paytm/create-session`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Authorization': `Bearer ${authData.authToken}`
+                        },
+                        body: JSON.stringify({
+                            paymentType: 'gateway_test',
+                            planId: 'gateway-test-10',
+                            planName: 'OneClick Gateway Test ₹10',
+                            speedMbps: 0,
+                            months: 1,
+                            planValidity: 'Gateway Test ₹10',
+                            amount: 10,
+                            customerUserId: 'OPERATOR_TEST',
+                            customerName: 'Operator Test',
+                            customerMobile: '7208749934',
+                            trackId,
+                            txnid,
+                            source: 'Website'
+                        })
+                    });
+                    const sessData = await sessRes.json().catch(() => ({}));
+                    const paytmUrl = sessData?.session?.paytmLinkUrl || sessData?.paytmLinkUrl || '';
+                    const sessionId = sessData?.session?.sessionId || sessData?.sessionId || '';
+                    if (!sessRes.ok || !sessData.ok || !paytmUrl) {
+                        throw new Error(sessData.error || sessData.message || `Paytm create-session failed (HTTP ${sessRes.status})`);
+                    }
+                    if (checkoutWin) {
+                        checkoutWin.location.href = paytmUrl;
+                    } else {
+                        window.location.href = paytmUrl;
+                    }
+                    if (sessionId) {
+                        activePaytmPollTimer = setInterval(async () => {
+                            try {
+                                const pRes = await fetch(`${apiBase}/api/paytm/session/${encodeURIComponent(sessionId)}`, {
+                                    headers: { 'Authorization': `Bearer ${authData.authToken}` }
+                                });
+                                const pData = await pRes.json().catch(() => ({}));
+                                const pSt = String(pData?.session?.status || pData?.status || '').toLowerCase();
+                                if (['paid', 'success', 'completed'].includes(pSt)) {
+                                    const pUtr = String(pData?.session?.utr || pData?.session?.bankTxnId || sessionId);
+                                    await db.collection('payments').doc(txnid).set({
+                                        status: 'Paid',
+                                        paymentStatus: 'Paid',
+                                        utr: pUtr,
+                                        utrId: pUtr
+                                    }, { merge: true });
+                                } else if (pSt.includes('fail') || pSt === 'expired') {
+                                    await db.collection('payments').doc(txnid).set({
+                                        status: 'Failed',
+                                        paymentStatus: 'Failed'
+                                    }, { merge: true });
+                                }
+                            } catch (_) {}
+                        }, 3500);
+                    }
+                } else {
+                    // Easebuzz real backend endpoint check
+                    const res = await fetch(`${apiBase}/api/easebuzz/create-checkout`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            txnid,
+                            amount: '10.00',
+                            productinfo: 'OneClick Gateway Test ₹10',
+                            firstname: 'Operator Test',
+                            email: 'support@oneclickinternetbroadbandservices.com',
+                            phone: '7208749934',
+                            udf1: 'OPERATOR_TEST',
+                            udf5: trackId
+                        })
+                    });
+                    const data = await res.json().catch(() => ({}));
+                    const redirectUrl = data.paymentUrl || data.url || data.redirectUrl || '';
+                    if (!res.ok || !redirectUrl) {
+                        throw new Error(data.error || data.message || `Easebuzz server endpoint not configured (HTTP ${res.status})`);
+                    }
+                    if (checkoutWin) checkoutWin.location.href = redirectUrl;
+                    else window.location.href = redirectUrl;
+                }
+
+                showGatewayTestStatus('info', `
+                    <div class="font-bold">⏳ ${escapeHtml(gwLabel)} ₹10 Checkout Opened • Waiting for Bank Callback</div>
+                    <div>Track ID: <b class="font-mono">${escapeHtml(trackId)}</b> • Invoice: <b class="font-mono">${escapeHtml(invoiceNo)}</b> • TxnID: <b class="font-mono">${escapeHtml(txnid)}</b></div>
+                    <div class="text-[11px] text-slate-300">Once you complete or cancel payment in the gateway window, this portal detects the callback in real time and opens <b>${escapeHtml(invoiceNo)}</b>.</div>
+                `);
+            } catch (err) {
+                if (checkoutWin) {
+                    try { checkoutWin.close(); } catch (_) {}
+                }
+                stopGatewayTestWatchers();
+                const errMsg = err?.message || 'Gateway checkout error';
+                await db.collection('payments').doc(txnid).set({
+                    status: 'Failed',
+                    paymentStatus: 'Failed',
+                    description: errMsg
+                }, { merge: true }).catch(() => {});
+                await writeGatewayTestCustomerLog({
+                    gateway: gwLabel,
+                    status: 'Failed',
+                    utr: '',
+                    trackId,
+                    invoiceNo,
+                    txnid,
+                    action: 'gateway_test_failed',
+                    typedText: `${gwLabel} ₹10 Test Failed: ${errMsg}`
+                });
+                showGatewayTestStatus('err', `
+                    <div class="font-bold">❌ ${escapeHtml(gwLabel)} ₹10 Test Failed</div>
+                    <div>${escapeHtml(errMsg)}</div>
+                `);
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerText = '⚡ Test ₹10 Payment Now';
+                }
+            }
+        }
+
+        function handleWebsiteGatewayReturnParams() {
+            const params = new URLSearchParams(window.location.search || '');
+            const txnid = params.get('txnid') || params.get('orderId') || '';
+            const payStatus = params.get('payu_status') || params.get('payment') || params.get('status') || '';
+            if (!txnid || !txnid.startsWith('OCTST')) return;
+
+            const realUtr = params.get('utr') || params.get('mihpayid') || params.get('bank_ref_num') || txnid;
+            const lower = payStatus.toLowerCase();
+            const isPaid = ['success', 'paid', 'completed'].includes(lower) || params.get('verified') === '1';
+            const finalStatus = isPaid ? 'Paid' : 'Failed';
+
+            db.collection('payments').doc(txnid).get().then(async (snap) => {
+                const d = snap.exists ? (snap.data() || {}) : {};
+                const trackId = d.trackId || 'TEST/00000';
+                const invoiceNo = d.invoiceNo || ('OCF-TEST-' + txnid.slice(-6));
+                const gwLabel = d.gateway || d.paymentMethod || 'PayU';
+                await db.collection('payments').doc(txnid).set({
+                    status: finalStatus,
+                    paymentStatus: finalStatus,
+                    utr: realUtr,
+                    utrId: realUtr
+                }, { merge: true }).catch(() => {});
+
+                const modalTx = buildTestTxForModal(txnid, trackId, invoiceNo, gwLabel, finalStatus, realUtr);
+                window.__lastWebsiteTestTx = modalTx;
+                openInvoiceModal(modalTx);
+            }).catch(() => {});
+        }
+
+        function normalizeCustomerLogWeb(doc) {
+            const d = doc.data() || {};
+            const sourceRaw = String(d.source || d.platform || d.origin || d.channel || d.appSource || 'Website').trim();
+            const cat = String(d.category || d.intent || d.intentLabel || '').trim();
+            const typedText = String(d.typedText || d.liveTypedText || d.inputText || d.text || d.message || d.details || '').trim();
+            const actionRaw = String(d.action || d.event || d.type || '').trim();
+            const trackId = String(d.trackId || d.trackingId || '').trim();
+            const isTest = d.isTest === true || cat.toLowerCase().includes('test') || trackId.toUpperCase().startsWith('TEST/') || typedText.toLowerCase().includes('gateway test');
+            const mobile = String(d.mobileNumber || d.mobile || d.phone || '').trim();
+            return {
+                id: doc.id,
+                sourceRaw,
+                sourceInfo: getSourceBadgeInfo(sourceRaw),
+                isTest,
+                category: cat,
+                gateway: String(d.gateway || d.paymentMethod || '').trim(),
+                status: String(d.status || '').trim(),
+                utr: String(d.utr || d.utrId || '').trim(),
+                trackId,
+                invoiceNo: String(d.invoiceNo || '').trim(),
+                customerName: String(d.customerName || d.name || d.fullName || '').trim(),
+                userId: String(d.userId || d.customerId || d.uid || '').trim(),
+                mobileNumber: mobile,
+                locationArea: String(d.area || d.location || d.city || '').trim(),
+                intentRaw: cat,
+                actionRaw,
+                fieldName: String(d.fieldName || d.field || '').trim(),
+                typedText,
+                isTyping: d.isTyping === true || actionRaw.toLowerCase().includes('typ') || Boolean(typedText),
+                timestamp: d.timestamp || d.createdAt || null
+            };
+        }
+
+        function setLogFilter(filter) {
+            currentLogFilter = filter;
+            document.querySelectorAll('.log-filter-btn').forEach(btn => {
+                const active = btn.getAttribute('data-log-filter') === filter;
+                btn.className = active
+                    ? 'log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 text-white min-h-[44px]'
+                    : 'log-filter-btn shrink-0 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-slate-900 border border-slate-800 text-slate-300 min-h-[44px]';
+            });
+            renderCustomerLogs();
+        }
+
+        function renderCustomerLogs() {
+            const totalCnt = allCustomerLogs.length;
+            const testCnt = allCustomerLogs.filter(l => l.isTest).length;
+            const appCnt = allCustomerLogs.filter(l => l.sourceInfo.isMobile).length;
+            const webCnt = totalCnt - appCnt;
+
+            const setText = (id, v) => { const el = document.getElementById(id); if (el) el.innerText = String(v); };
+            setText('logsTotalCount', totalCnt);
+            setText('logsTestCount', testCnt);
+            setText('logsWebsiteCount', webCnt);
+            setText('logsAppCount', appCnt);
+
+            const badge = document.getElementById('logsCountBadge');
+            if (badge) {
+                if (totalCnt > 0) {
+                    badge.innerText = totalCnt > 99 ? '99+' : String(totalCnt);
+                    badge.classList.remove('hidden');
+                } else {
+                    badge.classList.add('hidden');
+                }
+            }
+
+            const search = (document.getElementById('logsSearchInput')?.value || '').toLowerCase();
+            const filtered = allCustomerLogs.filter(l => {
+                const matchesSearch = !search ||
+                    l.customerName.toLowerCase().includes(search) ||
+                    l.userId.toLowerCase().includes(search) ||
+                    l.mobileNumber.toLowerCase().includes(search) ||
+                    l.typedText.toLowerCase().includes(search) ||
+                    l.gateway.toLowerCase().includes(search) ||
+                    l.utr.toLowerCase().includes(search) ||
+                    l.trackId.toLowerCase().includes(search) ||
+                    l.sourceInfo.label.toLowerCase().includes(search);
+
+                let matchesChip = true;
+                if (currentLogFilter === 'TEST_10') matchesChip = l.isTest;
+                else if (currentLogFilter === 'Website') matchesChip = !l.sourceInfo.isMobile;
+                else if (currentLogFilter === 'Mobile App') matchesChip = l.sourceInfo.isMobile;
+                else if (currentLogFilter === 'Typing Leads') matchesChip = l.isTyping && !l.isTest;
+                else if (currentLogFilter === 'Book ₹300') matchesChip = `${l.intentRaw} ${l.actionRaw} ${l.typedText}`.toLowerCase().includes('book');
+                else if (currentLogFilter === 'Renew') matchesChip = `${l.intentRaw} ${l.actionRaw} ${l.typedText}`.toLowerCase().includes('renew');
+
+                return matchesSearch && matchesChip;
+            });
+
+            setText('customerLogsHeading', `Live Visitor & Gateway Logs (${filtered.length})`);
+            const feed = document.getElementById('customerLogsFeed');
+            if (!feed) return;
+            if (filtered.length === 0) {
+                feed.innerHTML = `<div class="bg-slate-900 border border-slate-800 p-8 rounded-2xl text-center text-slate-500 text-xs">No matching logs yet</div>`;
+                return;
+            }
+
+            feed.innerHTML = filtered.slice(0, 120).map(l => {
+                const dateStr = getTxDate(l).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                const identity = [l.customerName, l.userId, l.mobileNumber].filter(Boolean).join(' • ') || 'Guest Visitor';
+                const testBadge = l.isTest
+                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">🧪 TEST ₹10</span>`
+                    : '';
+                const stLower = l.status.toLowerCase();
+                const stBadge = l.status
+                    ? `<span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${stLower === 'paid' ? 'bg-emerald-500/20 text-emerald-300' : (stLower.includes('fail') ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/20 text-amber-300')}">${escapeHtml(l.status.toUpperCase())}</span>`
+                    : '';
+
+                return `
+                    <div class="bg-slate-900 border ${l.isTest ? 'border-cyan-500/40' : 'border-slate-800'} p-3.5 rounded-2xl space-y-2">
+                        <div class="flex items-center justify-between flex-wrap gap-1.5">
+                            <span class="text-[10px] font-mono text-slate-400">${escapeHtml(dateStr)}</span>
+                            <div class="flex items-center flex-wrap gap-1.5">
+                                <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${l.sourceInfo.cls}">${l.sourceInfo.label}</span>
+                                ${testBadge}
+                                ${stBadge}
+                            </div>
+                        </div>
+                        <div class="font-bold text-xs sm:text-sm text-slate-100">${escapeHtml(identity)}</div>
+                        ${(l.gateway || l.utr || l.trackId || l.invoiceNo) ? `
+                            <div class="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-300 bg-slate-950/60 border border-slate-800 rounded-xl px-3 py-2">
+                                ${l.gateway ? `<span>Gateway: <b class="text-cyan-300">${escapeHtml(l.gateway)}</b></span>` : ''}
+                                ${l.trackId ? `<span>Track: <b class="font-mono text-slate-100">${escapeHtml(l.trackId)}</b></span>` : ''}
+                                ${l.invoiceNo ? `<span>Invoice: <b class="font-mono text-slate-100">${escapeHtml(l.invoiceNo)}</b></span>` : ''}
+                                ${l.utr ? `<span>UTR: <b class="font-mono text-emerald-300">${escapeHtml(l.utr)}</b></span>` : ''}
+                            </div>
+                        ` : ''}
+                        <div class="bg-slate-800/70 rounded-xl p-2.5 text-xs">
+                            <div class="text-[10px] font-bold text-sky-400">${escapeHtml(l.fieldName || l.category || l.actionRaw || 'Activity')}</div>
+                            <div class="text-slate-100 font-medium mt-0.5">${escapeHtml(l.typedText || l.actionRaw || l.intentRaw || 'Event recorded')}</div>
+                        </div>
                     </div>
                 `;
             }).join('');
@@ -3266,7 +4105,10 @@
                     </div>
                     <div class="text-right">
                         <div class="text-[10px] font-bold uppercase tracking-wider text-[#0284C7] mb-1">Standard A4 Official Receipt</div>
-                        <span class="inline-block px-3 py-1 rounded-full text-xs font-extrabold border ${paid ? 'bg-emerald-50 text-emerald-700 border-emerald-400' : 'bg-amber-50 text-amber-700 border-amber-400'}">${paid ? 'PAID' : escapeHtml(String(t.status || 'PENDING').toUpperCase())}</span>
+                        <div class="flex items-center justify-end flex-wrap gap-1.5">
+                            ${isTestTx(t) ? `<span class="inline-block px-2.5 py-1 rounded-full text-[10px] font-extrabold border bg-sky-50 text-[#0284C7] border-sky-400">TEST PAYMENT</span>` : ''}
+                            <span class="inline-block px-3 py-1 rounded-full text-xs font-extrabold border ${paid ? 'bg-emerald-50 text-emerald-700 border-emerald-400' : 'bg-amber-50 text-amber-700 border-amber-400'}">${paid ? 'PAID' : escapeHtml(String(t.status || 'PENDING').toUpperCase())}</span>
+                        </div>
                     </div>
                 </div>
 
@@ -3447,6 +4289,15 @@
             doc.text('TAX / SERVICE INVOICE', 14, 45);
 
             const badgeText = paid ? 'PAID' : String(t.status || 'PENDING').toUpperCase();
+            if (isTestTx(t)) {
+                doc.setFillColor(224, 242, 254);
+                doc.setDrawColor(2, 132, 199);
+                doc.roundedRect(130, 39, 34, 8.5, 4, 4, 'FD');
+                doc.setTextColor(2, 132, 199);
+                doc.setFontSize(8);
+                doc.setFont('helvetica', 'bold');
+                doc.text('TEST PAYMENT', 147, 44.7, { align: 'center' });
+            }
             doc.setFillColor(paid ? 236 : 255, paid ? 253 : 251, paid ? 245 : 235);
             doc.setDrawColor(paid ? 16 : 245, paid ? 185 : 158, paid ? 129 : 11);
             doc.roundedRect(168, 39, 28, 8.5, 4, 4, 'FD');
