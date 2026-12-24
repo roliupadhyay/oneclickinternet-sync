@@ -521,7 +521,7 @@ object InvoicePdfHelper {
             y += 13f
         }
 
-        // 5. AUTHORISED SIGNATORY & FOOTER (Anchored neatly near bottom of A4 page)
+        // 5. AUTHORISED SIGNATORY & CORPORATE ROUND STAMP
         val sigSectionTop = PAGE_HEIGHT - 138f
         val sigBoxWidth = 190f
         val sigBoxLeft = PAGE_WIDTH - MARGIN - sigBoxWidth
@@ -536,6 +536,11 @@ object InvoicePdfHelper {
         canvas.drawText("• All broadband plans carry No Extra GST.", MARGIN, sigSectionTop + 29f, declPaint)
         canvas.drawText("• Support: +91 7208749934 (Kalyan East)", MARGIN, sigSectionTop + 42f, declPaint)
         canvas.drawText("• Portal: oneclickinternetbroadbandservices.com", MARGIN, sigSectionTop + 55f, declPaint)
+
+        // Authentic Double-Ring Corporate Round Stamp to the left of Signatory Box
+        val stampCenterX = sigBoxLeft - 44f
+        val stampCenterY = sigSectionTop + 33f
+        drawCorporateStamp(canvas, stampCenterX, stampCenterY, 34f)
 
         // Right side: Authorised Signatory Block
         val sigRect = RectF(sigBoxLeft, sigSectionTop, PAGE_WIDTH - MARGIN, sigSectionTop + 66f)
@@ -873,5 +878,57 @@ object InvoicePdfHelper {
         }
         if (current.isNotEmpty()) lines.add(current)
         return lines
+    }
+
+    private fun drawCorporateStamp(canvas: Canvas, centerX: Float, centerY: Float, radius: Float) {
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0284C7")
+            style = Paint.Style.STROKE
+        }
+        ringPaint.strokeWidth = 1.6f
+        canvas.drawCircle(centerX, centerY, radius, ringPaint)
+        ringPaint.strokeWidth = 0.9f
+        canvas.drawCircle(centerX, centerY, radius - 4.5f, ringPaint)
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F0F9FF")
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(centerX, centerY, radius - 4.5f, fillPaint)
+
+        val paidPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 9f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("PAID", centerX, centerY - 3f, paidPaint)
+
+        val verifiedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#047857")
+            textSize = 7.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("• VERIFIED •", centerX, centerY + 9f, verifiedPaint)
+
+        val text = "ONECLICK INTERNET BROADBAND SERVICES • KALYAN EAST 421306 •"
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0284C7")
+            textSize = 6.8f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val angleStep = 360f / text.length
+        var angle = -90f
+        for (i in text.indices) {
+            val charStr = text[i].toString()
+            canvas.save()
+            canvas.rotate(angle, centerX, centerY)
+            canvas.translate(centerX, centerY - (radius - 8.5f))
+            canvas.rotate(90f)
+            canvas.drawText(charStr, 0f, 0f, textPaint)
+            canvas.restore()
+            angle += angleStep
+        }
     }
 }

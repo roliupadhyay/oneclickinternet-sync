@@ -413,40 +413,86 @@ fun InvoicePreviewDialog(
                         }
                     }
 
-                    // Authorised Signatory Block
+                    // Authorised Signatory Block & Corporate Round Stamp
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            color = InvoiceWhite,
-                            border = BorderStroke(1.dp, InvoiceBorder),
-                            shape = RoundedCornerShape(8.dp)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                            Text(
+                                text = "DECLARATION & SUPPORT",
+                                color = InvoiceSkyAccent,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(text = "• All broadband plans carry No Extra GST.", color = InvoiceSlateMuted, fontSize = 9.5.sp)
+                            Text(text = "• Support: +91 7208749934 (Kalyan East)", color = InvoiceSlateMuted, fontSize = 9.5.sp)
+                            Text(text = "• Portal: oneclickinternetbroadbandservices.com", color = InvoiceSkyAccent, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Compose Corporate Stamp View
+                            Surface(
+                                modifier = Modifier.size(68.dp),
+                                shape = RoundedCornerShape(34.dp),
+                                color = Color(0xFFF0F9FF),
+                                border = BorderStroke(1.5.dp, InvoiceSkyAccent)
                             ) {
-                                Text(
-                                    text = "For OneClick Internet Broadband Services",
-                                    color = InvoiceSlateDark,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.height(18.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .width(120.dp)
-                                        .height(1.dp)
-                                        .background(InvoiceBorder)
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Authorised Signatory",
-                                    color = InvoiceSlateDark,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = "PAID",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = InvoiceSlateDark
+                                        )
+                                        Text(
+                                            text = "• VERIFIED •",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF047857)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = InvoiceWhite,
+                                border = BorderStroke(1.dp, InvoiceBorder),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = "For OneClick Internet Broadband Services",
+                                        color = InvoiceSlateDark,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(110.dp)
+                                            .height(1.dp)
+                                            .background(InvoiceBorder)
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = "Authorised Signatory",
+                                        color = InvoiceSlateDark,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }
