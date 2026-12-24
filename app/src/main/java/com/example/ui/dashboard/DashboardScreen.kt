@@ -49,6 +49,7 @@ import com.example.data.model.CustomerLogItem
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.PaymentModeKey
+import com.example.data.model.PromoBannerConfig
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
@@ -109,6 +110,13 @@ fun DashboardScreen(
     var customerDocuments by remember { mutableStateOf<List<CustomerDocumentItem>>(emptyList()) }
     var showDocumentVault by remember { mutableStateOf(false) }
     var customerLogs by remember { mutableStateOf<List<CustomerLogItem>>(emptyList()) }
+    var promoBannerConfig by remember { mutableStateOf(PromoBannerConfig()) }
+    var promoBannerSynced by remember { mutableStateOf(false) }
+    var isUploadingPromoBanner by remember { mutableStateOf(false) }
+    var promoBannerUploadProgress by remember { mutableIntStateOf(0) }
+    var isUpdatingPromoBannerVisibility by remember { mutableStateOf(false) }
+    var isResettingPromoBanner by remember { mutableStateOf(false) }
+    var promoBannerError by remember { mutableStateOf<String?>(null) }
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("Paid") }
@@ -357,6 +365,14 @@ fun DashboardScreen(
         launch {
             repository.observeCustomerLogs().collect { logs ->
                 customerLogs = logs
+            }
+        }
+
+        // 9. Real-time Promo Poster Banner Manager config (app_config/promo_banners)
+        launch {
+            repository.observePromoBannerConfig().collect { cfg ->
+                promoBannerConfig = cfg
+                promoBannerSynced = true
             }
         }
     }
@@ -1347,6 +1363,111 @@ fun DashboardScreen(
                     documentCount = totalKycDocs,
                     syncedPaymentCount = nonTicketTxns,
                     onClick = { showDocumentVault = true }
+                )
+            }
+
+            // Promo Poster Banner Manager Card (app_config/promo_banners + Storage promo_banners/)
+            item(key = "promo_poster_banner_manager_entry") {
+                PromoPosterBannerManagerCard(
+                    config = promoBannerConfig,
+                    isSynced = promoBannerSynced,
+                    isUploading = isUploadingPromoBanner,
+                    uploadProgress = promoBannerUploadProgress,
+                    isUpdatingVisibility = isUpdatingPromoBannerVisibility,
+                    isResetting = isResettingPromoBanner,
+                    errorMessage = promoBannerError,
+                    onDismissError = { promoBannerError = null },
+                    onPickImage = { uri ->
+                        promoBannerError = null
+                        isUploadingPromoBanner = true
+                        promoBannerUploadProgress = 0
+                        val previousPath = promoBannerConfig.storagePath
+                        val keepEnabled = promoBannerConfig.enabled
+                        scope.launch {
+                            val result = repository.uploadPromoBanner(
+                                context = context,
+                                sourceUri = uri,
+                                currentEnabled = keepEnabled,
+                                previousStoragePath = previousPath,
+                                onProgress = { pct -> promoBannerUploadProgress = pct }
+                            )
+                            isUploadingPromoBanner = false
+                            result.fold(
+                                onSuccess = { updated ->
+                                    promoBannerConfig = updated
+                                    Toast.makeText(
+                                        context,
+                                        "Promo poster uploaded & synced live to Web & App!",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    val msg = err.localizedMessage ?: "Failed to upload promo poster."
+                                    promoBannerError = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                    },
+                    onToggleVisibility = { newEnabled ->
+                        promoBannerError = null
+                        val prev = promoBannerConfig
+                        promoBannerConfig = prev.copy(enabled = newEnabled)
+                        isUpdatingPromoBannerVisibility = true
+                        scope.launch {
+                            val result = repository.updatePromoBannerVisibility(newEnabled)
+                            isUpdatingPromoBannerVisibility = false
+                            result.fold(
+                                onSuccess = {
+                                    Toast.makeText(
+                                        context,
+                                        if (newEnabled) {
+                                            "Promo banner turned ON across Web & App"
+                                        } else {
+                                            "Promo banner hidden across Web & App"
+                                        },
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    promoBannerConfig = prev
+                                    val msg = err.localizedMessage ?: "Failed to update visibility."
+                                    promoBannerError = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                    },
+                    onResetToDefault = {
+                        promoBannerError = null
+                        isResettingPromoBanner = true
+                        val previousPath = promoBannerConfig.storagePath
+                        scope.launch {
+                            val result = repository.resetPromoBannerToDefault(previousPath)
+                            isResettingPromoBanner = false
+                            result.fold(
+                                onSuccess = {
+                                    promoBannerConfig = promoBannerConfig.copy(
+                                        enabled = true,
+                                        imageUrl = "",
+                                        storagePath = "",
+                                        isDefault = true,
+                                        fileName = ""
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Promo banner reset to default poster!",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    val msg = err.localizedMessage ?: "Failed to reset promo poster."
+                                    promoBannerError = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                    }
                 )
             }
 

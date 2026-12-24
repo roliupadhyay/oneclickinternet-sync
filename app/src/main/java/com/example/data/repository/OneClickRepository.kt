@@ -17,6 +17,7 @@ import com.example.data.model.NoticeType
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.PaymentModeKey
+import com.example.data.model.PromoBannerConfig
 import com.example.data.model.PublishNoticeResult
 import com.example.data.model.ServiceRequestItem
 import com.example.data.model.TransactionItem
@@ -30,6 +31,8 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
@@ -1659,5 +1662,282 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
 
         awaitClose { listener.remove() }
+    }
+
+    // =========================================================================
+    // PROMO POSTER BANNER MANAGER (app_config/promo_banners + Storage promo_banners/)
+    // =========================================================================
+
+    private val storage by lazy {
+        FirebaseStorage.getInstance("gs://oneclick-internet.firebasestorage.app")
+    }
+
+    fun observePromoBannerConfig(): Flow<PromoBannerConfig> = callbackFlow {
+        val listener = db.collection("app_config").document("promo_banners")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.e("OneClickRepo", "Error listening to app_config/promo_banners", error)
+                    return@addSnapshotListener
+                }
+                val data = snapshot?.data ?: emptyMap()
+                val imageUrl = extractString(data, "imageUrl", "posterUrl", "bannerUrl")
+                val enabled = extractBoolean(data, true, "enabled", "isVisible", "active", "showBanner")
+                val isDefault = if (data.containsKey("isDefault")) {
+                    extractBoolean(data, imageUrl.isBlank(), "isDefault")
+                } else {
+                    imageUrl.isBlank()
+                }
+                val updatedRaw = data["updatedAt"]
+                val updatedTs = when (updatedRaw) {
+                    is Timestamp -> updatedRaw
+                    is Date -> Timestamp(updatedRaw)
+                    else -> null
+                }
+                trySend(
+                    PromoBannerConfig(
+                        enabled = enabled,
+                        imageUrl = imageUrl,
+                        storagePath = extractString(data, "storagePath"),
+                        isDefault = isDefault,
+                        fileName = extractString(data, "fileName"),
+                        mimeType = extractString(data, "mimeType").ifBlank { "image/jpeg" },
+                        updatedAt = updatedTs,
+                        updatedBy = extractString(data, "updatedBy").ifBlank { "oneclicknet" }
+                    )
+                )
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun uploadPromoBanner(
+        context: Context,
+        sourceUri: Uri,
+        currentEnabled: Boolean,
+        previousStoragePath: String,
+        onProgress: (Int) -> Unit = {}
+    ): Result<PromoBannerConfig> {
+        return try {
+            val prepared = withContext(Dispatchers.IO) {
+                preparePromoBannerImageBytes(context, sourceUri)
+            }
+            val timestampMs = System.currentTimeMillis()
+            val storagePath = "promo_banners/promo_poster_${timestampMs}.${prepared.extension}"
+            val bannerRef = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(prepared.mimeType)
+                .setCustomMetadata("uploadedBy", "oneclicknet")
+                .setCustomMetadata("source", "OneClickAdmin_Sync")
+                .build()
+
+            val uploadTask = bannerRef.putBytes(prepared.bytes, metadata)
+            uploadTask.addOnProgressListener { snap ->
+                val total = snap.totalByteCount
+                if (total > 0L) {
+                    val pct = ((snap.bytesTransferred * 100L) / total).toInt().coerceIn(0, 99)
+                    onProgress(pct)
+                }
+            }
+            uploadTask.await()
+            val downloadUrl = bannerRef.downloadUrl.await().toString()
+            onProgress(100)
+
+            val payload = hashMapOf<String, Any>(
+                "enabled" to currentEnabled,
+                "active" to currentEnabled,
+                "isVisible" to currentEnabled,
+                "showBanner" to currentEnabled,
+                "imageUrl" to downloadUrl,
+                "posterUrl" to downloadUrl,
+                "bannerUrl" to downloadUrl,
+                "storagePath" to storagePath,
+                "isDefault" to false,
+                "fileName" to prepared.fileName,
+                "mimeType" to prepared.mimeType,
+                "source" to "AdminSync",
+                "updatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config").document("promo_banners")
+                .set(payload, SetOptions.merge())
+                .await()
+
+            // Best-effort cleanup of previous custom poster file
+            if (previousStoragePath.isNotBlank() &&
+                previousStoragePath != storagePath &&
+                previousStoragePath.startsWith("promo_banners/")
+            ) {
+                try {
+                    storage.reference.child(previousStoragePath).delete().await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (cleanErr: Exception) {
+                    Log.w("OneClickRepo", "Non-fatal cleanup error for old promo poster", cleanErr)
+                }
+            }
+
+            Result.success(
+                PromoBannerConfig(
+                    enabled = currentEnabled,
+                    imageUrl = downloadUrl,
+                    storagePath = storagePath,
+                    isDefault = false,
+                    fileName = prepared.fileName,
+                    mimeType = prepared.mimeType,
+                    updatedAt = Timestamp.now(),
+                    updatedBy = "oneclicknet"
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to upload promo banner", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePromoBannerVisibility(enabled: Boolean): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "enabled" to enabled,
+                "active" to enabled,
+                "isVisible" to enabled,
+                "showBanner" to enabled,
+                "source" to "AdminSync",
+                "updatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config").document("promo_banners")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to toggle promo banner visibility", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetPromoBannerToDefault(previousStoragePath: String): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "enabled" to true,
+                "active" to true,
+                "isVisible" to true,
+                "showBanner" to true,
+                "imageUrl" to "",
+                "posterUrl" to "",
+                "bannerUrl" to "",
+                "storagePath" to "",
+                "isDefault" to true,
+                "fileName" to "",
+                "mimeType" to "",
+                "source" to "AdminSync",
+                "updatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config").document("promo_banners")
+                .set(payload, SetOptions.merge())
+                .await()
+
+            if (previousStoragePath.isNotBlank() && previousStoragePath.startsWith("promo_banners/")) {
+                try {
+                    storage.reference.child(previousStoragePath).delete().await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (cleanErr: Exception) {
+                    Log.w("OneClickRepo", "Non-fatal cleanup error resetting promo poster", cleanErr)
+                }
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to reset promo banner to default", e)
+            Result.failure(e)
+        }
+    }
+
+    private data class PreparedBannerImage(
+        val bytes: ByteArray,
+        val mimeType: String,
+        val extension: String,
+        val fileName: String
+    )
+
+    private fun preparePromoBannerImageBytes(context: Context, uri: Uri): PreparedBannerImage {
+        val resolver = context.contentResolver
+        val rawMime = resolver.getType(uri).orEmpty().lowercase()
+        val rawName = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }.orEmpty()
+
+        // Preserve crisp PNG/WebP when reasonably sized (<= 2.5 MB)
+        if (rawMime == "image/png" || rawMime == "image/webp") {
+            val original = resolver.openInputStream(uri)?.use { it.readBytes() }
+            if (original != null && original.isNotEmpty() && original.size <= 2500 * 1024) {
+                val ext = if (rawMime == "image/png") "png" else "webp"
+                val finalName = rawName.ifBlank { "promo_poster_${System.currentTimeMillis()}.$ext" }
+                return PreparedBannerImage(
+                    bytes = original,
+                    mimeType = rawMime,
+                    extension = ext,
+                    fileName = finalName
+                )
+            }
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Selected file is not a valid image.")
+        }
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 2048 || bounds.outHeight / sampleSize > 2048) {
+            sampleSize *= 2
+        }
+        val decoded = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(
+                it,
+                null,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            )
+        } ?: throw IllegalStateException("Unable to read the selected poster image.")
+
+        val maxSide = maxOf(decoded.width, decoded.height)
+        val scaled = if (maxSide > 1600) {
+            val scale = 1600f / maxSide.toFloat()
+            val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        val bytes = out.toByteArray()
+        scaled.recycle()
+
+        if (bytes.isEmpty()) {
+            throw IllegalStateException("Could not process selected poster image.")
+        }
+        val finalName = rawName.ifBlank { "promo_poster_${System.currentTimeMillis()}.jpg" }
+        return PreparedBannerImage(
+            bytes = bytes,
+            mimeType = "image/jpeg",
+            extension = "jpg",
+            fileName = finalName
+        )
     }
 }
