@@ -1321,6 +1321,41 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
     }
 
+    suspend fun deleteNoticesByIds(noticeIds: List<String>): Result<Int> {
+        val uniqueIds = noticeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return Result.success(0)
+        return try {
+            var deletedCount = 0
+            uniqueIds.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(db.collection("notices").document(id))
+                }
+                batch.commit().await()
+                deletedCount += chunk.size
+            }
+            Result.success(deletedCount)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to batch delete notices", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAllNotices(): Result<Int> {
+        return try {
+            val snapshot = db.collection("notices").get().await()
+            val ids = snapshot.documents.map { it.id }
+            deleteNoticesByIds(ids)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to delete all notices", e)
+            Result.failure(e)
+        }
+    }
+
     fun observeCustomerDocuments(): Flow<List<CustomerDocumentItem>> = callbackFlow {
         val listener = db.collection("customer_documents").addSnapshotListener { snapshot, error ->
             if (error != null) {

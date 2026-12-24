@@ -585,8 +585,9 @@ fun DashboardScreen(
                     messageMr = messageMr
                 )
             },
-            onHideNotice = { noticeId -> repository.hideNotice(noticeId) },
-            onDeleteNotice = { noticeId -> repository.deleteNotice(noticeId) }
+            onDeleteNotice = { noticeId -> repository.deleteNotice(noticeId) },
+            onDeleteNoticesByIds = { ids -> repository.deleteNoticesByIds(ids) },
+            onDeleteAllNotices = { repository.deleteAllNotices() }
         )
         return
     }
