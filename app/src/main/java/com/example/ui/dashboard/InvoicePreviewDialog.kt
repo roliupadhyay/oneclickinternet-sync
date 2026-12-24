@@ -1,6 +1,7 @@
 package com.example.ui.dashboard
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -33,6 +34,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.data.model.TransactionItem
 import com.example.pdf.InvoicePdfHelper
+import com.example.ui.components.TopLeftBackButton
 import java.util.Locale
 
 // Exact official light-mode A4 corporate invoice palette matching oneclickinternetbroadbandservices.com
@@ -67,6 +69,8 @@ fun InvoicePreviewDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        BackHandler { onDismiss() }
+
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -84,20 +88,34 @@ fun InvoicePreviewDialog(
                         .background(InvoiceSkyAccent)
                 )
 
-                // Dialog toolbar
+                // Dialog toolbar with top-left "← Back" button
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
+                        .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "Official A4 Invoice Preview (595 × 842 pt)",
-                        color = InvoiceSlateSubtle,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        TopLeftBackButton(
+                            onClick = onDismiss,
+                            testTag = "invoice_preview_back_button",
+                            containerColor = Color(0xFFF1F5F9),
+                            borderColor = InvoiceBorderLight,
+                            contentColor = InvoiceSlateDark
+                        )
+                        Text(
+                            text = "Official A4 Invoice Preview",
+                            color = InvoiceSlateSubtle,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.testTag("close_invoice_preview")

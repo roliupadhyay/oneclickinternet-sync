@@ -8,6 +8,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-storage-compat.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
@@ -744,13 +745,47 @@
                             <button type="button" onclick="applyNoticeTemplate('broadcast', 'fiber_maintenance')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-300">⚠️ Fiber Alert</button>
                             <button type="button" onclick="applyNoticeTemplate('broadcast', 'offer_200mbps_400')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-emerald-300">🎉 200 Mbps Offer</button>
                             <button type="button" onclick="applyNoticeTemplate('broadcast', 'personal_renewal')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-sky-300">🔔 Renewal Reminder</button>
+                            <button type="button" onclick="clearNoticeText('broadcast')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-300">🧹 Clear Text</button>
                         </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <input type="text" id="broadcastTitleEn" value="⚠️ Fiber Maintenance Alert" placeholder="English Title" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">
-                            <input type="text" id="broadcastTitleMr" value="⚠️ महत्त्वाची सूचना: फायबर दुरुस्ती" placeholder="मराठी शीर्षक (Marathi Title)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Title (English / हिंदी / मराठी)</label>
+                            <input type="text" id="broadcastTitleEn" value="" placeholder="Type any custom title..." class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">
                         </div>
-                        <textarea id="broadcastMessageEn" rows="2" placeholder="English Message" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">Internet services are temporarily interrupted due to technical fiber maintenance. Services will be restored shortly.</textarea>
-                        <textarea id="broadcastMessageMr" rows="2" placeholder="मराठी संदेश (Marathi Message)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">तांत्रिक दुरुस्तीमुळे इंटरनेट सेवा तात्पुरती बंद आहे. लवकरच पूर्ववत होईल.</textarea>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Message (English / हिंदी / मराठी)</label>
+                            <textarea id="broadcastMessageEn" rows="3" placeholder="Type any custom message freely..." class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500"></textarea>
+                        </div>
+                        <div>
+                            <button type="button" onclick="toggleMarathiInputs('broadcast')" class="text-[11px] font-semibold text-sky-400 hover:text-sky-300 py-1">
+                                ➕ Separate Marathi Title / Message (Optional)
+                            </button>
+                            <div id="broadcastMarathiWrap" class="hidden space-y-2.5 mt-2">
+                                <input type="text" id="broadcastTitleMr" value="" placeholder="मराठी शीर्षक (Optional Marathi Title)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500">
+                                <textarea id="broadcastMessageMr" rows="2" placeholder="मराठी संदेश (Optional Marathi Message)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-sky-500"></textarea>
+                            </div>
+                        </div>
+                        <!-- Optional File / PDF / Image / APK Attachment Picker -->
+                        <div class="space-y-2">
+                            <input type="file" id="broadcastAttachmentInput" accept="*/*,.apk,.pdf,image/*" class="hidden" onchange="onNoticeFilePicked('broadcast', this)">
+                            <button type="button" onclick="document.getElementById('broadcastAttachmentInput').click()" class="w-full bg-slate-800 hover:bg-slate-700/80 border border-sky-500/45 text-sky-300 font-semibold py-2.5 px-3 rounded-xl text-xs transition min-h-[44px]">
+                                📎 Attach File / PDF / Image / APK (Optional)
+                            </button>
+                            <div id="broadcastAttachmentPreview" class="hidden bg-sky-500/10 border border-sky-500/35 rounded-xl p-2.5 space-y-1.5">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <span id="broadcastAttachmentBadge" class="px-2 py-0.5 rounded bg-sky-500/25 text-sky-300 text-[10px] font-extrabold shrink-0">FILE</span>
+                                        <span id="broadcastAttachmentName" class="text-xs font-semibold text-slate-100 truncate"></span>
+                                    </div>
+                                    <button type="button" onclick="clearNoticeFile('broadcast')" class="text-slate-400 hover:text-white px-2 py-1 text-sm font-bold shrink-0" title="Remove file">×</button>
+                                </div>
+                                <div id="broadcastUploadProgressWrap" class="hidden space-y-1">
+                                    <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                                        <div id="broadcastUploadProgressBar" class="bg-sky-400 h-1.5 rounded-full transition-all duration-150" style="width: 0%"></div>
+                                    </div>
+                                    <div id="broadcastUploadProgressText" class="text-[10px] font-semibold text-sky-300">Uploading to pushed_files/ ... 0%</div>
+                                </div>
+                            </div>
+                        </div>
                         <button type="button" id="publishBroadcastBtn" onclick="publishSectionNotice('broadcast')" class="w-full bg-sky-600 hover:bg-sky-500 text-white font-bold py-3.5 px-4 rounded-xl text-xs sm:text-sm shadow-lg shadow-sky-600/25 transition min-h-[48px]">
                             🚀 Send to All Customers
                         </button>
@@ -788,13 +823,47 @@
                             <button type="button" onclick="applyNoticeTemplate('single_user', 'personal_renewal')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-sky-300">🔔 Renewal Reminder</button>
                             <button type="button" onclick="applyNoticeTemplate('single_user', 'fiber_maintenance')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-amber-300">⚠️ Fiber Alert</button>
                             <button type="button" onclick="applyNoticeTemplate('single_user', 'offer_200mbps_400')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-emerald-300">🎉 200 Mbps Offer</button>
+                            <button type="button" onclick="clearNoticeText('single_user')" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-300">🧹 Clear Text</button>
                         </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            <input type="text" id="singleTitleEn" value="🔔 Plan Expiry Reminder" placeholder="English Title" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500">
-                            <input type="text" id="singleTitleMr" value="🔔 फायबर प्लॅन नूतनीकरण आठवण" placeholder="मराठी शीर्षक (Marathi Title)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Title (English / हिंदी / मराठी)</label>
+                            <input type="text" id="singleTitleEn" value="" placeholder="Type any custom title..." class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500">
                         </div>
-                        <textarea id="singleMessageEn" rows="2" placeholder="English Message" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500">Your fiber broadband plan is expiring soon. Please recharge immediately for uninterrupted high-speed service.</textarea>
-                        <textarea id="singleMessageMr" rows="2" placeholder="मराठी संदेश (Marathi Message)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500">तुमचा फायबर प्लॅन लवकरच संपत आहे, कृपया अखंड सेवेसाठी त्वरित रिचार्ज करा.</textarea>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-300 mb-1">Message (English / हिंदी / मराठी)</label>
+                            <textarea id="singleMessageEn" rows="3" placeholder="Type any custom message freely..." class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500"></textarea>
+                        </div>
+                        <div>
+                            <button type="button" onclick="toggleMarathiInputs('single_user')" class="text-[11px] font-semibold text-violet-400 hover:text-violet-300 py-1">
+                                ➕ Separate Marathi Title / Message (Optional)
+                            </button>
+                            <div id="singleMarathiWrap" class="hidden space-y-2.5 mt-2">
+                                <input type="text" id="singleTitleMr" value="" placeholder="मराठी शीर्षक (Optional Marathi Title)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500">
+                                <textarea id="singleMessageMr" rows="2" placeholder="मराठी संदेश (Optional Marathi Message)" class="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white focus:outline-none focus:border-violet-500"></textarea>
+                            </div>
+                        </div>
+                        <!-- Optional File / PDF / Image / APK Attachment Picker -->
+                        <div class="space-y-2">
+                            <input type="file" id="singleAttachmentInput" accept="*/*,.apk,.pdf,image/*" class="hidden" onchange="onNoticeFilePicked('single_user', this)">
+                            <button type="button" onclick="document.getElementById('singleAttachmentInput').click()" class="w-full bg-slate-800 hover:bg-slate-700/80 border border-violet-500/45 text-violet-300 font-semibold py-2.5 px-3 rounded-xl text-xs transition min-h-[44px]">
+                                📎 Attach File / PDF / Image / APK (Optional)
+                            </button>
+                            <div id="singleAttachmentPreview" class="hidden bg-violet-500/10 border border-violet-500/35 rounded-xl p-2.5 space-y-1.5">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="flex items-center gap-2 min-w-0">
+                                        <span id="singleAttachmentBadge" class="px-2 py-0.5 rounded bg-violet-500/25 text-violet-300 text-[10px] font-extrabold shrink-0">FILE</span>
+                                        <span id="singleAttachmentName" class="text-xs font-semibold text-slate-100 truncate"></span>
+                                    </div>
+                                    <button type="button" onclick="clearNoticeFile('single_user')" class="text-slate-400 hover:text-white px-2 py-1 text-sm font-bold shrink-0" title="Remove file">×</button>
+                                </div>
+                                <div id="singleUploadProgressWrap" class="hidden space-y-1">
+                                    <div class="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
+                                        <div id="singleUploadProgressBar" class="bg-violet-400 h-1.5 rounded-full transition-all duration-150" style="width: 0%"></div>
+                                    </div>
+                                    <div id="singleUploadProgressText" class="text-[10px] font-semibold text-violet-300">Uploading to pushed_files/ ... 0%</div>
+                                </div>
+                            </div>
+                        </div>
                         <button type="button" id="publishSingleBtn" onclick="publishSectionNotice('single_user')" class="w-full bg-violet-600 hover:bg-violet-500 text-white font-bold py-3.5 px-4 rounded-xl text-xs sm:text-sm shadow-lg shadow-violet-600/25 transition min-h-[48px]">
                             🚀 Send to Single Customer
                         </button>
@@ -850,6 +919,7 @@
 
         firebase.initializeApp(firebaseConfig);
         const db = firebase.firestore();
+        const storage = firebase.storage();
         db.settings({ experimentalForceLongPolling: true });
 
         let allTransactions = [];
@@ -2053,6 +2123,79 @@
             el.classList.remove('flex');
         }
 
+        const selectedNoticeFiles = { broadcast: null, single_user: null };
+
+        function detectAttachmentBadge(name, mimeType) {
+            const lowerName = (name || '').toLowerCase();
+            const lowerMime = (mimeType || '').toLowerCase();
+            if (lowerMime.includes('android.package-archive') || lowerName.endsWith('.apk')) return 'APK';
+            if (lowerMime.includes('pdf') || lowerName.endsWith('.pdf')) return 'PDF';
+            if (lowerMime.startsWith('image/') || /\.(png|jpg|jpeg|webp|gif)$/.test(lowerName)) return 'IMAGE';
+            return 'FILE';
+        }
+
+        function resolveAttachmentMime(file) {
+            const lower = (file.name || '').toLowerCase();
+            if (lower.endsWith('.apk')) return 'application/vnd.android.package-archive';
+            if (lower.endsWith('.pdf')) return 'application/pdf';
+            if (file.type && file.type !== 'application/octet-stream') return file.type;
+            if (lower.endsWith('.png')) return 'image/png';
+            if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+            if (lower.endsWith('.webp')) return 'image/webp';
+            return file.type || 'application/octet-stream';
+        }
+
+        function formatBytesLabel(bytes) {
+            if (!bytes || bytes <= 0) return '';
+            if (bytes < 1024) return `${bytes} B`;
+            if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+            return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+        }
+
+        function onNoticeFilePicked(section, inputEl) {
+            const file = inputEl.files && inputEl.files[0] ? inputEl.files[0] : null;
+            const prefix = section === 'single_user' ? 'single' : 'broadcast';
+            selectedNoticeFiles[section] = file;
+            const previewEl = document.getElementById(`${prefix}AttachmentPreview`);
+            const badgeEl = document.getElementById(`${prefix}AttachmentBadge`);
+            const nameEl = document.getElementById(`${prefix}AttachmentName`);
+            const progWrap = document.getElementById(`${prefix}UploadProgressWrap`);
+            if (!file) {
+                if (previewEl) previewEl.classList.add('hidden');
+                return;
+            }
+            const sizeLabel = formatBytesLabel(file.size);
+            if (badgeEl) badgeEl.innerText = detectAttachmentBadge(file.name, file.type);
+            if (nameEl) nameEl.innerText = sizeLabel ? `${file.name} (${sizeLabel})` : file.name;
+            if (progWrap) progWrap.classList.add('hidden');
+            if (previewEl) previewEl.classList.remove('hidden');
+        }
+
+        function clearNoticeFile(section) {
+            const prefix = section === 'single_user' ? 'single' : 'broadcast';
+            selectedNoticeFiles[section] = null;
+            const inputEl = document.getElementById(`${prefix}AttachmentInput`);
+            const previewEl = document.getElementById(`${prefix}AttachmentPreview`);
+            const progWrap = document.getElementById(`${prefix}UploadProgressWrap`);
+            if (inputEl) inputEl.value = '';
+            if (progWrap) progWrap.classList.add('hidden');
+            if (previewEl) previewEl.classList.add('hidden');
+        }
+
+        function toggleMarathiInputs(section) {
+            const prefix = section === 'single_user' ? 'single' : 'broadcast';
+            const wrap = document.getElementById(`${prefix}MarathiWrap`);
+            if (wrap) wrap.classList.toggle('hidden');
+        }
+
+        function clearNoticeText(section) {
+            const prefix = section === 'single_user' ? 'single' : 'broadcast';
+            document.getElementById(`${prefix}TitleEn`).value = '';
+            document.getElementById(`${prefix}TitleMr`).value = '';
+            document.getElementById(`${prefix}MessageEn`).value = '';
+            document.getElementById(`${prefix}MessageMr`).value = '';
+        }
+
         function applyNoticeTemplate(section, tplId) {
             const tpl = NOTICE_TEMPLATES[tplId];
             if (!tpl) return;
@@ -2062,6 +2205,8 @@
             document.getElementById(`${prefix}TitleMr`).value = tpl.titleMr;
             document.getElementById(`${prefix}MessageEn`).value = tpl.messageEn;
             document.getElementById(`${prefix}MessageMr`).value = tpl.messageMr;
+            const wrap = document.getElementById(`${prefix}MarathiWrap`);
+            if (wrap) wrap.classList.remove('hidden');
         }
 
         function showNoticeBanner(isOk, text) {
@@ -2072,6 +2217,65 @@
                 : 'rounded-2xl p-3 text-xs font-medium border bg-red-500/15 border-red-500/40 text-red-200';
             b.innerText = text;
             b.classList.remove('hidden');
+        }
+
+        async function cleanupNoticeStoragePathWeb(storagePath) {
+            if (!storagePath || !storagePath.startsWith('pushed_files/')) return;
+            try {
+                await storage.ref(storagePath).delete();
+            } catch (_) {}
+        }
+
+        function uploadNoticeAttachmentWeb(section, file) {
+            return new Promise((resolve, reject) => {
+                const prefix = section === 'single_user' ? 'single' : 'broadcast';
+                const progWrap = document.getElementById(`${prefix}UploadProgressWrap`);
+                const progBar = document.getElementById(`${prefix}UploadProgressBar`);
+                const progText = document.getElementById(`${prefix}UploadProgressText`);
+                if (progWrap) progWrap.classList.remove('hidden');
+                if (progBar) progBar.style.width = '5%';
+                if (progText) progText.innerText = 'Uploading to pushed_files/ ... 5%';
+
+                const ts = Date.now();
+                const safeName = (file.name || `attachment_${ts}`).replace(/[^a-zA-Z0-9._-]/g, '_');
+                const storagePath = `pushed_files/${ts}_${safeName}`;
+                const mimeType = resolveAttachmentMime(file);
+                const ref = storage.ref(storagePath);
+                const task = ref.put(file, {
+                    contentType: mimeType,
+                    customMetadata: {
+                        uploadedBy: 'oneclicknet',
+                        source: 'WebOperatorPortal',
+                        originalName: file.name || safeName
+                    }
+                });
+
+                task.on('state_changed',
+                    (snapshot) => {
+                        const pct = snapshot.totalBytes > 0
+                            ? Math.min(99, Math.max(5, Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100)))
+                            : 50;
+                        if (progBar) progBar.style.width = `${pct}%`;
+                        if (progText) progText.innerText = `Uploading to pushed_files/ ... ${pct}%`;
+                    },
+                    (err) => reject(err),
+                    async () => {
+                        try {
+                            const downloadUrl = await task.snapshot.ref.getDownloadURL();
+                            if (progBar) progBar.style.width = '100%';
+                            if (progText) progText.innerText = 'Uploaded to pushed_files/ (100%)';
+                            resolve({
+                                attachmentUrl: downloadUrl,
+                                attachmentName: file.name || safeName,
+                                attachmentType: mimeType,
+                                attachmentStoragePath: storagePath
+                            });
+                        } catch (urlErr) {
+                            reject(urlErr);
+                        }
+                    }
+                );
+            });
         }
 
         async function toggleNoticeSectionMaster(section, isOn) {
@@ -2089,6 +2293,7 @@
                     const batch = db.batch();
                     targets.forEach(n => batch.delete(db.collection('notices').doc(n.id)));
                     await batch.commit();
+                    await Promise.all(targets.map(n => cleanupNoticeStoragePathWeb(n.attachmentStoragePath)));
                     showNoticeBanner(true, `Turned OFF — permanently deleted ${targets.length} ${section === 'single_user' ? 'single-customer' : 'broadcast'} notification(s) from Firestore.`);
                 } catch (err) {
                     showNoticeBanner(false, 'Failed to delete notifications: ' + err.message);
@@ -2107,17 +2312,18 @@
             const titleMr = (document.getElementById(`${prefix}TitleMr`).value || '').trim();
             const messageEn = (document.getElementById(`${prefix}MessageEn`).value || '').trim();
             const messageMr = (document.getElementById(`${prefix}MessageMr`).value || '').trim();
+            const pickedFile = selectedNoticeFiles[section];
 
             if (isSingle && !targetUserId) {
                 showNoticeBanner(false, 'Please enter a Customer User ID for single-customer notification.');
                 return;
             }
             if (!titleEn && !titleMr) {
-                showNoticeBanner(false, 'Please enter an English or Marathi Title.');
+                showNoticeBanner(false, 'Please enter a notification Title.');
                 return;
             }
-            if (!messageEn && !messageMr) {
-                showNoticeBanner(false, 'Please enter an English or Marathi Message.');
+            if (!messageEn && !messageMr && !pickedFile) {
+                showNoticeBanner(false, 'Please enter a Message or attach a file.');
                 return;
             }
 
@@ -2127,9 +2333,19 @@
 
             const originalText = btn.innerText;
             btn.disabled = true;
-            btn.innerText = 'Sending Push...';
+            btn.innerText = pickedFile ? 'Uploading File & Sending...' : 'Sending Push...';
 
             try {
+                let attachmentMeta = {
+                    attachmentUrl: '',
+                    attachmentName: '',
+                    attachmentType: '',
+                    attachmentStoragePath: ''
+                };
+                if (pickedFile) {
+                    attachmentMeta = await uploadNoticeAttachmentWeb(section, pickedFile);
+                }
+
                 const payload = {
                     active: true,
                     targetUserId,
@@ -2143,6 +2359,10 @@
                     messageMr,
                     title: combinedTitle,
                     body: combinedBody,
+                    attachmentUrl: attachmentMeta.attachmentUrl,
+                    attachmentName: attachmentMeta.attachmentName,
+                    attachmentType: attachmentMeta.attachmentType,
+                    attachmentStoragePath: attachmentMeta.attachmentStoragePath,
                     operatorId: 'oneclicknet',
                     createdBy: 'oneclicknet',
                     createdAt: firebase.firestore.FieldValue.serverTimestamp(),
@@ -2175,6 +2395,9 @@
                                 messageMr,
                                 title: combinedTitle,
                                 body: combinedBody,
+                                attachmentUrl: attachmentMeta.attachmentUrl,
+                                attachmentName: attachmentMeta.attachmentName,
+                                attachmentType: attachmentMeta.attachmentType,
                                 priority: 'high',
                                 source: 'WebOperatorPortal'
                             })
@@ -2195,7 +2418,9 @@
                     pushStatusNote: pushMsg
                 }, { merge: true }).catch(() => {});
 
-                showNoticeBanner(true, `Published live (notices/${docRef.id}) • ${pushMsg}`);
+                clearNoticeFile(section);
+                const attachNote = attachmentMeta.attachmentName ? ` • Attached: ${attachmentMeta.attachmentName}` : '';
+                showNoticeBanner(true, `Published live (notices/${docRef.id})${attachNote} • ${pushMsg}`);
             } catch (err) {
                 showNoticeBanner(false, 'Failed to publish notification: ' + err.message);
             } finally {
@@ -2206,7 +2431,11 @@
 
         async function deleteBilingualNotice(noticeId) {
             try {
+                const target = allNotices.find(n => n.id === noticeId);
                 await db.collection('notices').doc(noticeId).delete();
+                if (target && target.attachmentStoragePath) {
+                    await cleanupNoticeStoragePathWeb(target.attachmentStoragePath);
+                }
                 showNoticeBanner(true, `Turned OFF & permanently deleted from Firestore (notices/${noticeId}).`);
             } catch (err) {
                 showNoticeBanner(false, 'Error deleting notice: ' + err.message);
@@ -2215,7 +2444,7 @@
 
         async function confirmDeleteAllNotices() {
             if (allNotices.length === 0) return;
-            if (!window.confirm(`Permanently delete all ${allNotices.length} notification(s) from Firestore? They will vanish immediately from the Website and OneClick Fiber App.`)) {
+            if (!window.confirm(`Permanently delete all ${allNotices.length} notification(s) and attached files from Firestore? They will vanish immediately from the Website and OneClick Fiber App.`)) {
                 return;
             }
             const btn = document.getElementById('deleteAllNoticesBtn');
@@ -2225,9 +2454,15 @@
             }
             try {
                 const snap = await db.collection('notices').get();
+                const storagePaths = [];
                 const batch = db.batch();
-                snap.forEach(doc => batch.delete(doc.ref));
+                snap.forEach(doc => {
+                    const p = doc.data()?.attachmentStoragePath;
+                    if (p) storagePaths.push(p);
+                    batch.delete(doc.ref);
+                });
                 await batch.commit();
+                await Promise.all(storagePaths.map(p => cleanupNoticeStoragePathWeb(p)));
                 showNoticeBanner(true, `Permanently deleted ${snap.size} notification(s) from Firestore.`);
             } catch (err) {
                 showNoticeBanner(false, 'Failed to delete all notifications: ' + err.message);
@@ -2249,7 +2484,7 @@
             const countTotal = document.getElementById('noticeCountTotal');
             const delAllBtn = document.getElementById('deleteAllNoticesBtn');
             if (subtitle) {
-                subtitle.innerText = `${allNotices.length} Live Alert(s) • All / Single + Auto-Delete on OFF`;
+                subtitle.innerText = `${allNotices.length} Live Alert(s) • All / Single + File/APK Push`;
             }
             if (pill) pill.innerText = `${allNotices.length} Live`;
             if (countAll) countAll.innerText = String(broadcastList.length);
@@ -2279,6 +2514,8 @@
                     ? '🎉 Plan Offer'
                     : (n.type === 'personal_reminder' ? '🔔 Reminder' : '⚠️ Fiber Alert');
                 const dateStr = getTxDate({ timestamp: n.createdAt }).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+                const hasAttachment = Boolean((n.attachmentUrl || '').trim());
+                const badgeType = detectAttachmentBadge(n.attachmentName, n.attachmentType);
 
                 return `
                     <div class="bg-slate-900 border ${isSingle ? 'border-violet-500/45' : 'border-sky-500/45'} rounded-2xl p-3.5 space-y-2">
@@ -2302,6 +2539,15 @@
                                 <div class="font-bold text-amber-200">${escapeHtml(n.titleMr || '')}</div>
                                 <div class="text-slate-300 mt-0.5">${escapeHtml(n.messageMr || '')}</div>
                             </div>
+                        ` : ''}
+                        ${hasAttachment ? `
+                            <a href="${escapeHtml(n.attachmentUrl)}" target="_blank" rel="noopener noreferrer" class="flex items-center justify-between gap-2 bg-slate-800/90 hover:bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs transition">
+                                <div class="flex items-center gap-2 min-w-0">
+                                    <span class="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px] font-extrabold shrink-0">${badgeType}</span>
+                                    <span class="text-slate-200 font-semibold truncate">📎 ${escapeHtml(n.attachmentName || 'Download Attached File')}</span>
+                                </div>
+                                <span class="text-sky-400 font-bold text-[11px] shrink-0">Download ↗</span>
+                            </a>
                         ` : ''}
                     </div>
                 `;

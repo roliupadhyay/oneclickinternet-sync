@@ -33,6 +33,7 @@ import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
 import com.example.data.model.VaultPaymentGateway
 import com.example.data.model.classifyGatewayBadge
+import com.example.ui.components.TopLeftBackButton
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -312,15 +313,11 @@ fun CustomerDocumentVaultScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(
+                    TopLeftBackButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("vault_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Dashboard"
-                        )
-                    }
+                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                        testTag = "vault_back_button"
+                    )
                 },
                 actions = {
                     TextButton(

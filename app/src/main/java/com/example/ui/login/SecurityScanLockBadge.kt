@@ -200,37 +200,6 @@ fun SecurityScanLockBadge(
         animationSpec = tween(260),
         label = "core_bottom_color"
     )
-    val pillBg by animateColorAsState(
-        targetValue = when (authState) {
-            LockAuthState.IDLE -> RoyalBlueCore.copy(alpha = 0.18f)
-            LockAuthState.VERIFYING -> ScannerCyan.copy(alpha = 0.18f)
-            LockAuthState.FAILED -> ErrorCrimson.copy(alpha = 0.22f)
-            LockAuthState.SUCCESS -> SuccessEmerald.copy(alpha = 0.22f)
-        },
-        animationSpec = tween(240),
-        label = "pill_bg"
-    )
-    val pillBorder by animateColorAsState(
-        targetValue = when (authState) {
-            LockAuthState.IDLE -> ScannerCyan.copy(alpha = 0.45f)
-            LockAuthState.VERIFYING -> ScannerCyan.copy(alpha = 0.85f)
-            LockAuthState.FAILED -> ErrorCrimson.copy(alpha = 0.78f)
-            LockAuthState.SUCCESS -> SuccessEmerald.copy(alpha = 0.78f)
-        },
-        animationSpec = tween(240),
-        label = "pill_border"
-    )
-    val pillTextColor by animateColorAsState(
-        targetValue = when (authState) {
-            LockAuthState.IDLE -> Color(0xFFBAE6FD)
-            LockAuthState.VERIFYING -> Color(0xFF67E8F9)
-            LockAuthState.FAILED -> Color(0xFFFCA5A5)
-            LockAuthState.SUCCESS -> Color(0xFF86EFAC)
-        },
-        animationSpec = tween(240),
-        label = "pill_text_color"
-    )
-
     val countdownTarget = when (authState) {
         LockAuthState.VERIFYING -> (secondsLeft.coerceIn(0, 10) / 10f)
         LockAuthState.SUCCESS -> 1f
@@ -242,26 +211,25 @@ fun SecurityScanLockBadge(
         label = "countdown_arc"
     )
 
-    val statusText = when (authState) {
-        LockAuthState.IDLE -> "🔐 Security Lock Ready"
-        LockAuthState.VERIFYING -> "🔍 Verifying Security... ${secondsLeft}s"
-        LockAuthState.FAILED -> "☹️ Access Denied • Try Again"
-        LockAuthState.SUCCESS -> "😊 Security Verified • Unlocked"
+    val statusDesc = when (authState) {
+        LockAuthState.IDLE -> "Security Lock Ready"
+        LockAuthState.VERIFYING -> "Verifying... ${secondsLeft}s"
+        LockAuthState.FAILED -> "Invalid Credentials"
+        LockAuthState.SUCCESS -> "Verified"
     }
 
     val shakePx = with(density) { shakeOffsetDp.value.dp.toPx() }
 
     Column(
         modifier = modifier
-            .widthIn(max = 360.dp)
-            .semantics { contentDescription = statusText }
+            .semantics { contentDescription = statusDesc }
             .testTag("security_scan_lock_badge"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Centered 96.dp × 96.dp animated Lock & Face emblem
+        // Compact 44.dp × 44.dp animated Lock & Face emblem
         Box(
             modifier = Modifier
-                .size(96.dp)
+                .size(44.dp)
                 .graphicsLayer { translationX = shakePx }
                 .scale(stateScale.value),
             contentAlignment = Alignment.Center
@@ -269,8 +237,9 @@ fun SecurityScanLockBadge(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val outerRadius = size.minDimension / 2f
-                val ringRadius = outerRadius - 4.dp.toPx()
-                val innerRadius = outerRadius - 12.dp.toPx()
+                val ringRadius = outerRadius - 2.dp.toPx()
+                val innerRadius = outerRadius - 5.5.dp.toPx()
+                val ringStrokePx = 2.dp.toPx()
 
                 // Soft glowing outer halo
                 drawCircle(
@@ -302,7 +271,7 @@ fun SecurityScanLockBadge(
                     color = ringColor.copy(alpha = 0.25f),
                     radius = ringRadius,
                     center = center,
-                    style = Stroke(width = 3.dp.toPx())
+                    style = Stroke(width = ringStrokePx)
                 )
 
                 when (authState) {
@@ -324,7 +293,7 @@ fun SecurityScanLockBadge(
                                 useCenter = false,
                                 topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
                                 size = Size(ringRadius * 2f, ringRadius * 2f),
-                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                style = Stroke(width = ringStrokePx, cap = StrokeCap.Round)
                             )
                         }
                         // Corner face-scan reticle brackets + subtle moving scan beam
@@ -345,7 +314,7 @@ fun SecurityScanLockBadge(
                             useCenter = false,
                             topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
                             size = Size(ringRadius * 2f, ringRadius * 2f),
-                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                         )
                         // Fast rotating cyan scanner arc
                         rotate(degrees = fastScanAngle, pivot = center) {
@@ -356,7 +325,7 @@ fun SecurityScanLockBadge(
                                 useCenter = false,
                                 topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
                                 size = Size(ringRadius * 2f, ringRadius * 2f),
-                                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
+                                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                             )
                         }
                         // Brighter face-recognition scan frame & laser beam
@@ -374,7 +343,7 @@ fun SecurityScanLockBadge(
                             color = ErrorCrimson,
                             radius = ringRadius,
                             center = center,
-                            style = Stroke(width = 3.5.dp.toPx())
+                            style = Stroke(width = 2.2.dp.toPx())
                         )
                         drawSadFaceExpression(center = center, radius = innerRadius * 0.72f)
                     }
@@ -385,7 +354,7 @@ fun SecurityScanLockBadge(
                             color = SuccessEmerald,
                             radius = ringRadius,
                             center = center,
-                            style = Stroke(width = 3.5.dp.toPx())
+                            style = Stroke(width = 2.2.dp.toPx())
                         )
                         drawHappySmileFaceExpression(center = center, radius = innerRadius * 0.72f)
                     }
@@ -407,25 +376,17 @@ fun SecurityScanLockBadge(
                             imageVector = Icons.Default.Lock,
                             contentDescription = "Locked",
                             tint = Color.White,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                     LockAuthState.VERIFYING -> {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Verifying lock",
-                                tint = ScannerCyan,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "${secondsLeft}s",
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 15.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
+                        Text(
+                            text = "${secondsLeft}s",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp,
+                            lineHeight = 12.sp
+                        )
                     }
                     LockAuthState.FAILED, LockAuthState.SUCCESS -> {
                         // Face expression fills the disc cleanly
@@ -434,21 +395,21 @@ fun SecurityScanLockBadge(
                 }
             }
 
-            // Small corner Lock / Unlock badge when displaying Sad or Smile face
+            // Compact corner Lock / Unlock indicator when displaying Sad or Smile face
             androidx.compose.animation.AnimatedVisibility(
                 visible = authState == LockAuthState.FAILED || authState == LockAuthState.SUCCESS,
                 enter = scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
                 exit = scaleOut() + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(4.dp)
+                    .padding(1.dp)
             ) {
                 Surface(
                     shape = CircleShape,
                     color = if (authState == LockAuthState.SUCCESS) SuccessEmerald else ErrorCrimson,
-                    border = BorderStroke(1.5.dp, Color.White),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.size(26.dp)
+                    border = BorderStroke(1.dp, Color.White),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.size(15.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -463,39 +424,82 @@ fun SecurityScanLockBadge(
                                 "Still locked"
                             },
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(9.dp)
                         )
                     }
                 }
             }
         }
+    }
+}
 
-        Spacer(modifier = Modifier.height(10.dp))
+@Composable
+fun SecurityLockStatusPill(
+    authState: LockAuthState,
+    secondsLeft: Int,
+    modifier: Modifier = Modifier
+) {
+    val pillBg by animateColorAsState(
+        targetValue = when (authState) {
+            LockAuthState.IDLE -> RoyalBlueCore.copy(alpha = 0.16f)
+            LockAuthState.VERIFYING -> ScannerCyan.copy(alpha = 0.16f)
+            LockAuthState.FAILED -> ErrorCrimson.copy(alpha = 0.20f)
+            LockAuthState.SUCCESS -> SuccessEmerald.copy(alpha = 0.20f)
+        },
+        animationSpec = tween(220),
+        label = "status_pill_bg"
+    )
+    val pillBorder by animateColorAsState(
+        targetValue = when (authState) {
+            LockAuthState.IDLE -> ScannerCyan.copy(alpha = 0.45f)
+            LockAuthState.VERIFYING -> ScannerCyan.copy(alpha = 0.85f)
+            LockAuthState.FAILED -> ErrorCrimson.copy(alpha = 0.75f)
+            LockAuthState.SUCCESS -> SuccessEmerald.copy(alpha = 0.75f)
+        },
+        animationSpec = tween(220),
+        label = "status_pill_border"
+    )
+    val pillTextColor by animateColorAsState(
+        targetValue = when (authState) {
+            LockAuthState.IDLE -> Color(0xFFBAE6FD)
+            LockAuthState.VERIFYING -> Color(0xFF67E8F9)
+            LockAuthState.FAILED -> Color(0xFFFCA5A5)
+            LockAuthState.SUCCESS -> Color(0xFF86EFAC)
+        },
+        animationSpec = tween(220),
+        label = "status_pill_text"
+    )
 
-        // Responsive Status Pill ("Verifying Security... 10s", Ready, Sad, Smile)
-        Surface(
-            color = pillBg,
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(1.dp, pillBorder),
-            modifier = Modifier
-                .widthIn(max = 320.dp)
-                .testTag("security_status_pill")
+    val statusText = when (authState) {
+        LockAuthState.IDLE -> "🔒 Security Lock Ready"
+        LockAuthState.VERIFYING -> "🔍 Verifying... ${secondsLeft}s"
+        LockAuthState.FAILED -> "❌ Invalid Credentials"
+        LockAuthState.SUCCESS -> "✅ Verified"
+    }
+
+    Surface(
+        color = pillBg,
+        shape = RoundedCornerShape(999.dp),
+        border = BorderStroke(1.dp, pillBorder),
+        modifier = modifier
+            .widthIn(max = 300.dp)
+            .semantics { contentDescription = statusText }
+            .testTag("security_status_pill")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = pillTextColor,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = pillTextColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -506,7 +510,7 @@ private fun DrawScope.drawScanReticleAndBeam(
     beamProgress: Float,
     accentColor: Color
 ) {
-    val strokeW = 2.2.dp.toPx()
+    val strokeW = (halfBox * 0.14f).coerceAtLeast(1.3.dp.toPx())
     val arm = halfBox * 0.44f
     val left = center.x - halfBox
     val right = center.x + halfBox
@@ -514,26 +518,23 @@ private fun DrawScope.drawScanReticleAndBeam(
     val bottom = center.y + halfBox
 
     // 4 crisp corner brackets
-    // Top-left
     drawLine(accentColor, Offset(left, top + arm), Offset(left, top), strokeW, StrokeCap.Round)
     drawLine(accentColor, Offset(left, top), Offset(left + arm, top), strokeW, StrokeCap.Round)
-    // Top-right
     drawLine(accentColor, Offset(right - arm, top), Offset(right, top), strokeW, StrokeCap.Round)
     drawLine(accentColor, Offset(right, top), Offset(right, top + arm), strokeW, StrokeCap.Round)
-    // Bottom-left
     drawLine(accentColor, Offset(left, bottom - arm), Offset(left, bottom), strokeW, StrokeCap.Round)
     drawLine(accentColor, Offset(left, bottom), Offset(left + arm, bottom), strokeW, StrokeCap.Round)
-    // Bottom-right
     drawLine(accentColor, Offset(right - arm, bottom), Offset(right, bottom), strokeW, StrokeCap.Round)
     drawLine(accentColor, Offset(right, bottom), Offset(right, bottom - arm), strokeW, StrokeCap.Round)
 
     // Sweeping horizontal laser scan bar
     val beamY = top + (bottom - top) * beamProgress
+    val beamHeight = (halfBox * 0.13f).coerceAtLeast(1.4.dp.toPx())
     drawRoundRect(
         color = accentColor.copy(alpha = 0.85f),
-        topLeft = Offset(left + 2.dp.toPx(), beamY - 1.2.dp.toPx()),
-        size = Size((right - left) - 4.dp.toPx(), 2.4.dp.toPx()),
-        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        topLeft = Offset(left + 1.dp.toPx(), beamY - beamHeight / 2f),
+        size = Size((right - left) - 2.dp.toPx(), beamHeight),
+        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
     )
 }
 
@@ -541,27 +542,28 @@ private fun DrawScope.drawSadFaceExpression(center: Offset, radius: Float) {
     val faceColor = Color.White
     val eyeOffsetX = radius * 0.36f
     val eyeY = center.y - radius * 0.12f
-    val strokeW = 3.2.dp.toPx()
+    val strokeW = (radius * 0.15f).coerceAtLeast(1.8.dp.toPx())
+    val browStrokeW = (radius * 0.11f).coerceAtLeast(1.3.dp.toPx())
 
-    // Subtle worried eyebrows tilted outward downward (inspired by attached Sad Face animation)
+    // Subtle worried eyebrows tilted outward downward
     drawLine(
         color = FaceWarmGold,
         start = Offset(center.x - eyeOffsetX - radius * 0.14f, eyeY - radius * 0.18f),
         end = Offset(center.x - eyeOffsetX + radius * 0.16f, eyeY - radius * 0.32f),
-        strokeWidth = 2.6.dp.toPx(),
+        strokeWidth = browStrokeW,
         cap = StrokeCap.Round
     )
     drawLine(
         color = FaceWarmGold,
         start = Offset(center.x + eyeOffsetX - radius * 0.16f, eyeY - radius * 0.32f),
         end = Offset(center.x + eyeOffsetX + radius * 0.14f, eyeY - radius * 0.18f),
-        strokeWidth = 2.6.dp.toPx(),
+        strokeWidth = browStrokeW,
         cap = StrokeCap.Round
     )
 
     // Sad eyes
-    drawCircle(faceColor, radius = radius * 0.12f, center = Offset(center.x - eyeOffsetX, eyeY))
-    drawCircle(faceColor, radius = radius * 0.12f, center = Offset(center.x + eyeOffsetX, eyeY))
+    drawCircle(faceColor, radius = radius * 0.13f, center = Offset(center.x - eyeOffsetX, eyeY))
+    drawCircle(faceColor, radius = radius * 0.13f, center = Offset(center.x + eyeOffsetX, eyeY))
 
     // Downturned frown mouth
     val frownPath = Path().apply {
@@ -584,9 +586,10 @@ private fun DrawScope.drawHappySmileFaceExpression(center: Offset, radius: Float
     val faceColor = Color.White
     val eyeOffsetX = radius * 0.36f
     val eyeY = center.y - radius * 0.10f
-    val strokeW = 3.4.dp.toPx()
+    val strokeW = (radius * 0.16f).coerceAtLeast(1.8.dp.toPx())
+    val browStrokeW = (radius * 0.11f).coerceAtLeast(1.3.dp.toPx())
 
-    // Raised happy eyebrows (inspired by attached smiley animation)
+    // Raised happy eyebrows
     val leftBrow = Path().apply {
         moveTo(center.x - eyeOffsetX - radius * 0.14f, eyeY - radius * 0.24f)
         quadraticTo(
@@ -605,8 +608,8 @@ private fun DrawScope.drawHappySmileFaceExpression(center: Offset, radius: Float
             eyeY - radius * 0.24f
         )
     }
-    drawPath(leftBrow, FaceWarmGold, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
-    drawPath(rightBrow, FaceWarmGold, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
+    drawPath(leftBrow, FaceWarmGold, style = Stroke(width = browStrokeW, cap = StrokeCap.Round))
+    drawPath(rightBrow, FaceWarmGold, style = Stroke(width = browStrokeW, cap = StrokeCap.Round))
 
     // Bright happy eyes with tiny shine highlight
     drawCircle(faceColor, radius = radius * 0.13f, center = Offset(center.x - eyeOffsetX, eyeY))

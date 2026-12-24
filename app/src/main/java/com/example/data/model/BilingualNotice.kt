@@ -118,12 +118,32 @@ data class BilingualNotice(
     val titleMr: String = "",
     val messageEn: String = "",
     val messageMr: String = "",
+    val attachmentUrl: String = "",
+    val attachmentName: String = "",
+    val attachmentType: String = "",
+    val attachmentStoragePath: String = "",
     val operatorId: String = "oneclicknet",
     val createdAt: Timestamp = Timestamp.now(),
     val pushDelivered: Boolean = false
 ) {
     val noticeType: NoticeType get() = NoticeType.fromKey(type)
     val isSingleUser: Boolean get() = targetUserId.isNotBlank()
+    val hasAttachment: Boolean get() = attachmentUrl.isNotBlank()
+    val attachmentBadgeLabel: String
+        get() {
+            val lowerType = attachmentType.lowercase(Locale.ROOT)
+            val lowerName = attachmentName.lowercase(Locale.ROOT)
+            return when {
+                lowerType.contains("android.package-archive") || lowerName.endsWith(".apk") -> "APK"
+                lowerType.contains("pdf") || lowerName.endsWith(".pdf") -> "PDF"
+                lowerType.startsWith("image/") ||
+                    lowerName.endsWith(".png") ||
+                    lowerName.endsWith(".jpg") ||
+                    lowerName.endsWith(".jpeg") ||
+                    lowerName.endsWith(".webp") -> "IMAGE"
+                else -> "FILE"
+            }
+        }
     val resolvedFcmTopic: String
         get() = fcmTopic.ifBlank {
             if (isSingleUser) "customer_${targetUserId.trim().uppercase(Locale.ROOT)}" else "all_customers"
@@ -134,5 +154,8 @@ data class PublishNoticeResult(
     val noticeId: String,
     val fcmTopic: String,
     val pushSent: Boolean,
-    val pushStatusNote: String
+    val pushStatusNote: String,
+    val attachmentUrl: String = "",
+    val attachmentName: String = "",
+    val attachmentType: String = ""
 )

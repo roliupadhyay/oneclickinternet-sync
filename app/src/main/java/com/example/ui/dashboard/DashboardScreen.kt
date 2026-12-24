@@ -6,8 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -62,6 +64,8 @@ import com.example.notifications.AdminAlertMonitorService
 import com.example.notifications.AdminAlertNotifier
 import com.example.notifications.BatteryOptimizationHelper
 import com.example.pdf.InvoicePdfHelper
+import com.example.ui.components.SubSectionBackHeader
+import com.example.ui.components.TopLeftBackButton
 import com.example.BuildConfig
 import com.example.update.AppUpdateInfo
 import com.example.update.InAppUpdater
@@ -574,7 +578,7 @@ fun DashboardScreen(
             notices = notices,
             knownUserIds = knownUserIds,
             onBack = { showNoticeCreator = false },
-            onPublishNotice = { targetUserId, area, type, titleEn, titleMr, messageEn, messageMr ->
+            onPublishNotice = { targetUserId, area, type, titleEn, titleMr, messageEn, messageMr, attachmentUri, onUploadProgress ->
                 repository.publishBilingualNotice(
                     targetUserId = targetUserId,
                     area = area,
@@ -582,7 +586,9 @@ fun DashboardScreen(
                     titleEn = titleEn,
                     titleMr = titleMr,
                     messageEn = messageEn,
-                    messageMr = messageMr
+                    messageMr = messageMr,
+                    attachmentUri = attachmentUri,
+                    onUploadProgress = onUploadProgress
                 )
             },
             onDeleteNotice = { noticeId -> repository.deleteNotice(noticeId) },
@@ -618,6 +624,10 @@ fun DashboardScreen(
             )
         }
         return
+    }
+
+    BackHandler(enabled = activeSection != "payments") {
+        activeSection = "payments"
     }
 
     Scaffold(
@@ -812,14 +822,46 @@ fun DashboardScreen(
             }
         }
     ) { padding ->
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(MaterialTheme.colorScheme.background),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .background(MaterialTheme.colorScheme.background)
         ) {
+            AnimatedVisibility(visible = activeSection != "payments") {
+                val (subTitle, subSubtitle, backTag) = when (activeSection) {
+                    "logs" -> Triple(
+                        "Live Customer Logs",
+                        "Real-time typing & action telemetry",
+                        "logs_back_button"
+                    )
+                    "customers" -> Triple(
+                        "All Customers & Leads",
+                        "Website & OneClick Fiber entries",
+                        "customers_back_button"
+                    )
+                    "requests" -> Triple(
+                        "Requests & Activity",
+                        "Support tickets & service requests",
+                        "requests_back_button"
+                    )
+                    else -> Triple("Dashboard", null, "section_back_button")
+                }
+                SubSectionBackHeader(
+                    title = subTitle,
+                    subtitle = subSubtitle,
+                    onBack = { activeSection = "payments" },
+                    testTag = backTag
+                )
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             if (newAlertMessage != null) {
                 item {
                     Surface(
@@ -1755,9 +1797,10 @@ fun DashboardScreen(
                             )
                         }
                     )
-                }
             }
             }
+            }
+        }
         }
     }
 
@@ -2321,7 +2364,19 @@ fun AddPaymentDialog(onDismiss: () -> Unit, onSave: (TransactionItem) -> Unit) {
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Record Payment / UTR", fontWeight = FontWeight.Bold) },
+        title = {
+            BackHandler { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = onDismiss,
+                    testTag = "add_payment_back_button"
+                )
+                Text("Record Payment / UTR", fontWeight = FontWeight.Bold)
+            }
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -2525,7 +2580,19 @@ fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) 
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Export CSV Report", fontWeight = FontWeight.Bold) },
+        title = {
+            BackHandler { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = onDismiss,
+                    testTag = "export_csv_back_button"
+                )
+                Text("Export CSV Report", fontWeight = FontWeight.Bold)
+            }
+        },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -2608,7 +2675,19 @@ fun MarkAsPaidDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("✅ Mark Transaction as Paid", fontWeight = FontWeight.Bold) },
+        title = {
+            BackHandler { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = onDismiss,
+                    testTag = "mark_paid_back_button"
+                )
+                Text("✅ Mark Transaction as Paid", fontWeight = FontWeight.Bold)
+            }
+        },
         text = {
             Column(
                 modifier = Modifier
@@ -2669,7 +2748,19 @@ fun MarkAsUnpaidDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("↩️ Mark Transaction as Unpaid", fontWeight = FontWeight.Bold) },
+        title = {
+            BackHandler { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = onDismiss,
+                    testTag = "mark_unpaid_back_button"
+                )
+                Text("↩️ Mark Transaction as Unpaid", fontWeight = FontWeight.Bold)
+            }
+        },
         text = {
             Text(
                 text = "Are you sure you want to revert ${item.customerName}'s transaction (${item.displayInvoiceNo}) to Unpaid status?",

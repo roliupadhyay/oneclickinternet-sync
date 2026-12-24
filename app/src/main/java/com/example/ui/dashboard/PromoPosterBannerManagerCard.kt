@@ -1,6 +1,7 @@
 package com.example.ui.dashboard
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -70,6 +71,7 @@ import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.model.PromoBannerConfig
+import com.example.ui.components.TopLeftBackButton
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -620,14 +622,29 @@ fun PromoPosterBannerManagerCard(
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.RestartAlt,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
+            title = {
+                BackHandler { showResetConfirm = false }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TopLeftBackButton(
+                        onClick = { showResetConfirm = false },
+                        testTag = "promo_banner_reset_back_button"
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.RestartAlt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text("Reset Promo Poster?", fontWeight = FontWeight.Bold)
+                    }
+                }
             },
-            title = { Text("Reset Promo Poster?") },
             text = {
                 Text(
                     "This restores the default OneClick poster and turns banner visibility ON across both the Website and OneClick Fiber Customer App in real time."

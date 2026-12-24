@@ -1,6 +1,7 @@
 package com.example.ui.dashboard
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.TopLeftBackButton
 
 data class TechnicianDispatchTarget(
     val collection: String,
@@ -286,18 +288,32 @@ fun AssignTechnicianDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
-        icon = {
-            Icon(
-                imageVector = Icons.Default.Engineering,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
         title = {
-            Text(
-                text = "👷 Assign Technician",
-                fontWeight = FontWeight.Bold
-            )
+            BackHandler(enabled = !isSaving) { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = { if (!isSaving) onDismiss() },
+                    enabled = !isSaving,
+                    testTag = "assign_tech_back_button"
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Engineering,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "👷 Assign Technician",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         },
         text = {
             Column(
@@ -456,21 +472,34 @@ fun OtpVerificationDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isVerifying) onDismiss() },
-        icon = {
-            Icon(
-                imageVector = Icons.Default.Lock,
-                contentDescription = null,
-                tint = Color(0xFF0284C7),
-                modifier = Modifier.size(32.dp)
-            )
-        },
         title = {
-            Text(
-                text = "🔐 Enter Customer 4-Digit OTP to Complete",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                textAlign = TextAlign.Center
-            )
+            BackHandler(enabled = !isVerifying) { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = { if (!isVerifying) onDismiss() },
+                    enabled = !isVerifying,
+                    testTag = "otp_verify_back_button"
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = Color(0xFF0284C7),
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        text = "🔐 Enter Customer 4-Digit OTP to Complete",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.5.sp
+                    )
+                }
+            }
         },
         text = {
             Column(

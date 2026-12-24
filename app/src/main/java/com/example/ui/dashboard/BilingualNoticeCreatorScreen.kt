@@ -1,6 +1,13 @@
 package com.example.ui.dashboard
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -23,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -34,6 +42,7 @@ import com.example.data.model.BilingualNotice
 import com.example.data.model.NoticeConstants
 import com.example.data.model.NoticeType
 import com.example.data.model.PublishNoticeResult
+import com.example.ui.components.TopLeftBackButton
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -43,6 +52,66 @@ private val NoticeAmber = Color(0xFFF59E0B)
 private val NoticeAmberText = Color(0xFFD97706)
 private val NoticeBroadcastBlue = Color(0xFF0284C7)
 private val NoticeSingleViolet = Color(0xFF7C3AED)
+
+private data class PickedNoticeAttachment(
+    val uri: Uri,
+    val displayName: String,
+    val sizeBytes: Long,
+    val badgeLabel: String
+)
+
+private fun inspectPickedAttachment(context: Context, uri: Uri): PickedNoticeAttachment {
+    var name = "Selected File"
+    var size = -1L
+    try {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0) {
+                    cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }?.let { name = it }
+                }
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    size = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+    } catch (_: Exception) {
+    }
+    val mime = context.contentResolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
+    val lower = name.lowercase(Locale.ROOT)
+    val badge = when {
+        mime.contains("android.package-archive") || lower.endsWith(".apk") -> "APK"
+        mime.contains("pdf") || lower.endsWith(".pdf") -> "PDF"
+        mime.startsWith("image/") ||
+            lower.endsWith(".png") ||
+            lower.endsWith(".jpg") ||
+            lower.endsWith(".jpeg") ||
+            lower.endsWith(".webp") -> "IMAGE"
+        else -> "FILE"
+    }
+    return PickedNoticeAttachment(
+        uri = uri,
+        displayName = name,
+        sizeBytes = size,
+        badgeLabel = badge
+    )
+}
+
+private fun formatFileSizeLabel(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${(bytes / 1024L)} KB"
+        else -> String.format(Locale.US, "%.2f MB", bytes.toDouble() / (1024.0 * 1024.0))
+    }
+}
 
 @Composable
 fun BilingualNoticeCreatorButton(
@@ -115,9 +184,9 @@ fun BilingualNoticeCreatorButton(
                     )
                     Text(
                         text = if (activeNoticesCount > 0) {
-                            "$activeNoticesCount Live Alert(s) • All / Single + Auto-Delete on OFF"
+                            "$activeNoticesCount Live Alert(s) • Custom Message + File/APK Push"
                         } else {
-                            "All Customers & Single User • Auto-Delete on OFF"
+                            "Custom Message + File/PDF/Image/APK • Auto-Delete on OFF"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.5.sp,
@@ -171,7 +240,9 @@ fun BilingualNoticeCreatorScreen(
         titleEn: String,
         titleMr: String,
         messageEn: String,
-        messageMr: String
+        messageMr: String,
+        attachmentUri: Uri?,
+        onUploadProgress: (Int) -> Unit
     ) -> Result<PublishNoticeResult>,
     onDeleteNotice: suspend (String) -> Result<Unit>,
     onDeleteNoticesByIds: suspend (List<String>) -> Result<Int> = { ids ->
@@ -189,33 +260,38 @@ fun BilingualNoticeCreatorScreen(
 ) {
     BackHandler { onBack() }
 
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val broadcastNotices = remember(notices) { notices.filter { !it.isSingleUser } }
     val singleUserNotices = remember(notices) { notices.filter { it.isSingleUser } }
 
-    // Section A: All Customers Notification (Broadcast / Area) state
+    // Section A: All Customers Notification (Broadcast / Area) state — clean unrestricted inputs
     var broadcastSectionEnabled by remember { mutableStateOf(true) }
     var broadcastType by remember { mutableStateOf(NoticeType.SERVICE_ALERT) }
     var broadcastArea by remember { mutableStateOf(NoticeConstants.KALYAN_EAST_AREAS.first()) }
     var broadcastAreaExpanded by remember { mutableStateOf(false) }
-    val defaultBroadcastTpl = NoticeConstants.QUICK_TEMPLATES.first()
-    var broadcastTitleEn by remember { mutableStateOf(defaultBroadcastTpl.titleEn) }
-    var broadcastTitleMr by remember { mutableStateOf(defaultBroadcastTpl.titleMr) }
-    var broadcastMessageEn by remember { mutableStateOf(defaultBroadcastTpl.messageEn) }
-    var broadcastMessageMr by remember { mutableStateOf(defaultBroadcastTpl.messageMr) }
+    var broadcastTitleEn by remember { mutableStateOf("") }
+    var broadcastTitleMr by remember { mutableStateOf("") }
+    var broadcastMessageEn by remember { mutableStateOf("") }
+    var broadcastMessageMr by remember { mutableStateOf("") }
+    var showBroadcastMarathiFields by remember { mutableStateOf(false) }
+    var broadcastAttachment by remember { mutableStateOf<PickedNoticeAttachment?>(null) }
+    var broadcastUploadProgress by remember { mutableIntStateOf(0) }
     var isSendingBroadcast by remember { mutableStateOf(false) }
     var isClearingBroadcast by remember { mutableStateOf(false) }
 
-    // Section B: Single Customer Notification (1 User ID) state
+    // Section B: Single Customer Notification (1 User ID) state — clean unrestricted inputs
     var singleSectionEnabled by remember { mutableStateOf(true) }
     var singleTargetUserId by remember { mutableStateOf("") }
     var singleType by remember { mutableStateOf(NoticeType.PERSONAL_REMINDER) }
-    val defaultSingleTpl = NoticeConstants.QUICK_TEMPLATES.last()
-    var singleTitleEn by remember { mutableStateOf(defaultSingleTpl.titleEn) }
-    var singleTitleMr by remember { mutableStateOf(defaultSingleTpl.titleMr) }
-    var singleMessageEn by remember { mutableStateOf(defaultSingleTpl.messageEn) }
-    var singleMessageMr by remember { mutableStateOf(defaultSingleTpl.messageMr) }
+    var singleTitleEn by remember { mutableStateOf("") }
+    var singleTitleMr by remember { mutableStateOf("") }
+    var singleMessageEn by remember { mutableStateOf("") }
+    var singleMessageMr by remember { mutableStateOf("") }
+    var showSingleMarathiFields by remember { mutableStateOf(false) }
+    var singleAttachment by remember { mutableStateOf<PickedNoticeAttachment?>(null) }
+    var singleUploadProgress by remember { mutableIntStateOf(0) }
     var isSendingSingle by remember { mutableStateOf(false) }
     var isClearingSingle by remember { mutableStateOf(false) }
 
@@ -224,7 +300,24 @@ fun BilingualNoticeCreatorScreen(
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
-    // Sync section toggles ON automatically whenever a new notice arrives from Firestore
+    val broadcastFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            broadcastAttachment = inspectPickedAttachment(context, uri)
+            statusBanner = null
+        }
+    }
+
+    val singleFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            singleAttachment = inspectPickedAttachment(context, uri)
+            statusBanner = null
+        }
+    }
+
     LaunchedEffect(broadcastNotices.size) {
         if (broadcastNotices.isNotEmpty()) broadcastSectionEnabled = true
     }
@@ -236,15 +329,11 @@ fun BilingualNoticeCreatorScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(
+                    TopLeftBackButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("notice_creator_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Dashboard"
-                        )
-                    }
+                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                        testTag = "notice_creator_back_button"
+                    )
                 },
                 title = {
                     Column {
@@ -266,7 +355,7 @@ fun BilingualNoticeCreatorScreen(
                                     .background(NoticeEmerald)
                             )
                             Text(
-                                text = "(default) DB • notices • Auto-Delete on OFF",
+                                text = "(default) DB • notices + Storage pushed_files/",
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -534,7 +623,6 @@ fun BilingualNoticeCreatorScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                                // Kalyan East (421306) Area Dropdown
                                 ExposedDropdownMenuBox(
                                     expanded = broadcastAreaExpanded,
                                     onExpandedChange = { broadcastAreaExpanded = !broadcastAreaExpanded }
@@ -573,7 +661,6 @@ fun BilingualNoticeCreatorScreen(
                                     }
                                 }
 
-                                // Type Chips + Quick Bilingual Templates
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -603,9 +690,21 @@ fun BilingualNoticeCreatorScreen(
                                                 broadcastTitleMr = tpl.titleMr
                                                 broadcastMessageEn = tpl.messageEn
                                                 broadcastMessageMr = tpl.messageMr
+                                                showBroadcastMarathiFields = true
                                                 statusBanner = null
                                             },
                                             label = { Text(tpl.chipLabel, fontSize = 11.sp) }
+                                        )
+                                    }
+                                    if (broadcastTitleEn.isNotBlank() || broadcastMessageEn.isNotBlank() || broadcastTitleMr.isNotBlank() || broadcastMessageMr.isNotBlank()) {
+                                        AssistChip(
+                                            onClick = {
+                                                broadcastTitleEn = ""
+                                                broadcastTitleMr = ""
+                                                broadcastMessageEn = ""
+                                                broadcastMessageMr = ""
+                                            },
+                                            label = { Text("🧹 Clear Text", fontSize = 11.sp) }
                                         )
                                     }
                                 }
@@ -613,7 +712,8 @@ fun BilingualNoticeCreatorScreen(
                                 OutlinedTextField(
                                     value = broadcastTitleEn,
                                     onValueChange = { broadcastTitleEn = it },
-                                    label = { Text("English Title") },
+                                    label = { Text("Title (English / हिंदी / मराठी)") },
+                                    placeholder = { Text("Type any custom title...") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -621,43 +721,84 @@ fun BilingualNoticeCreatorScreen(
                                         .testTag("broadcast_title_en_input")
                                 )
                                 OutlinedTextField(
-                                    value = broadcastTitleMr,
-                                    onValueChange = { broadcastTitleMr = it },
-                                    label = { Text("मराठी शीर्षक (Marathi Title)") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("broadcast_title_mr_input")
-                                )
-                                OutlinedTextField(
                                     value = broadcastMessageEn,
                                     onValueChange = { broadcastMessageEn = it },
-                                    label = { Text("English Message") },
-                                    minLines = 2,
-                                    maxLines = 4,
+                                    label = { Text("Message (English / हिंदी / मराठी)") },
+                                    placeholder = { Text("Type any custom message freely...") },
+                                    minLines = 3,
+                                    maxLines = 6,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("broadcast_message_en_input")
                                 )
-                                OutlinedTextField(
-                                    value = broadcastMessageMr,
-                                    onValueChange = { broadcastMessageMr = it },
-                                    label = { Text("मराठी संदेश (Marathi Message)") },
-                                    minLines = 2,
-                                    maxLines = 4,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("broadcast_message_mr_input")
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = { showBroadcastMarathiFields = !showBroadcastMarathiFields },
+                                        modifier = Modifier.testTag("toggle_broadcast_marathi_fields")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showBroadcastMarathiFields) Icons.Default.ExpandLess else Icons.Default.Translate,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (showBroadcastMarathiFields) "Hide Extra Marathi Fields" else "➕ Separate Marathi Title / Message (Optional)",
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = showBroadcastMarathiFields) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = broadcastTitleMr,
+                                            onValueChange = { broadcastTitleMr = it },
+                                            label = { Text("मराठी शीर्षक (Optional Marathi Title)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("broadcast_title_mr_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = broadcastMessageMr,
+                                            onValueChange = { broadcastMessageMr = it },
+                                            label = { Text("मराठी संदेश (Optional Marathi Message)") },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("broadcast_message_mr_input")
+                                        )
+                                    }
+                                }
+
+                                NoticeAttachmentPickerBlock(
+                                    picked = broadcastAttachment,
+                                    isUploading = isSendingBroadcast && broadcastAttachment != null,
+                                    uploadProgress = broadcastUploadProgress,
+                                    accentColor = NoticeBroadcastBlue,
+                                    pickerTestTag = "broadcast_attach_file_button",
+                                    clearTestTag = "broadcast_clear_file_button",
+                                    onPickClick = { broadcastFilePickerLauncher.launch(arrayOf("*/*")) },
+                                    onClearClick = { broadcastAttachment = null }
                                 )
 
                                 Button(
                                     onClick = {
                                         isSendingBroadcast = true
+                                        broadcastUploadProgress = 0
                                         statusBanner = null
                                         scope.launch {
+                                            val pickedUri = broadcastAttachment?.uri
                                             val result = onPublishNotice(
                                                 "",
                                                 broadcastArea,
@@ -665,14 +806,22 @@ fun BilingualNoticeCreatorScreen(
                                                 broadcastTitleEn,
                                                 broadcastTitleMr,
                                                 broadcastMessageEn,
-                                                broadcastMessageMr
+                                                broadcastMessageMr,
+                                                pickedUri,
+                                                { pct -> broadcastUploadProgress = pct }
                                             )
                                             isSendingBroadcast = false
                                             result.fold(
                                                 onSuccess = { pub ->
-                                                    statusBanner = true to "Broadcast sent live (notices/${pub.noticeId}) • Topic: ${pub.fcmTopic}. ${pub.pushStatusNote}"
+                                                    broadcastAttachment = null
+                                                    broadcastUploadProgress = 0
+                                                    val attachInfo = if (pub.attachmentName.isNotBlank()) {
+                                                        " • Attached: ${pub.attachmentName}"
+                                                    } else ""
+                                                    statusBanner = true to "Broadcast sent live (notices/${pub.noticeId}) • Topic: ${pub.fcmTopic}$attachInfo. ${pub.pushStatusNote}"
                                                 },
                                                 onFailure = { err ->
+                                                    broadcastUploadProgress = 0
                                                     statusBanner = false to (err.localizedMessage ?: "Failed to send broadcast notification.")
                                                 }
                                             )
@@ -696,7 +845,14 @@ fun BilingualNoticeCreatorScreen(
                                             color = Color.White
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Sending Broadcast...", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (broadcastAttachment != null && broadcastUploadProgress in 1..99) {
+                                                "Uploading File ($broadcastUploadProgress%)..."
+                                            } else {
+                                                "Sending Broadcast..."
+                                            },
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     } else {
                                         Icon(Icons.Default.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -825,7 +981,7 @@ fun BilingualNoticeCreatorScreen(
                                         val cleanId = singleTargetUserId.trim()
                                         Text(
                                             if (cleanId.isNotBlank()) {
-                                                "Delivers strictly to FCM topic \"customer_${cleanId.uppercase(java.util.Locale.ROOT)}\" & that customer only."
+                                                "Delivers strictly to FCM topic \"customer_${cleanId.uppercase(Locale.ROOT)}\" & that customer only."
                                             } else {
                                                 "Accepts any Customer User ID format."
                                             }
@@ -855,7 +1011,6 @@ fun BilingualNoticeCreatorScreen(
                                     }
                                 }
 
-                                // Type Chips + Quick Bilingual Templates
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -885,9 +1040,21 @@ fun BilingualNoticeCreatorScreen(
                                                 singleTitleMr = tpl.titleMr
                                                 singleMessageEn = tpl.messageEn
                                                 singleMessageMr = tpl.messageMr
+                                                showSingleMarathiFields = true
                                                 statusBanner = null
                                             },
                                             label = { Text(tpl.chipLabel, fontSize = 11.sp) }
+                                        )
+                                    }
+                                    if (singleTitleEn.isNotBlank() || singleMessageEn.isNotBlank() || singleTitleMr.isNotBlank() || singleMessageMr.isNotBlank()) {
+                                        AssistChip(
+                                            onClick = {
+                                                singleTitleEn = ""
+                                                singleTitleMr = ""
+                                                singleMessageEn = ""
+                                                singleMessageMr = ""
+                                            },
+                                            label = { Text("🧹 Clear Text", fontSize = 11.sp) }
                                         )
                                     }
                                 }
@@ -895,7 +1062,8 @@ fun BilingualNoticeCreatorScreen(
                                 OutlinedTextField(
                                     value = singleTitleEn,
                                     onValueChange = { singleTitleEn = it },
-                                    label = { Text("English Title") },
+                                    label = { Text("Title (English / हिंदी / मराठी)") },
+                                    placeholder = { Text("Type any custom title...") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
@@ -903,36 +1071,75 @@ fun BilingualNoticeCreatorScreen(
                                         .testTag("single_title_en_input")
                                 )
                                 OutlinedTextField(
-                                    value = singleTitleMr,
-                                    onValueChange = { singleTitleMr = it },
-                                    label = { Text("मराठी शीर्षक (Marathi Title)") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("single_title_mr_input")
-                                )
-                                OutlinedTextField(
                                     value = singleMessageEn,
                                     onValueChange = { singleMessageEn = it },
-                                    label = { Text("English Message") },
-                                    minLines = 2,
-                                    maxLines = 4,
+                                    label = { Text("Message (English / हिंदी / मराठी)") },
+                                    placeholder = { Text("Type any custom message freely...") },
+                                    minLines = 3,
+                                    maxLines = 6,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("single_message_en_input")
                                 )
-                                OutlinedTextField(
-                                    value = singleMessageMr,
-                                    onValueChange = { singleMessageMr = it },
-                                    label = { Text("मराठी संदेश (Marathi Message)") },
-                                    minLines = 2,
-                                    maxLines = 4,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("single_message_mr_input")
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    TextButton(
+                                        onClick = { showSingleMarathiFields = !showSingleMarathiFields },
+                                        modifier = Modifier.testTag("toggle_single_marathi_fields")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showSingleMarathiFields) Icons.Default.ExpandLess else Icons.Default.Translate,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (showSingleMarathiFields) "Hide Extra Marathi Fields" else "➕ Separate Marathi Title / Message (Optional)",
+                                            fontSize = 11.5.sp
+                                        )
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = showSingleMarathiFields) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedTextField(
+                                            value = singleTitleMr,
+                                            onValueChange = { singleTitleMr = it },
+                                            label = { Text("मराठी शीर्षक (Optional Marathi Title)") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("single_title_mr_input")
+                                        )
+                                        OutlinedTextField(
+                                            value = singleMessageMr,
+                                            onValueChange = { singleMessageMr = it },
+                                            label = { Text("मराठी संदेश (Optional Marathi Message)") },
+                                            minLines = 2,
+                                            maxLines = 4,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("single_message_mr_input")
+                                        )
+                                    }
+                                }
+
+                                NoticeAttachmentPickerBlock(
+                                    picked = singleAttachment,
+                                    isUploading = isSendingSingle && singleAttachment != null,
+                                    uploadProgress = singleUploadProgress,
+                                    accentColor = NoticeSingleViolet,
+                                    pickerTestTag = "single_attach_file_button",
+                                    clearTestTag = "single_clear_file_button",
+                                    onPickClick = { singleFilePickerLauncher.launch(arrayOf("*/*")) },
+                                    onClearClick = { singleAttachment = null }
                                 )
 
                                 Button(
@@ -943,8 +1150,10 @@ fun BilingualNoticeCreatorScreen(
                                             return@Button
                                         }
                                         isSendingSingle = true
+                                        singleUploadProgress = 0
                                         statusBanner = null
                                         scope.launch {
+                                            val pickedUri = singleAttachment?.uri
                                             val result = onPublishNotice(
                                                 cleanId,
                                                 "Single Customer",
@@ -952,14 +1161,22 @@ fun BilingualNoticeCreatorScreen(
                                                 singleTitleEn,
                                                 singleTitleMr,
                                                 singleMessageEn,
-                                                singleMessageMr
+                                                singleMessageMr,
+                                                pickedUri,
+                                                { pct -> singleUploadProgress = pct }
                                             )
                                             isSendingSingle = false
                                             result.fold(
                                                 onSuccess = { pub ->
-                                                    statusBanner = true to "Sent to User $cleanId (notices/${pub.noticeId}) • Topic: ${pub.fcmTopic}. ${pub.pushStatusNote}"
+                                                    singleAttachment = null
+                                                    singleUploadProgress = 0
+                                                    val attachInfo = if (pub.attachmentName.isNotBlank()) {
+                                                        " • Attached: ${pub.attachmentName}"
+                                                    } else ""
+                                                    statusBanner = true to "Sent to User $cleanId (notices/${pub.noticeId}) • Topic: ${pub.fcmTopic}$attachInfo. ${pub.pushStatusNote}"
                                                 },
                                                 onFailure = { err ->
+                                                    singleUploadProgress = 0
                                                     statusBanner = false to (err.localizedMessage ?: "Failed to send single-customer notification.")
                                                 }
                                             )
@@ -983,7 +1200,14 @@ fun BilingualNoticeCreatorScreen(
                                             color = Color.White
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text("Sending to Customer...", fontWeight = FontWeight.Bold)
+                                        Text(
+                                            text = if (singleAttachment != null && singleUploadProgress in 1..99) {
+                                                "Uploading File ($singleUploadProgress%)..."
+                                            } else {
+                                                "Sending to Customer..."
+                                            },
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     } else {
                                         Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
@@ -1031,7 +1255,7 @@ fun BilingualNoticeCreatorScreen(
                         }
                     }
                     Text(
-                        text = "Toggling any switch to OFF permanently deletes that document from Firestore instantly.",
+                        text = "Toggling any switch to OFF permanently deletes that message and attached file immediately.",
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1060,6 +1284,18 @@ fun BilingualNoticeCreatorScreen(
                     LiveNoticeSwitchCard(
                         notice = notice,
                         isBusy = isBusy,
+                        onOpenAttachment = { url ->
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                context.startActivity(intent)
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    "Cannot open file link: ${e.localizedMessage}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        },
                         onTurnOffAndDelete = {
                             busyNoticeIds = busyNoticeIds + notice.id
                             scope.launch {
@@ -1089,17 +1325,32 @@ fun BilingualNoticeCreatorScreen(
     if (showDeleteAllConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteAllConfirm = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Default.DeleteSweep,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error
-                )
+            title = {
+                BackHandler { showDeleteAllConfirm = false }
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TopLeftBackButton(
+                        onClick = { showDeleteAllConfirm = false },
+                        testTag = "delete_all_notices_back_button"
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text("Delete All Old Notifications?", fontWeight = FontWeight.Bold)
+                    }
+                }
             },
-            title = { Text("Delete All Old Notifications?") },
             text = {
                 Text(
-                    "This permanently deletes all ${notices.size} notification(s) from the (default) Firestore DB (notices collection). They will vanish immediately from both the Website and OneClick Fiber Customer App."
+                    "This permanently deletes all ${notices.size} notification(s) and their attached files from the (default) Firestore DB (notices collection). They will vanish immediately from both the Website and OneClick Fiber Customer App."
                 )
             },
             confirmButton = {
@@ -1140,9 +1391,137 @@ fun BilingualNoticeCreatorScreen(
 }
 
 @Composable
+private fun NoticeAttachmentPickerBlock(
+    picked: PickedNoticeAttachment?,
+    isUploading: Boolean,
+    uploadProgress: Int,
+    accentColor: Color,
+    pickerTestTag: String,
+    clearTestTag: String,
+    onPickClick: () -> Unit,
+    onClearClick: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = onPickClick,
+            enabled = !isUploading,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag(pickerTestTag)
+        ) {
+            Icon(
+                imageVector = Icons.Default.AttachFile,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (picked == null) {
+                    "📎 Attach File / PDF / Image / APK (Optional)"
+                } else {
+                    "📎 Change Attached File"
+                },
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (picked != null) {
+            Surface(
+                color = accentColor.copy(alpha = 0.09f),
+                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = accentColor.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = picked.badgeLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accentColor,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = picked.displayName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val sizeLabel = formatFileSizeLabel(picked.sizeBytes)
+                            if (sizeLabel.isNotBlank()) {
+                                Text(
+                                    text = "$sizeLabel • Uploads to Firebase Storage (pushed_files/)",
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onClearClick,
+                            enabled = !isUploading,
+                            modifier = Modifier.testTag(clearTestTag)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Remove attached file",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    if (isUploading) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LinearProgressIndicator(
+                                progress = { (uploadProgress.coerceIn(0, 100)) / 100f },
+                                color = accentColor,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                            Text(
+                                text = "Uploading to pushed_files/ ... ${uploadProgress.coerceIn(0, 100)}%",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accentColor
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun LiveNoticeSwitchCard(
     notice: BilingualNotice,
     isBusy: Boolean,
+    onOpenAttachment: (String) -> Unit,
     onTurnOffAndDelete: () -> Unit
 ) {
     val dateLabel = remember(notice.createdAt) {
@@ -1211,20 +1590,12 @@ private fun LiveNoticeSwitchCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                // Individual ON / OFF Toggle Switch → OFF permanently deletes from Firestore immediately!
                 if (isBusy) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 } else {
                     Switch(
                         checked = notice.active,
-                        onCheckedChange = { newState ->
-                            if (!newState) {
-                                onTurnOffAndDelete()
-                            } else {
-                                // Already active in list; even toggling off deletes permanently
-                                onTurnOffAndDelete()
-                            }
-                        },
+                        onCheckedChange = { _ -> onTurnOffAndDelete() },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = NoticeEmerald
@@ -1302,6 +1673,55 @@ private fun LiveNoticeSwitchCard(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+            }
+
+            if (notice.hasAttachment) {
+                Surface(
+                    color = accentColor.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenAttachment(notice.attachmentUrl) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = accentColor.copy(alpha = 0.20f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = notice.attachmentBadgeLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = accentColor,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        Text(
+                            text = "📎 ${notice.attachmentName.ifBlank { "Attached File" }}",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Download attached file",
+                            tint = accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

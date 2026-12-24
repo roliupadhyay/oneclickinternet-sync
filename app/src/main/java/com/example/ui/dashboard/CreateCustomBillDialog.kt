@@ -1,5 +1,6 @@
 package com.example.ui.dashboard
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.TransactionItem
 import com.example.data.model.UnifiedCustomerEntry
+import com.example.ui.components.TopLeftBackButton
 import com.google.firebase.Timestamp
 
 private data class CustomerPickOption(
@@ -96,25 +98,38 @@ fun CreateCustomBillDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Default.ReceiptLong,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
         title = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "Create Extra / Custom Bill",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
+            BackHandler { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = onDismiss,
+                    testTag = "custom_bill_back_button"
                 )
-                Text(
-                    text = "OneClickAdmin_Sync Exclusive • Syncs to Customer View Bill",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ReceiptLong,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column {
+                        Text(
+                            text = "Create Extra / Custom Bill",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp
+                        )
+                        Text(
+                            text = "OneClickAdmin_Sync Exclusive • Syncs to Customer View Bill",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         },
         text = {

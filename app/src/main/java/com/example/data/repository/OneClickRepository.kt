@@ -56,7 +56,9 @@ data class RealtimeCollectionUpdate<T>(
     val newlyAdded: List<T>
 )
 
-class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
+class OneClickRepository(context: Context) {
+    private val appContext = context.applicationContext
+
     // Strictly connect to the (default) Firestore database of project oneclick-internet
     private val db = FirebaseFirestore.getInstance()
 
@@ -1113,6 +1115,10 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                     titleMr = extractString(data, "titleMr"),
                     messageEn = extractString(data, "messageEn", "message", "body"),
                     messageMr = extractString(data, "messageMr"),
+                    attachmentUrl = extractString(data, "attachmentUrl", "fileUrl"),
+                    attachmentName = extractString(data, "attachmentName", "fileName"),
+                    attachmentType = extractString(data, "attachmentType", "mimeType", "fileType"),
+                    attachmentStoragePath = extractString(data, "attachmentStoragePath", "storagePath"),
                     operatorId = extractString(data, "operatorId", "createdBy").ifBlank { "oneclicknet" },
                     createdAt = createdTs,
                     pushDelivered = extractBoolean(data, false, "pushDelivered", "fcmSent")
@@ -1127,6 +1133,76 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
     }
 
+    private data class UploadedNoticeAttachment(
+        val url: String,
+        val name: String,
+        val type: String,
+        val storagePath: String
+    )
+
+    private fun resolveAttachmentMimeType(uri: Uri, fileName: String): String {
+        val rawMime = appContext.contentResolver.getType(uri)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val lowerName = fileName.lowercase(Locale.ROOT)
+        return when {
+            lowerName.endsWith(".apk") -> "application/vnd.android.package-archive"
+            lowerName.endsWith(".pdf") -> "application/pdf"
+            rawMime.isNotBlank() && rawMime != "application/octet-stream" -> rawMime
+            lowerName.endsWith(".png") -> "image/png"
+            lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") -> "image/jpeg"
+            lowerName.endsWith(".webp") -> "image/webp"
+            lowerName.endsWith(".gif") -> "image/gif"
+            lowerName.endsWith(".txt") -> "text/plain"
+            lowerName.endsWith(".csv") -> "text/csv"
+            lowerName.endsWith(".zip") -> "application/zip"
+            else -> rawMime.ifBlank { "application/octet-stream" }
+        }
+    }
+
+    private suspend fun uploadNoticeAttachment(
+        sourceUri: Uri,
+        onProgress: (Int) -> Unit
+    ): UploadedNoticeAttachment = withContext(Dispatchers.IO) {
+        val ts = System.currentTimeMillis()
+        val displayName = resolveDisplayName(appContext, sourceUri, "attachment_$ts").trim()
+            .ifBlank { "attachment_$ts" }
+        val safeFileName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "attachment_$ts" }
+        val mimeType = resolveAttachmentMimeType(sourceUri, displayName)
+        val storagePath = "pushed_files/${ts}_${safeFileName}"
+        val fileRef = storage.reference.child(storagePath)
+        val metadata = StorageMetadata.Builder()
+            .setContentType(mimeType)
+            .setCustomMetadata("uploadedBy", "oneclicknet")
+            .setCustomMetadata("source", "OneClickAdmin_Sync")
+            .setCustomMetadata("originalName", displayName)
+            .build()
+
+        onProgress(5)
+        val inputStream = appContext.contentResolver.openInputStream(sourceUri)
+            ?: throw IllegalStateException("Unable to open selected file for upload.")
+
+        inputStream.use { stream ->
+            val uploadTask = fileRef.putStream(stream, metadata)
+            uploadTask.addOnProgressListener { snap ->
+                val total = snap.totalByteCount
+                if (total > 0L) {
+                    val pct = ((snap.bytesTransferred * 100L) / total).toInt().coerceIn(5, 99)
+                    onProgress(pct)
+                }
+            }
+            uploadTask.await()
+        }
+
+        val downloadUrl = fileRef.downloadUrl.await().toString()
+        onProgress(100)
+        UploadedNoticeAttachment(
+            url = downloadUrl,
+            name = displayName,
+            type = mimeType,
+            storagePath = storagePath
+        )
+    }
+
     suspend fun publishBilingualNotice(
         targetUserId: String,
         area: String,
@@ -1134,7 +1210,9 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         titleEn: String,
         titleMr: String,
         messageEn: String,
-        messageMr: String
+        messageMr: String,
+        attachmentUri: Uri? = null,
+        onUploadProgress: (Int) -> Unit = {}
     ): Result<PublishNoticeResult> {
         val cleanUserId = targetUserId.trim()
         val cleanTitleEn = titleEn.trim()
@@ -1143,10 +1221,10 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val cleanMsgMr = messageMr.trim()
 
         if (cleanTitleEn.isBlank() && cleanTitleMr.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter at least one alert/offer title."))
+            return Result.failure(IllegalArgumentException("Please enter a notification title."))
         }
-        if (cleanMsgEn.isBlank() && cleanMsgMr.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter the English or Marathi message."))
+        if (cleanMsgEn.isBlank() && cleanMsgMr.isBlank() && attachmentUri == null) {
+            return Result.failure(IllegalArgumentException("Please enter a message or attach a file."))
         }
 
         val fcmTopic = if (cleanUserId.isNotBlank()) "customer_${cleanUserId.uppercase(Locale.ROOT)}" else "all_customers"
@@ -1155,6 +1233,12 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val effectiveArea = if (cleanUserId.isNotBlank()) area.ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() } else area
 
         return try {
+            val uploadedAttachment = if (attachmentUri != null) {
+                uploadNoticeAttachment(attachmentUri, onUploadProgress)
+            } else {
+                null
+            }
+
             val payload = hashMapOf<String, Any>(
                 "active" to true,
                 "targetUserId" to cleanUserId,
@@ -1169,6 +1253,10 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 "messageMr" to cleanMsgMr,
                 "title" to combinedTitle,
                 "body" to combinedBody,
+                "attachmentUrl" to (uploadedAttachment?.url ?: ""),
+                "attachmentName" to (uploadedAttachment?.name ?: ""),
+                "attachmentType" to (uploadedAttachment?.type ?: ""),
+                "attachmentStoragePath" to (uploadedAttachment?.storagePath ?: ""),
                 "operatorId" to "oneclicknet",
                 "createdBy" to "oneclicknet",
                 "createdAt" to FieldValue.serverTimestamp(),
@@ -1188,7 +1276,10 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 messageEn = cleanMsgEn,
                 messageMr = cleanMsgMr,
                 combinedTitle = combinedTitle,
-                combinedBody = combinedBody
+                combinedBody = combinedBody,
+                attachmentUrl = uploadedAttachment?.url ?: "",
+                attachmentName = uploadedAttachment?.name ?: "",
+                attachmentType = uploadedAttachment?.type ?: ""
             )
 
             try {
@@ -1207,7 +1298,10 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                     noticeId = docRef.id,
                     fcmTopic = fcmTopic,
                     pushSent = pushSent,
-                    pushStatusNote = pushNote
+                    pushStatusNote = pushNote,
+                    attachmentUrl = uploadedAttachment?.url ?: "",
+                    attachmentName = uploadedAttachment?.name ?: "",
+                    attachmentType = uploadedAttachment?.type ?: ""
                 )
             )
         } catch (ce: CancellationException) {
@@ -1229,7 +1323,10 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         messageEn: String,
         messageMr: String,
         combinedTitle: String,
-        combinedBody: String
+        combinedBody: String,
+        attachmentUrl: String = "",
+        attachmentName: String = "",
+        attachmentType: String = ""
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val jsonMediaType = "application/json; charset=utf-8".toMediaType()
         val bodyJson = JSONObject().apply {
@@ -1245,6 +1342,9 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             put("messageMr", messageMr)
             put("title", combinedTitle)
             put("body", combinedBody)
+            put("attachmentUrl", attachmentUrl)
+            put("attachmentName", attachmentName)
+            put("attachmentType", attachmentType)
             put("priority", "high")
             put("source", "AdminSync")
             put(
@@ -1261,6 +1361,9 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                     put("messageMr", messageMr)
                     put("title", combinedTitle)
                     put("body", combinedBody)
+                    put("attachmentUrl", attachmentUrl)
+                    put("attachmentName", attachmentName)
+                    put("attachmentType", attachmentType)
                 }
             )
         }
@@ -1311,9 +1414,29 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
     }
 
+    private suspend fun cleanupNoticeStorageFile(storagePath: String) {
+        if (storagePath.isBlank() || !storagePath.startsWith("pushed_files/")) return
+        try {
+            storage.reference.child(storagePath).delete().await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Non-fatal cleanup error for notice attachment $storagePath", e)
+        }
+    }
+
     suspend fun deleteNotice(noticeId: String): Result<Unit> {
         return try {
-            db.collection("notices").document(noticeId).delete().await()
+            val docRef = db.collection("notices").document(noticeId)
+            val storagePath = try {
+                docRef.get().await().getString("attachmentStoragePath").orEmpty()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                ""
+            }
+            docRef.delete().await()
+            cleanupNoticeStorageFile(storagePath)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -1326,6 +1449,17 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         val uniqueIds = noticeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (uniqueIds.isEmpty()) return Result.success(0)
         return try {
+            val storagePaths = mutableListOf<String>()
+            uniqueIds.forEach { id ->
+                try {
+                    val path = db.collection("notices").document(id).get().await()
+                        .getString("attachmentStoragePath").orEmpty()
+                    if (path.startsWith("pushed_files/")) storagePaths.add(path)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
+            }
             var deletedCount = 0
             uniqueIds.chunked(400).forEach { chunk ->
                 val batch = db.batch()
@@ -1335,6 +1469,7 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                 batch.commit().await()
                 deletedCount += chunk.size
             }
+            storagePaths.distinct().forEach { cleanupNoticeStorageFile(it) }
             Result.success(deletedCount)
         } catch (ce: CancellationException) {
             throw ce
@@ -1348,7 +1483,20 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         return try {
             val snapshot = db.collection("notices").get().await()
             val ids = snapshot.documents.map { it.id }
-            deleteNoticesByIds(ids)
+            val storagePaths = snapshot.documents.mapNotNull { doc ->
+                doc.getString("attachmentStoragePath")?.takeIf { it.startsWith("pushed_files/") }
+            }.distinct()
+            var deletedCount = 0
+            ids.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(db.collection("notices").document(id))
+                }
+                batch.commit().await()
+                deletedCount += chunk.size
+            }
+            storagePaths.forEach { cleanupNoticeStorageFile(it) }
+            Result.success(deletedCount)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {

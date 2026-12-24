@@ -1,9 +1,12 @@
 package com.example.ui.login
 
 import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -20,10 +23,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -40,11 +45,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LoginScreen(onLoginSuccess: () -> Unit) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
     val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val actionAreaBringIntoView = remember { BringIntoViewRequester() }
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
 
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -59,6 +68,13 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
 
     val prefs = remember {
         context.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
+    }
+
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0) {
+            delay(80L)
+            actionAreaBringIntoView.bringIntoView()
+        }
     }
 
     fun submitLogin() {
@@ -112,7 +128,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(
@@ -124,27 +140,18 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                 )
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
-            .imePadding(),
-        contentAlignment = Alignment.Center
+            .imePadding()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 440.dp)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .widthIn(max = 440.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Centered 96.dp × 96.dp Animated Scan + 10s Countdown + Sad/Smile Lock Badge
-            SecurityScanLockBadge(
-                authState = authState,
-                secondsLeft = secondsLeft,
-                failedAttemptKey = failedAttemptKey,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
@@ -154,7 +161,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Image(
@@ -162,11 +169,11 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                         contentDescription = "OneClickAdmin_Sync Logo",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(64.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
                         text = "OneClickAdmin_Sync",
@@ -176,7 +183,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
 
                     Text(
                         text = "OneClick Internet Broadband Services\nReal-Time Payment & UTR Sync",
@@ -185,7 +192,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
 
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
@@ -200,7 +207,7 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
 
                     OutlinedTextField(
                         value = username,
@@ -217,68 +224,111 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) {
+                                    scope.launch {
+                                        delay(120L)
+                                        actionAreaBringIntoView.bringIntoView()
+                                    }
+                                }
+                            }
                             .testTag("username_input"),
                         shape = RoundedCornerShape(12.dp)
                     )
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = {
-                            password = it
-                            errorMessage = null
-                            if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
-                        },
-                        enabled = !isLoading && authState != LockAuthState.SUCCESS,
-                        label = { Text("Operator Password") },
-                        placeholder = { Text("Operator Password") },
-                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { passwordVisible = !passwordVisible },
-                                enabled = !isLoading && authState != LockAuthState.SUCCESS
-                            ) {
-                                Icon(
-                                    imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (passwordVisible) "Hide password" else "Show password"
-                                )
-                            }
-                        },
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                    // Compact 44.dp Inline Lock / Scan / Sad / Smile Badge + Status Pill between Username & Password
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("password_input"),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                            .align(Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
-                            onClick = {
+                        SecurityScanLockBadge(
+                            authState = authState,
+                            secondsLeft = secondsLeft,
+                            failedAttemptKey = failedAttemptKey
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        SecurityLockStatusPill(
+                            authState = authState,
+                            secondsLeft = secondsLeft
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(actionAreaBringIntoView)
+                    ) {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
                                 errorMessage = null
                                 if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
-                                showForgotPasswordDialog = true
                             },
                             enabled = !isLoading && authState != LockAuthState.SUCCESS,
-                            modifier = Modifier.testTag("forgot_password_button")
+                            label = { Text("Operator Password") },
+                            placeholder = { Text("Operator Password") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    enabled = !isLoading && authState != LockAuthState.SUCCESS
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        scope.launch {
+                                            delay(120L)
+                                            actionAreaBringIntoView.bringIntoView()
+                                        }
+                                    }
+                                }
+                                .testTag("password_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            Text(
-                                text = "🔑 Forgot Password?",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            TextButton(
+                                onClick = {
+                                    errorMessage = null
+                                    if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
+                                    showForgotPasswordDialog = true
+                                },
+                                enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                                modifier = Modifier.testTag("forgot_password_button")
+                            ) {
+                                Text(
+                                    text = "🔑 Forgot Password?",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
-                    }
 
                     if (successMessage != null) {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -324,66 +374,67 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
-                    Button(
-                        onClick = { submitLogin() },
-                        enabled = !isLoading && authState != LockAuthState.SUCCESS,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = when (authState) {
-                                LockAuthState.SUCCESS -> Color(0xFF16A34A)
-                                LockAuthState.FAILED -> Color(0xFFDC2626)
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                            disabledContainerColor = when (authState) {
-                                LockAuthState.SUCCESS -> Color(0xFF16A34A)
-                                LockAuthState.VERIFYING -> Color(0xFF0E7490)
-                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                            },
-                            disabledContentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("login_button"),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        when (authState) {
-                            LockAuthState.VERIFYING -> {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = Color.White
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Verifying Security... ${secondsLeft}s",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
-                            LockAuthState.SUCCESS -> {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Verified & Unlocked!",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White
-                                )
-                            }
-                            else -> {
-                                Text(
-                                    text = "Secure Operator Login",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        Button(
+                            onClick = { submitLogin() },
+                            enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = when (authState) {
+                                    LockAuthState.SUCCESS -> Color(0xFF16A34A)
+                                    LockAuthState.FAILED -> Color(0xFFDC2626)
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                disabledContainerColor = when (authState) {
+                                    LockAuthState.SUCCESS -> Color(0xFF16A34A)
+                                    LockAuthState.VERIFYING -> Color(0xFF0E7490)
+                                    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                },
+                                disabledContentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("login_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            when (authState) {
+                                LockAuthState.VERIFYING -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Verifying Security... ${secondsLeft}s",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                                LockAuthState.SUCCESS -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Verified & Unlocked!",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = "Secure Operator Login",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

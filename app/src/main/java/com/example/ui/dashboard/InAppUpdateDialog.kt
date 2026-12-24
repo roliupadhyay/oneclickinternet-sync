@@ -1,5 +1,6 @@
 package com.example.ui.dashboard
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.TopLeftBackButton
 import com.example.update.AppUpdateInfo
 import com.example.update.InAppUpdater
 import java.io.File
@@ -47,27 +49,41 @@ fun InAppUpdateDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isDownloading) onDismiss() },
-        icon = {
-            Icon(
-                imageVector = if (isReadyToInstall) Icons.Default.CheckCircle else Icons.Default.SystemUpdate,
-                contentDescription = null,
-                tint = if (isReadyToInstall) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(36.dp)
-            )
-        },
         title = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = if (isReadyToInstall) "Ready to Install ${updateInfo.versionLabel}" else "Update Available: ${updateInfo.versionLabel}",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
+            BackHandler(enabled = !isDownloading) { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = { if (!isDownloading) onDismiss() },
+                    enabled = !isDownloading,
+                    testTag = "update_dialog_back_button"
                 )
-                Text(
-                    text = "${InAppUpdater.installedVersionLabel} → ${updateInfo.versionLabel}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isReadyToInstall) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isReadyToInstall) Icons.Default.CheckCircle else Icons.Default.SystemUpdate,
+                        contentDescription = null,
+                        tint = if (isReadyToInstall) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Column {
+                        Text(
+                            text = if (isReadyToInstall) "Ready to Install ${updateInfo.versionLabel}" else "Update Available: ${updateInfo.versionLabel}",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 17.sp
+                        )
+                        Text(
+                            text = "${InAppUpdater.installedVersionLabel} → ${updateInfo.versionLabel}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (isReadyToInstall) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         },
         text = {

@@ -1,5 +1,6 @@
 package com.example.ui.login
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -37,6 +38,7 @@ import com.example.auth.Msg91OtpClient
 import com.example.auth.OtpApiResult
 import com.example.auth.PasswordPolicy
 import com.example.data.repository.OneClickRepository
+import com.example.ui.components.TopLeftBackButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -168,6 +170,18 @@ fun ForgotPasswordDialog(
         }
     }
 
+    val handleBack: () -> Unit = {
+        if (!isBusy) {
+            errorMessage = null
+            infoMessage = null
+            when (step) {
+                ForgotPasswordStep.VERIFY_OTP -> step = ForgotPasswordStep.SEND_OTP
+                ForgotPasswordStep.SET_PASSWORD -> step = ForgotPasswordStep.VERIFY_OTP
+                ForgotPasswordStep.SEND_OTP, ForgotPasswordStep.SUCCESS -> onDismiss()
+            }
+        }
+    }
+
     Dialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
         properties = DialogProperties(
@@ -176,6 +190,8 @@ fun ForgotPasswordDialog(
             usePlatformDefaultWidth = false
         )
     ) {
+        BackHandler { handleBack() }
+
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,9 +205,23 @@ fun ForgotPasswordDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TopLeftBackButton(
+                        onClick = handleBack,
+                        enabled = !isBusy,
+                        testTag = "forgot_password_back_button"
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = if (step == ForgotPasswordStep.SUCCESS) {

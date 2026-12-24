@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.PaymentGatewayKey
 import com.example.data.model.PaymentGatewaysConfig
 import com.example.data.model.PaymentModeKey
+import com.example.ui.components.TopLeftBackButton
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -66,15 +67,11 @@ fun PaymentGatewayManagerScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(
+                    TopLeftBackButton(
                         onClick = onBack,
-                        modifier = Modifier.testTag("gateway_manager_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to Dashboard"
-                        )
-                    }
+                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                        testTag = "gateway_manager_back_button"
+                    )
                 },
                 title = {
                     Column {

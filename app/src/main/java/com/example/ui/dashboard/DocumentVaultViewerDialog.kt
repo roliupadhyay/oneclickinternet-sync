@@ -17,6 +17,7 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -55,6 +56,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.example.data.model.CustomerDocumentItem
+import com.example.ui.components.TopLeftBackButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -145,6 +147,8 @@ fun DocumentViewerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        BackHandler { onDismiss() }
+
         Surface(
             modifier = Modifier
                 .fillMaxSize()
@@ -164,17 +168,14 @@ fun DocumentViewerDialog(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
+                        TopLeftBackButton(
                             onClick = onDismiss,
-                            modifier = Modifier.testTag("viewer_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close viewer",
-                                tint = Color.White
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(6.dp))
+                            testTag = "viewer_close_button",
+                            containerColor = Color(0xFF1E293B),
+                            borderColor = Color(0xFF334155),
+                            contentColor = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = doc.documentType.ifBlank { "KYC Document" },
@@ -539,14 +540,25 @@ fun AttachKycDocumentDialog(
     AlertDialog(
         onDismissRequest = { if (!isUploading) onDismiss() },
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.UploadFile,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+            BackHandler(enabled = !isUploading) { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = { if (!isUploading) onDismiss() },
+                    enabled = !isUploading,
+                    testTag = "attach_kyc_back_button"
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Upload / Attach KYC Document", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.UploadFile,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Upload / Attach KYC Document", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                }
             }
         },
         text = {
