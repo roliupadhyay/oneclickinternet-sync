@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 
 async function generate() {
-    const src = path.join(__dirname, 'public/assets/aistudio/image_e3dd4aeb_89ff2c88.jpg');
+    const src = path.join(__dirname, 'app/src/main/res/drawable/ic_oneclick_logo.jpg');
     if (!fs.existsSync(src)) {
         console.error('Source icon not found at', src);
         process.exit(1);
@@ -23,18 +23,26 @@ async function generate() {
             fs.mkdirSync(outDir, { recursive: true });
         }
 
+        // Square icon (full-bleed, zero border padding, cover fit)
         await sharp(src)
-            .resize(item.size, item.size, { fit: 'cover' })
+            .resize(item.size, item.size, { fit: 'cover', position: 'centre' })
             .toFile(path.join(outDir, 'ic_launcher.png'));
 
+        // Round icon (with circular mask and alpha background)
+        const radius = item.size / 2;
+        const circleSvg = Buffer.from(
+            `<svg><circle cx="${radius}" cy="${radius}" r="${radius}"/></svg>`
+        );
+
         await sharp(src)
-            .resize(item.size, item.size, { fit: 'cover' })
+            .resize(item.size, item.size, { fit: 'cover', position: 'centre' })
+            .composite([{ input: circleSvg, blend: 'dest-in' }])
             .toFile(path.join(outDir, 'ic_launcher_round.png'));
 
-        console.log(`Generated icons for ${item.dir} (${item.size}x${item.size})`);
+        console.log(`Generated full-bleed icons for ${item.dir} (${item.size}x${item.size})`);
     }
 
-    console.log('Launcher icons generated successfully!');
+    console.log('All Android Launcher icons generated successfully!');
 }
 
 generate().catch(err => {

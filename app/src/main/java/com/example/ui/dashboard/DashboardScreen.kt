@@ -72,6 +72,17 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
+fun classifyTransactionTab(item: TransactionItem): String {
+    val s = item.paymentStatus.ifBlank { item.status }.trim().lowercase(Locale.ROOT)
+    return when {
+        item.isPaid || s == "paid" || s == "success" || s == "completed" || s == "verified" || s == "installed & active" || s == "active" -> "Paid"
+        s == "failed" || s == "cancelled" || s.contains("fail") -> "Failed"
+        s == "unpaid" -> "Unpaid"
+        s.contains("process") || s.contains("initiated") || s.contains("pending") || s.contains("gateway") -> "In Process"
+        else -> "In Process"
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
@@ -100,7 +111,7 @@ fun DashboardScreen(
     var customerLogs by remember { mutableStateOf<List<CustomerLogItem>>(emptyList()) }
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf("All") }
+    var selectedFilter by remember { mutableStateOf("Paid") }
     var selectedMode by remember { mutableStateOf("All Modes") }
     var entryFilter by remember { mutableStateOf("All") }
     var requestFilter by remember { mutableStateOf("All") }
@@ -111,6 +122,8 @@ fun DashboardScreen(
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
     var newAlertMessage by remember { mutableStateOf<String?>(null) }
+    var markAsPaidTarget by remember { mutableStateOf<TransactionItem?>(null) }
+    var markAsUnpaidTarget by remember { mutableStateOf<TransactionItem?>(null) }
 
     var assignTechTarget by remember { mutableStateOf<TechnicianDispatchTarget?>(null) }
     var isAssigningTech by remember { mutableStateOf(false) }
@@ -401,6 +414,11 @@ fun DashboardScreen(
         map.values.toList()
     }
 
+    val paidCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "Paid" } }
+    val inProcessCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "In Process" } }
+    val failedCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "Failed" } }
+    val unpaidCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "Unpaid" } }
+
     val filteredTransactions = remember(transactions, searchQuery, selectedFilter, selectedMode) {
         transactions.filter { item ->
             val matchesSearch = searchQuery.isBlank() ||
@@ -410,19 +428,7 @@ fun DashboardScreen(
                 item.userId.contains(searchQuery, ignoreCase = true) ||
                 item.technicianName.contains(searchQuery, ignoreCase = true)
 
-            val matchesTab = when (selectedFilter) {
-                "Today" -> {
-                    val cal = Calendar.getInstance().apply { time = item.timestamp.toDate() }
-                    cal.get(Calendar.DAY_OF_YEAR) == todayDay && cal.get(Calendar.YEAR) == todayYear
-                }
-                "Pending" -> !item.isPaid && !item.status.equals("Failed", ignoreCase = true)
-                "Verified" -> item.isPaid
-                "Bookings" -> item.isBooking
-                "IPTV" -> item.isIptvActivation
-                "Tickets" -> item.isTicket
-                "Renewals" -> item.isRenewal
-                else -> true
-            }
+            val matchesTab = classifyTransactionTab(item) == selectedFilter
 
             val matchesMode = when (selectedMode) {
                 "PayU" -> item.paymentMethod.contains("PayU", ignoreCase = true)
@@ -1344,6 +1350,81 @@ fun DashboardScreen(
                 )
             }
 
+            // Standalone Test Alert Sound & Vibration Button
+            item(key = "test_alert_button_entry") {
+                Surface(
+                    onClick = {
+                        AdminAlertNotifier.triggerSoundVibrationAndWake(context)
+                        AdminAlertNotifier.notifyFcmAlert(
+                            context = context,
+                            data = mapOf(
+                                "title" to "🔔 Test Alert • Sound & Vibration",
+                                "body" to "This is a test urgent lock-screen alert matching renewal & booking push notifications.",
+                                "trackId" to "TEST/99999",
+                                "amount" to "999",
+                                "customerName" to "Test Customer",
+                                "paymentMethod" to "PhonePe UPI"
+                            )
+                        )
+                        Toast.makeText(context, "Test Alert triggered! Check sound, vibration & lock screen.", Toast.LENGTH_LONG).show()
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 64.dp)
+                        .testTag("test_alert_sound_button")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiary,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "🔔 Test Alert Sound & Vibration",
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Test ringtone, heavy vibration & lock-screen pop-up instantly",
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Test Alert",
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            }
+
             // Search Bar
             item {
                 OutlinedTextField(
@@ -1372,35 +1453,60 @@ fun DashboardScreen(
                 )
             }
 
-            // Primary Filter Selection Chips (Mobile-Fit Horizontal Row)
+            // 4 Clean, Separate, Zero-Confusion Status Tabs
             item {
-                val tabs = listOf("All", "Today", "Pending", "Verified", "Bookings", "IPTV", "Tickets", "Renewals")
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                val statusTabs = listOf(
+                    Triple("Paid", "✅ Paid", paidCount),
+                    Triple("In Process", "⏳ In Process", inProcessCount),
+                    Triple("Failed", "❌ Failed", failedCount),
+                    Triple("Unpaid", "📋 Unpaid", unpaidCount)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(tabs) { tab ->
-                        val isSelected = selectedFilter == tab
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { selectedFilter = tab },
-                            label = {
+                    statusTabs.forEach { (tabKey, tabLabel, count) ->
+                        val isSelected = selectedFilter == tabKey
+                        Surface(
+                            onClick = { selectedFilter = tabKey },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected)
+                                MaterialTheme.colorScheme.primary
+                            else
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("tab_status_$tabKey")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
                                 Text(
-                                    text = tab,
+                                    text = tabLabel,
+                                    fontSize = 10.5.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    maxLines = 1
+                                    color = if (isSelected)
+                                        MaterialTheme.colorScheme.onPrimary
+                                    else
+                                        MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            },
-                            leadingIcon = if (isSelected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            } else null
-                        )
+                                Spacer(modifier = Modifier.height(1.dp))
+                                Text(
+                                    text = "$count",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected)
+                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.95f)
+                                    else
+                                        MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1500,24 +1606,8 @@ fun DashboardScreen(
                     TransactionCard(
                         item = item,
                         onOpenInvoice = { previewInvoiceItem = item },
-                        onVerify = {
-                            scope.launch {
-                                val res = repository.updateTransactionStatus(item, "Paid")
-                                if (res.isSuccess) {
-                                    Toast.makeText(
-                                        context,
-                                        "UTR Verified & Marked Paid!",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        "Update failed: ${res.exceptionOrNull()?.message}",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        },
+                        onMarkAsPaid = { markAsPaidTarget = item },
+                        onMarkAsUnpaid = { markAsUnpaidTarget = item },
                         onAssignTechnician = {
                             assignTechError = null
                             assignTechTarget = TechnicianDispatchTarget(
@@ -1584,6 +1674,44 @@ fun DashboardScreen(
         InvoicePreviewDialog(
             item = previewInvoiceItem!!,
             onDismiss = { previewInvoiceItem = null }
+        )
+    }
+
+    if (markAsPaidTarget != null) {
+        MarkAsPaidDialog(
+            item = markAsPaidTarget!!,
+            onDismiss = { markAsPaidTarget = null },
+            onConfirm = { method, utr ->
+                val target = markAsPaidTarget!!
+                markAsPaidTarget = null
+                scope.launch {
+                    val res = repository.updateTransactionPaymentStatus(target, "Paid", method, utr)
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Marked as Paid! Invoice unlocked & generated.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        )
+    }
+
+    if (markAsUnpaidTarget != null) {
+        MarkAsUnpaidDialog(
+            item = markAsUnpaidTarget!!,
+            onDismiss = { markAsUnpaidTarget = null },
+            onConfirm = {
+                val target = markAsUnpaidTarget!!
+                markAsUnpaidTarget = null
+                scope.launch {
+                    val res = repository.updateTransactionPaymentStatus(target, "Unpaid")
+                    if (res.isSuccess) {
+                        Toast.makeText(context, "Marked as Unpaid successfully.", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Failed: ${res.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
         )
     }
 
@@ -1825,7 +1953,8 @@ fun SummaryCard(
 fun TransactionCard(
     item: TransactionItem,
     onOpenInvoice: () -> Unit,
-    onVerify: () -> Unit,
+    onMarkAsPaid: () -> Unit,
+    onMarkAsUnpaid: () -> Unit,
     onAssignTechnician: () -> Unit = {},
     onOpenOtpVerify: () -> Unit = {}
 ) {
@@ -2003,24 +2132,32 @@ fun TransactionCard(
                         Text("PDF Bill", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
-                    if (!isPaid && !item.isTicket) {
+                    val tabCat = classifyTransactionTab(item)
+                    if (tabCat == "Paid") {
+                        OutlinedButton(
+                            onClick = onMarkAsUnpaid,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("mark_unpaid_${item.id}")
+                        ) {
+                            Text("↩️ Mark Unpaid", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                    } else if (!item.isTicket) {
                         Button(
-                            onClick = onVerify,
+                            onClick = onMarkAsPaid,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("mark_paid_${item.id}")
                         ) {
                             Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Mark Paid", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("✅ Mark Paid", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
-                    } else if (!item.isBookingOrTicket) {
-                        Icon(
-                            Icons.Default.Verified,
-                            contentDescription = "Verified & Synced",
-                            tint = Color(0xFF34D399),
-                            modifier = Modifier.size(20.dp)
-                        )
                     }
                 }
             }
@@ -2332,6 +2469,102 @@ fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) 
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Close")
+            }
+        }
+    )
+}
+
+@Composable
+fun MarkAsPaidDialog(
+    item: TransactionItem,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String) -> Unit
+) {
+    var selectedMethod by remember { mutableStateOf(item.paymentMethod.ifBlank { "UPI" }) }
+    var utrInput by remember { mutableStateOf(item.utrId) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("✅ Mark Transaction as Paid", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Customer: ${item.customerName} (${item.userId.ifBlank { "New" }})\nPlan: ${item.planType}\nAmount: ₹${item.amount.toInt()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Text("Select Payment Mode:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                val modes = listOf("UPI", "Cash", "PhonePe", "PayU", "Bank Transfer", "GooglePay")
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(modes) { mode ->
+                        FilterChip(
+                            selected = selectedMethod == mode,
+                            onClick = { selectedMethod = mode },
+                            label = { Text(mode) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = utrInput,
+                    onValueChange = { utrInput = it },
+                    label = { Text("UTR / Ref No. (Optional)") },
+                    placeholder = { Text("e.g. UTR123456789") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedMethod, utrInput) },
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Confirm & Unlock Invoice")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+fun MarkAsUnpaidDialog(
+    item: TransactionItem,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("↩️ Mark Transaction as Unpaid", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                text = "Are you sure you want to revert ${item.customerName}'s transaction (${item.displayInvoiceNo}) to Unpaid status?",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Yes, Mark Unpaid")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
             }
         }
     )

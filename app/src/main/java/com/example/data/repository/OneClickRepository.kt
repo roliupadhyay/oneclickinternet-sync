@@ -802,6 +802,38 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
         }
     }
 
+    suspend fun updateTransactionPaymentStatus(
+        item: TransactionItem,
+        newStatus: String,
+        paymentMethod: String = "",
+        utrId: String = ""
+    ): Result<Unit> {
+        return try {
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus,
+                "paymentStatus" to newStatus
+            )
+            if (paymentMethod.isNotBlank()) {
+                updates["paymentMethod"] = paymentMethod
+            }
+            if (utrId.isNotBlank()) {
+                updates["utrId"] = utrId
+            }
+            if (newStatus.equals("Paid", ignoreCase = true) && item.invoiceNo.isBlank()) {
+                val rand = (100000..999999).random()
+                updates["invoiceNo"] = "OCF-INV-$rand"
+            }
+            db.collection(item.collection).document(item.id)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     suspend fun assignTechnician(
         collection: String,
         docId: String,

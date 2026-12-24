@@ -93,20 +93,38 @@ object InAppUpdater {
             var chosenName = "AdminSync-$versionLabel.apk"
 
             if (assets != null) {
+                // First pass: look for specific apk (e.g. AdminSync-v2.apk) excluding AdminSync-latest.apk if possible
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name")
                     val downloadUrl = asset.optString("browser_download_url")
                     if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
-                        if (chosenUrl.isBlank() || name.contains("latest", ignoreCase = true) || name.contains("AdminSync-$versionLabel", ignoreCase = true)) {
+                        if (!name.equals("AdminSync-latest.apk", ignoreCase = true)) {
                             chosenUrl = downloadUrl
                             chosenName = name
+                            break
+                        }
+                    }
+                }
+                // Second pass: if none found, accept AdminSync-latest.apk or any .apk
+                if (chosenUrl.isBlank()) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val name = asset.optString("name")
+                        val downloadUrl = asset.optString("browser_download_url")
+                        if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                            chosenUrl = downloadUrl
+                            chosenName = name
+                            break
                         }
                     }
                 }
             }
 
-            if (chosenUrl.isBlank()) return null
+            if (chosenUrl.isBlank()) {
+                // Fallback direct release URL convention if GitHub API assets are empty
+                chosenUrl = "https://github.com/roliupadhyay/oneclick-admin-sync/releases/download/$tagName/AdminSync-$versionLabel.apk"
+            }
 
             AppUpdateInfo(
                 buildIndex = remoteCode,
@@ -162,6 +180,12 @@ object InAppUpdater {
         updateInfo: AppUpdateInfo,
         onProgress: (progressPercent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val apkFile = File(updatesDir, UPDATE_APK_FILENAME)
+        if (apkFile.exists()) {
+            apkFile.delete()
+        }
+
         try {
             var currentUrl = updateInfo.apkUrl
             var connection: HttpURLConnection? = null
@@ -201,11 +225,6 @@ object InAppUpdater {
             }
 
             val totalLength = activeConn.contentLengthLong
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            val apkFile = File(updatesDir, UPDATE_APK_FILENAME)
-            if (apkFile.exists()) {
-                apkFile.delete()
-            }
 
             activeConn.inputStream.use { input ->
                 FileOutputStream(apkFile).use { output ->
@@ -240,12 +259,16 @@ object InAppUpdater {
             }
             activeConn.disconnect()
 
-            if (!apkFile.exists() || apkFile.length() == 0L) {
-                return@withContext Result.failure(IllegalStateException("Downloaded APK file is empty"))
+            if (!apkFile.exists() || apkFile.length() <= 5_000_000L) {
+                if (apkFile.exists()) apkFile.delete()
+                return@withContext Result.failure(
+                    IllegalStateException("Downloaded APK is invalid or incomplete (size <= 5MB)")
+                )
             }
 
             Result.success(apkFile)
         } catch (e: Exception) {
+            if (apkFile.exists()) apkFile.delete()
             Result.failure(e)
         }
     }

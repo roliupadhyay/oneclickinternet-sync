@@ -31,12 +31,12 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 object AdminAlertNotifier {
-    const val CHANNEL_ID = "admin_sync_requests_channel"
+    const val CHANNEL_ID = "oneclick_admin_urgent_v2"
     const val MONITOR_CHANNEL_ID = "admin_sync_monitor_channel"
 
-    private const val CHANNEL_NAME = "Customer Requests & Live Alerts"
+    private const val CHANNEL_NAME = "Admin Instant Alerts"
     private const val CHANNEL_DESC =
-        "High-priority lock-screen alerts for Renewals, Bookings, Complaints, Service Requests, and Payments"
+        "High-priority lock-screen alerts with sound & vibration for Renewals, Bookings, IPTV, and Payments"
     private const val MONITOR_CHANNEL_NAME = "24×7 Background Alert Sync"
     private const val MONITOR_CHANNEL_DESC =
         "Keeps real-time OneClickInternet Sync listener active in the background"
@@ -45,19 +45,19 @@ object AdminAlertNotifier {
     private const val DEDUP_WINDOW_MS = 120_000L
     private const val MAX_DEDUP_ENTRIES = 250
 
-    private val VIBRATION_PATTERN = longArrayOf(0, 350, 150, 350, 150, 450)
+    private val VIBRATION_PATTERN = longArrayOf(0, 500, 200, 500, 200, 700)
     private val recentAlertTimestamps = ConcurrentHashMap<String, Long>()
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
-            // 1. High-priority WhatsApp-style lock-screen alert channel
+            // 1. High-priority WhatsApp-style urgent lock-screen alert channel
             if (manager.getNotificationChannel(CHANNEL_ID) == null) {
                 val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
                 val audioAttrs = AudioAttributes.Builder()
                     .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
                     .build()
 
                 val channel = NotificationChannel(
@@ -473,11 +473,12 @@ object AdminAlertNotifier {
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS or NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
                 .setSound(soundUri)
                 .setVibrate(VIBRATION_PATTERN)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
+                .setFullScreenIntent(pendingIntent, true)
                 .build()
 
             NotificationManagerCompat.from(context).notify(notificationId, notification)
