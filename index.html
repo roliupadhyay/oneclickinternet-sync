@@ -2121,9 +2121,9 @@
                 return;
             }
 
-            const fcmTopic = targetUserId ? `customer_${targetUserId}` : 'all_customers';
+            const fcmTopic = targetUserId ? `customer_${targetUserId.toUpperCase()}` : 'all_customers';
             const combinedTitle = [titleEn, titleMr].filter(Boolean).join(' | ');
-            const combinedBody = [messageEn, messageMr].filter(Boolean).join(' | ');
+            const combinedBody = [messageEn, messageMr].filter(Boolean).join(' — ');
 
             const originalText = btn.innerText;
             btn.disabled = true;

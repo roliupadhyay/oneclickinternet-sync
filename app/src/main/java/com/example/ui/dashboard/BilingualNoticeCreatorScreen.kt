@@ -825,7 +825,7 @@ fun BilingualNoticeCreatorScreen(
                                         val cleanId = singleTargetUserId.trim()
                                         Text(
                                             if (cleanId.isNotBlank()) {
-                                                "Delivers strictly to FCM topic \"customer_$cleanId\" & that customer only."
+                                                "Delivers strictly to FCM topic \"customer_${cleanId.uppercase(java.util.Locale.ROOT)}\" & that customer only."
                                             } else {
                                                 "Accepts any Customer User ID format."
                                             }

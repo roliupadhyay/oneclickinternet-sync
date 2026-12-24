@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import com.google.firebase.Timestamp
+import java.util.Locale
 
 enum class NoticeTargetAudience(val label: String, val subtitle: String) {
     BROADCAST(
@@ -125,7 +126,7 @@ data class BilingualNotice(
     val isSingleUser: Boolean get() = targetUserId.isNotBlank()
     val resolvedFcmTopic: String
         get() = fcmTopic.ifBlank {
-            if (isSingleUser) "customer_${targetUserId.trim()}" else "all_customers"
+            if (isSingleUser) "customer_${targetUserId.trim().uppercase(Locale.ROOT)}" else "all_customers"
         }
 }
 

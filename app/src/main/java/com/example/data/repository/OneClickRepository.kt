@@ -48,6 +48,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class RealtimeCollectionUpdate<T>(
@@ -1104,7 +1105,7 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
                     active = activeFlag,
                     targetUserId = rawTargetUser,
                     fcmTopic = rawTopic.ifBlank {
-                        if (rawTargetUser.isNotBlank()) "customer_$rawTargetUser" else "all_customers"
+                        if (rawTargetUser.isNotBlank()) "customer_${rawTargetUser.uppercase(Locale.ROOT)}" else "all_customers"
                     },
                     area = extractString(data, "area").ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() },
                     type = extractString(data, "type", "noticeType").ifBlank { NoticeType.SERVICE_ALERT.key },
@@ -1148,9 +1149,9 @@ class OneClickRepository(@Suppress("UNUSED_PARAMETER") context: Context) {
             return Result.failure(IllegalArgumentException("Please enter the English or Marathi message."))
         }
 
-        val fcmTopic = if (cleanUserId.isNotBlank()) "customer_$cleanUserId" else "all_customers"
+        val fcmTopic = if (cleanUserId.isNotBlank()) "customer_${cleanUserId.uppercase(Locale.ROOT)}" else "all_customers"
         val combinedTitle = listOf(cleanTitleEn, cleanTitleMr).filter { it.isNotBlank() }.joinToString(" | ")
-        val combinedBody = listOf(cleanMsgEn, cleanMsgMr).filter { it.isNotBlank() }.joinToString(" | ")
+        val combinedBody = listOf(cleanMsgEn, cleanMsgMr).filter { it.isNotBlank() }.joinToString(" — ")
         val effectiveArea = if (cleanUserId.isNotBlank()) area.ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() } else area
 
         return try {

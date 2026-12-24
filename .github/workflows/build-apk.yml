@@ -127,3 +127,35 @@ jobs:
                 \"apkUrl\": { \"stringValue\": \"${LATEST_URL}\" }
               }
             }" || true
+
+      - name: Send Admin Push Notification (OneClickAdmin_Sync Update Ready)
+        env:
+          NEXT_INDEX: ${{ steps.version.outputs.next_index }}
+        run: |
+          PAYLOAD=$(jq -n \
+            --arg topic "admin_alerts" \
+            --arg title "⚡ OneClickAdmin_Sync Update Ready (v${NEXT_INDEX})" \
+            --arg body "Tap now to download and install the latest OneClickAdmin_Sync version." \
+            --arg type "app_update" \
+            '{topic: $topic, title: $title, body: $body, type: $type}')
+
+          echo "Sending push payload: ${PAYLOAD}"
+
+          for URL in \
+            "https://oneclickinternetbroadbandservices.com/api/notify" \
+            "https://www.oneclickinternetbroadbandservices.com/api/notify"; do
+            HTTP_CODE=$(curl -sS -o /tmp/notify_resp.txt -w "%{http_code}" \
+              -X POST "${URL}" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json" \
+              --max-time 20 \
+              -d "${PAYLOAD}" || echo "000")
+            echo "${URL} -> HTTP ${HTTP_CODE}"
+            cat /tmp/notify_resp.txt 2>/dev/null || true
+            echo ""
+            if [ "${HTTP_CODE}" -ge 200 ] && [ "${HTTP_CODE}" -lt 300 ]; then
+              echo "Push notification sent successfully via ${URL}."
+              break
+            fi
+          done || true
+
