@@ -98,6 +98,8 @@ jobs:
             exit 1
           fi
           echo "Using APK: $APK_SOURCE"
+          cp "$APK_SOURCE" "release-output/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk"
+          cp "$APK_SOURCE" "release-output/OneClickAdmin_Sync-latest.apk"
           cp "$APK_SOURCE" "release-output/AdminSync-${{ steps.version.outputs.version_name }}.apk"
           cp "$APK_SOURCE" "release-output/AdminSync-latest.apk"
 
@@ -105,11 +107,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.version_name }}
-          name: AdminSync ${{ steps.version.outputs.version_name }}
+          name: OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}
           body: |
-            Automated signed release build of **OneClick_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.next_index }}`).
-            Download `AdminSync-latest.apk` or update directly inside the app.
+            Automated signed release build of **OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.next_index }}`).
+            Download `OneClickAdmin_Sync-latest.apk` or `AdminSync-latest.apk` or update directly inside the app.
           files: |
+            release-output/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk
+            release-output/OneClickAdmin_Sync-latest.apk
             release-output/AdminSync-${{ steps.version.outputs.version_name }}.apk
             release-output/AdminSync-latest.apk
           make_latest: true
@@ -120,15 +124,18 @@ jobs:
 
       - name: Sync Latest Version to Firestore (app_config/admin_sync_update)
         run: |
-          LATEST_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.version_name }}/AdminSync-latest.apk"
+          LATEST_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.version_name }}/OneClickAdmin_Sync-latest.apk"
           curl -sSfL -X PATCH \
-            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=fileName&updateMask.fieldPaths=apkUrl" \
+            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl" \
             -H "Content-Type: application/json" \
             -d "{
               \"fields\": {
                 \"buildIndex\": { \"integerValue\": \"${{ steps.version.outputs.next_index }}\" },
+                \"versionCode\": { \"integerValue\": \"${{ steps.version.outputs.next_index }}\" },
                 \"versionLabel\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
-                \"fileName\": { \"stringValue\": \"AdminSync-${{ steps.version.outputs.version_name }}.apk\" },
+                \"versionName\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
+                \"fileName\": { \"stringValue\": \"OneClickAdmin_Sync-latest.apk\" },
+                \"downloadUrl\": { \"stringValue\": \"${LATEST_URL}\" },
                 \"apkUrl\": { \"stringValue\": \"${LATEST_URL}\" }
               }
             }" || true
