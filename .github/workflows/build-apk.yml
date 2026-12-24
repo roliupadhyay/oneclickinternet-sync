@@ -56,44 +56,39 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Decode Signing Keystore
-        id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/adminsync-release.jks"
-            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "Keystore decoded to $RUNNER_TEMP/release.keystore"
           else
-            echo "ANDROID_KEYSTORE_BASE64 not set; falling back to debug signing."
-            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "Warning: ANDROID_KEYSTORE_BASE64 is empty."
           fi
 
       - name: Make Gradlew Executable
         run: chmod +x ./gradlew
 
-      - name: Build Versioned APK
+      - name: Build Signed Release APK
         env:
-          KEYSTORE_PATH: ${{ runner.temp }}/adminsync-release.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ "${{ steps.signing.outputs.has_keystore }}" = "true" ]; then
-            ./gradlew :app:assembleRelease \
-              -PAPP_VERSION_CODE=${{ steps.version.outputs.next_index }} \
-              -PAPP_VERSION_NAME=${{ steps.version.outputs.version_name }} \
-              --no-daemon
-          else
-            ./gradlew :app:assembleDebug \
-              -PAPP_VERSION_CODE=${{ steps.version.outputs.next_index }} \
-              -PAPP_VERSION_NAME=${{ steps.version.outputs.version_name }} \
-              --no-daemon
-          fi
+          ./gradlew :app:assembleRelease \
+            -PAPP_VERSION_CODE=${{ steps.version.outputs.next_index }} \
+            -PAPP_VERSION_NAME=${{ steps.version.outputs.version_name }} \
+            --no-daemon
 
       - name: Stage Versioned & Latest APKs
         run: |
           mkdir -p release-output
-          APK_SOURCE=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
-          if [ -z "$APK_SOURCE" ]; then
+          APK_SOURCE="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SOURCE" ]; then
+            APK_SOURCE=$(find app/build/outputs/apk -name "*.apk" | head -n 1)
+          fi
+          if [ -z "$APK_SOURCE" ] || [ ! -f "$APK_SOURCE" ]; then
             echo "No APK found in app/build/outputs/apk"
             exit 1
           fi
@@ -107,7 +102,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.version_name }}
           name: AdminSync ${{ steps.version.outputs.version_name }}
           body: |
-            Automated build of **OneClickInternet Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.next_index }}`).
+            Automated signed release build of **OneClick_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.next_index }}`).
             Download `AdminSync-latest.apk` or update directly inside the app.
           files: |
             release-output/AdminSync-${{ steps.version.outputs.version_name }}.apk
