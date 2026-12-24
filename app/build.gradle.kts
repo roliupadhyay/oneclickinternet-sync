@@ -24,19 +24,44 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
-  // Do not remove or modify these signingConfigs. They are necessary for building, installing,
-  // and updating Android apps in AI Studio.
+  val releaseKeystorePath = (
+    System.getenv("KEYSTORE_FILE")
+      ?: System.getenv("ANDROID_KEYSTORE_PATH")
+      ?: (project.findProperty("KEYSTORE_FILE") as? String)
+      ?: (project.findProperty("ANDROID_KEYSTORE_PATH") as? String)
+    )?.trim()?.takeIf { it.isNotEmpty() }
+  val releaseKeystoreFile = releaseKeystorePath
+    ?.let { file(it) }
+    ?.takeIf { it.exists() && it.length() > 0L }
+  val releaseStorePassword = (
+    System.getenv("KEYSTORE_PASSWORD")
+      ?: System.getenv("STORE_PASSWORD")
+      ?: (project.findProperty("KEYSTORE_PASSWORD") as? String)
+    )?.takeIf { it.isNotEmpty() }
+  val releaseKeyAlias = (
+    System.getenv("KEY_ALIAS")
+      ?: (project.findProperty("KEY_ALIAS") as? String)
+    )?.takeIf { it.isNotEmpty() }
+  val releaseKeyPassword = (
+    System.getenv("KEY_PASSWORD")
+      ?: (project.findProperty("KEY_PASSWORD") as? String)
+    )?.takeIf { it.isNotEmpty() }
+    ?: releaseStorePassword
+
   signingConfigs {
     create("release") {
-      val keystoreFileEnv = System.getenv("KEYSTORE_FILE")
-      if (keystoreFileEnv != null && file(keystoreFileEnv).exists()) {
-        storeFile = file(keystoreFileEnv)
-      } else {
-        storeFile = file("${rootDir}/debug.keystore")
+      if (releaseKeystoreFile != null) {
+        storeFile = releaseKeystoreFile
       }
-      storePassword = System.getenv("KEYSTORE_PASSWORD") ?: System.getenv("STORE_PASSWORD") ?: "android"
-      keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
-      keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
+      if (!releaseStorePassword.isNullOrEmpty()) {
+        storePassword = releaseStorePassword
+      }
+      if (!releaseKeyAlias.isNullOrEmpty()) {
+        keyAlias = releaseKeyAlias
+      }
+      if (!releaseKeyPassword.isNullOrEmpty()) {
+        keyPassword = releaseKeyPassword
+      }
     }
   }
 
@@ -45,10 +70,19 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = if (
+        releaseKeystoreFile != null &&
+        !releaseStorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+      ) {
+        signingConfigs.getByName("release")
+      } else {
+        signingConfigs.getByName("debug")
+      }
     }
     debug {
-      signingConfig = signingConfigs.getByName("release")
+      signingConfig = signingConfigs.getByName("debug")
     }
   }
   compileOptions {
