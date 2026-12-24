@@ -39,7 +39,7 @@ object AdminAlertNotifier {
         "High-priority lock-screen alerts with sound & vibration for Renewals, Bookings, IPTV, and Payments"
     private const val MONITOR_CHANNEL_NAME = "24×7 Background Alert Sync"
     private const val MONITOR_CHANNEL_DESC =
-        "Keeps real-time OneClickInternet Sync listener active in the background"
+        "Keeps real-time OneClickAdmin_Sync listener active in the background"
 
     private const val WAKE_LOCK_TIMEOUT_MS = 5000L
     private const val DEDUP_WINDOW_MS = 120_000L
@@ -108,7 +108,7 @@ object AdminAlertNotifier {
 
         return NotificationCompat.Builder(context, MONITOR_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("OneClickInternet Sync • 24×7 Live")
+            .setContentTitle("OneClickAdmin_Sync • 24×7 Live")
             .setContentText("Listening for instant customer payments, bookings & tickets")
             .setOngoing(true)
             .setSilent(true)
@@ -355,7 +355,7 @@ object AdminAlertNotifier {
                         utr.takeIf { it.isNotBlank() }?.let { "UTR: $it" },
                         invoiceNo.takeIf { it.isNotBlank() }?.let { "Invoice: $it" },
                         requestDetail.takeIf { it.isNotBlank() }?.let { "Detail: $it" }
-                    ).joinToString(" | ").ifBlank { "New update received in OneClickInternet Sync." }
+                    ).joinToString(" | ").ifBlank { "New update received in OneClickAdmin_Sync." }
                 }
                 Triple(t, b, data["openTab"]?.takeIf { it.isNotBlank() } ?: "payments")
             }

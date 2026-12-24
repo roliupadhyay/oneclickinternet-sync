@@ -20,6 +20,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "OneClick_Sync"
+rootProject.name = "OneClickAdmin_Sync"
 
 include(":app")

@@ -583,7 +583,7 @@ fun ForgotPasswordDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Your new strong password is now active across AdminSync and the Website Operator Portal. Use it to sign in as oneclicknet.",
+                                        text = "Your new strong password is now active across OneClickAdmin_Sync and the Website Operator Portal. Use it to sign in as oneclicknet.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF166534),
                                         textAlign = TextAlign.Center,

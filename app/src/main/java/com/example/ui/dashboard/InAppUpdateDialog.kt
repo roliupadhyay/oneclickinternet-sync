@@ -77,7 +77,7 @@ fun InAppUpdateDialog(
             ) {
                 if (!isDownloading && !isReadyToInstall) {
                     Text(
-                        text = "OneClickInternet Sync ${updateInfo.versionLabel} (${updateInfo.fileName}) is ready. Download directly inside the app and install seamlessly over your current version.",
+                        text = "OneClickAdmin_Sync ${updateInfo.versionLabel} (${updateInfo.fileName}) is ready. Download directly inside the app and install seamlessly over your current version.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

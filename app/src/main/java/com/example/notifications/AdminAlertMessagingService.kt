@@ -39,7 +39,7 @@ class AdminAlertMessagingService : FirebaseMessagingService() {
             AdminAlertNotifier.notifyFcmAlert(
                 context = applicationContext,
                 data = mapOf(
-                    "title" to (notif.title ?: "OneClickInternet Sync Alert"),
+                    "title" to (notif.title ?: "OneClickAdmin_Sync Alert"),
                     "body" to (notif.body ?: "New customer update received."),
                     "docId" to (remoteMessage.messageId ?: System.currentTimeMillis().toString())
                 )

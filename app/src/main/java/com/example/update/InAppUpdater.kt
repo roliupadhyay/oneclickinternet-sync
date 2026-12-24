@@ -73,7 +73,7 @@ object InAppUpdater {
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "OneClickInternet-Sync-Android")
+                setRequestProperty("User-Agent", "OneClickAdmin_Sync-Android")
             }
             if (conn.responseCode !in 200..299) {
                 conn.disconnect()
@@ -196,7 +196,7 @@ object InAppUpdater {
                     instanceFollowRedirects = false
                     connectTimeout = 15000
                     readTimeout = 30000
-                    setRequestProperty("User-Agent", "OneClickInternet-Sync-Android")
+                    setRequestProperty("User-Agent", "OneClickAdmin_Sync-Android")
                 }
                 val code = connection.responseCode
                 if (code == HttpURLConnection.HTTP_MOVED_TEMP ||

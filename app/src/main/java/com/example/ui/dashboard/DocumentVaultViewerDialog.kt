@@ -914,7 +914,7 @@ private suspend fun saveVaultFileToDownloads(
                 put(MediaStore.Downloads.MIME_TYPE, loaded.mimeType)
                 put(
                     MediaStore.Downloads.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/OneClickInternet"
+                    "${Environment.DIRECTORY_DOWNLOADS}/OneClickAdmin_Sync"
                 )
             }
             val resolver = context.contentResolver
@@ -923,16 +923,16 @@ private suspend fun saveVaultFileToDownloads(
             resolver.openOutputStream(destUri)?.use { out ->
                 loaded.file.inputStream().use { input -> input.copyTo(out) }
             }
-            Result.success("Saved to Downloads/OneClickInternet/$safeName")
+            Result.success("Saved to Downloads/OneClickAdmin_Sync/$safeName")
         } else {
             @Suppress("DEPRECATION")
             val downloadsDir = File(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                "OneClickInternet"
+                "OneClickAdmin_Sync"
             ).apply { mkdirs() }
             val destFile = File(downloadsDir, safeName)
             loaded.file.copyTo(destFile, overwrite = true)
-            Result.success("Saved to Downloads/OneClickInternet/$safeName")
+            Result.success("Saved to Downloads/OneClickAdmin_Sync/$safeName")
         }
     } catch (e: Exception) {
         Result.failure(e)

@@ -111,7 +111,7 @@ fun CreateCustomBillDialog(
                     fontSize = 18.sp
                 )
                 Text(
-                    text = "AdminSync Exclusive • Syncs to Customer View Bill",
+                    text = "OneClickAdmin_Sync Exclusive • Syncs to Customer View Bill",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )

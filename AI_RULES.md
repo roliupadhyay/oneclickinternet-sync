@@ -1,4 +1,4 @@
-# AI Rules & Session Guidelines for OneClickInternet / AdminSync (`OneClick_Sync`)
+# AI Rules & Session Guidelines for OneClick Fiber & OneClickAdmin_Sync
 
 This document defines mandatory operational rules for any future AI assistant or Google AI Studio session working on this repository.
 

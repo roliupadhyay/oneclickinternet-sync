@@ -630,7 +630,7 @@ fun DashboardScreen(
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.ic_oneclick_logo),
-                            contentDescription = "OneClickInternet Sync Logo",
+                            contentDescription = "OneClickAdmin_Sync Logo",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .size(36.dp)
@@ -639,7 +639,7 @@ fun DashboardScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "OneClickInternet Sync",
+                                text = "OneClickAdmin_Sync",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 maxLines = 1,
@@ -2003,7 +2003,7 @@ fun DashboardScreen(
                         if (!launched) {
                             Toast.makeText(
                                 context,
-                                "Allow 'Install unknown apps' for OneClickInternet Sync, then tap Install Update Now.",
+                                "Allow 'Install unknown apps' for OneClickAdmin_Sync, then tap Install Update Now.",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
@@ -2565,7 +2565,7 @@ fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) 
                 onClick = {
                     try {
                         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
-                        val csvFile = File(exportDir, "OneClickInternet_${scopeFilter}_Report.csv")
+                        val csvFile = File(exportDir, "OneClickAdmin_Sync_${scopeFilter}_Report.csv")
                         csvFile.writeText(csvContent)
                         val uri = FileProvider.getUriForFile(
                             context,
@@ -2575,7 +2575,7 @@ fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) 
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/csv"
                             putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "OneClickInternet Sync Report ($scopeFilter)")
+                            putExtra(Intent.EXTRA_SUBJECT, "OneClickAdmin_Sync Report ($scopeFilter)")
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         context.startActivity(Intent.createChooser(shareIntent, "Save or Share CSV"))
