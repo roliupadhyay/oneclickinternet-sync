@@ -13,7 +13,13 @@ class AdminSyncApplication : Application() {
                 FirebaseApp.initializeApp(this)
             }
             FirebaseMessaging.getInstance().subscribeToTopic("admin_alerts")
-        } catch (_: Exception) {}
-        AdminAlertNotifier.ensureChannel(this)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        try {
+            AdminAlertNotifier.ensureChannel(this)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 }

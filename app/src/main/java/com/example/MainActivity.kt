@@ -20,12 +20,18 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
-    AdminAlertNotifier.ensureChannel(this)
-    AdminAlertMessagingService.subscribeToAdminAlerts(this)
-    AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this)
-    AdminAlertMonitorService.start(this)
-    requestedTabState.value = intent?.getStringExtra("open_tab")
+    try {
+      enableEdgeToEdge()
+      AdminAlertNotifier.ensureChannel(this)
+      AdminAlertMessagingService.subscribeToAdminAlerts(this)
+      AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this)
+      AdminAlertMonitorService.start(this)
+    } catch (e: Exception) {
+      e.printStackTrace()
+    }
+    try {
+      requestedTabState.value = intent?.getStringExtra("open_tab")
+    } catch (_: Exception) {}
 
     setContent {
       MyApplicationTheme {
@@ -60,9 +66,11 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    val tab = intent.getStringExtra("open_tab")
-    if (!tab.isNullOrBlank()) {
-      requestedTabState.value = tab
-    }
+    try {
+      val tab = intent.getStringExtra("open_tab")
+      if (!tab.isNullOrBlank()) {
+        requestedTabState.value = tab
+      }
+    } catch (_: Exception) {}
   }
 }
