@@ -33,7 +33,12 @@ data class TransactionItem(
     val technicianPhone: String = "",
     val hasCompletionOtp: Boolean = false,
     val otpVerified: Boolean = false,
-    val otpLocked: Boolean = false
+    val otpLocked: Boolean = false,
+    val customerEmail: String = "",
+    val pinCode: String = "",
+    val discountAmount: Double = 0.0,
+    val serviceStartDate: String = "",
+    val serviceEndDate: String = ""
 ) {
     val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && collection != "iptv_activations" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"
@@ -45,8 +50,7 @@ data class TransactionItem(
         get() = isTest ||
             billCategory.contains("test", ignoreCase = true) ||
             invoiceNo.startsWith("OCF-TEST-", ignoreCase = true) ||
-            trackId.startsWith("TEST/", ignoreCase = true) ||
-            trackId.startsWith("RENEW/", ignoreCase = true)
+            trackId.startsWith("TEST/", ignoreCase = true)
 
     val isMobileAppSource: Boolean
         get() {
@@ -82,31 +86,103 @@ data class TransactionItem(
                 return if (invoiceNo.startsWith("OCF-", ignoreCase = true)) {
                     invoiceNo.uppercase(Locale.ROOT)
                 } else {
-                    "OCF-${invoiceNo.uppercase(Locale.ROOT)}"
+                    "OCF-INV-${invoiceNo.uppercase(Locale.ROOT)}"
                 }
             }
             val seed = id.filter { it.isLetterOrDigit() }.takeLast(6).uppercase(Locale.ROOT)
-            return if (seed.isNotBlank()) "OCF-$seed" else "OCF-000001"
+            return if (seed.isNotBlank()) "OCF-INV-$seed" else "OCF-INV-000001"
+        }
+
+    val displayTrackId: String
+        get() {
+            if (trackId.isNotBlank()) return trackId.uppercase(Locale.ROOT)
+            val prefix = when {
+                isTestPayment -> "TEST"
+                isIptvActivation -> "IPTV"
+                isTicket -> "COMP"
+                isBooking -> "NEW"
+                else -> "RENEW"
+            }
+            val suffix = displayInvoiceNo
+                .removePrefix("OCF-INV-")
+                .removePrefix("OCF-TEST-")
+                .removePrefix("OCF-")
+                .filter { it.isLetterOrDigit() }
+                .takeLast(5)
+                .ifBlank { id.filter { it.isLetterOrDigit() }.takeLast(5).uppercase(Locale.ROOT) }
+                .ifBlank { "10001" }
+            return "$prefix/$suffix"
         }
 
     val displayRefId: String
         get() = utrId.ifBlank { id.ifBlank { displayInvoiceNo } }
 
+    val displayGatewayMode: String
+        get() = gateway.ifBlank { paymentMethod }.ifBlank { "Online / UPI" }
+
+    val displayPinCode: String
+        get() {
+            if (pinCode.isNotBlank()) return pinCode.filter { it.isDigit() }.take(6).ifBlank { "421306" }
+            val match = Regex("\\b[1-9][0-9]{5}\\b").find(customerAddress)
+            return match?.value ?: "421306"
+        }
+
     val displayAddress: String
         get() {
             val trimmed = customerAddress.trim()
             if (trimmed.isBlank()) return "Kalyan East, Maharashtra - 421306"
-            return if (trimmed.contains("421306")) trimmed else "$trimmed, Kalyan East - 421306"
+            return if (trimmed.contains("421306") || Regex("\\b[1-9][0-9]{5}\\b").containsMatchIn(trimmed)) {
+                trimmed
+            } else {
+                "$trimmed, Kalyan East - 421306"
+            }
         }
+
+    val displayAddressWithoutPin: String
+        get() {
+            val raw = displayAddress
+                .replace(Regex("[-,]?\\s*${Regex.escape(displayPinCode)}\\b"), "")
+                .trim()
+                .trimEnd(',', '-', ' ')
+            return raw.ifBlank { "Kalyan East, Maharashtra" }
+        }
+
+    val displayServiceType: String
+        get() = when {
+            isIptvActivation -> "IPTV Services"
+            isBooking -> "New Connection"
+            isCustomBill -> billCategory.ifBlank { "Service Charge" }
+            isTicket -> "Support Service"
+            else -> "Broadband"
+        }
+
+    val displayPlanRate: Double
+        get() = if (discountAmount > 0.0) amount + discountAmount else amount
 
     val displayValidity: String
         get() {
             if (speedOrValidity.isNotBlank()) return speedOrValidity
-            if (validityDays > 0) return "$validityDays Days Validity"
-            if (isCustomBill) return "One-Time Charge"
-            if (isBooking) return "One-Time Booking Fee"
-            return "Standard Billing Cycle"
+            if (validityDays > 0) return "$validityDays Days"
+            if (isCustomBill) return "One-Time"
+            if (isBooking) return "One-Time Fee"
+            val inferred = inferValidityDays()
+            return if (inferred > 0) "$inferred Days" else "1 Cycle"
         }
+
+    fun inferValidityDays(): Int {
+        if (validityDays > 0) return validityDays
+        val combined = "$planType $speedOrValidity $description".lowercase(Locale.ROOT)
+        Regex("(\\d+)\\s*day").find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+        Regex("(\\d+)\\s*month").find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it * 30 }
+        Regex("(\\d+)\\s*year").find(combined)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it * 365 }
+        return when {
+            combined.contains("annual") || combined.contains("yearly") -> 365
+            combined.contains("half") || combined.contains("semi") -> 180
+            combined.contains("quarter") -> 90
+            isRenewal -> 30
+            else -> 0
+        }
+    }
 
     val displayDescription: String
         get() {

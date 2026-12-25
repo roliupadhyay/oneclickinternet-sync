@@ -144,7 +144,9 @@ fun InAppPaymentScreen(
             isTest = true,
             gateway = request.gatewayKey.displayName,
             trackId = request.trackId,
-            source = "Mobile App (OneClickAdmin_Sync)"
+            source = "Mobile App (OneClickAdmin_Sync)",
+            customerEmail = "roshan@oneclickinternetbroadbandservices.com",
+            pinCode = "421306"
         )
     }
 

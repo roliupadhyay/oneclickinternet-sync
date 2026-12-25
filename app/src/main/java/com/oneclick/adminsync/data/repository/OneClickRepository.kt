@@ -501,7 +501,12 @@ class OneClickRepository(context: Context) {
                 technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
                 hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
                 otpVerified = otpVerified,
-                otpLocked = otpLocked
+                otpLocked = otpLocked,
+                customerEmail = extractString(data, "email", "customerEmail", "emailAddress", "mail"),
+                pinCode = extractString(data, "pinCode", "pincode", "postalCode", "zip", "zipCode"),
+                discountAmount = extractDouble(data["discount"] ?: data["discountAmount"] ?: data["discountNet"]),
+                serviceStartDate = extractString(data, "serviceStartDate", "startDate", "planStartDate", "activatedAt"),
+                serviceEndDate = extractString(data, "serviceEndDate", "endDate", "expiryDate", "validTill", "planEndDate")
             )
     }
 
@@ -2593,7 +2598,9 @@ class OneClickRepository(context: Context) {
                     isTest = true,
                     gateway = gatewayDisplay,
                     trackId = trackId,
-                    source = sourceLabel
+                    source = sourceLabel,
+                    customerEmail = "roshan@oneclickinternetbroadbandservices.com",
+                    pinCode = "421306"
                 )
             )
         } catch (ce: CancellationException) {
