@@ -48,11 +48,14 @@ jobs:
           fi
 
           NEXT_INDEX=$((MAX_TAG + 1))
+          APK_VERSION_CODE=$((NEXT_INDEX + 100))
           VERSION_NAME="v${NEXT_INDEX}"
           echo "MAX_TAG=${MAX_TAG}"
           echo "NEXT_INDEX=${NEXT_INDEX}"
+          echo "APK_VERSION_CODE=${APK_VERSION_CODE}"
           echo "VERSION_NAME=${VERSION_NAME}"
           echo "next_index=${NEXT_INDEX}" >> "$GITHUB_OUTPUT"
+          echo "apk_version_code=${APK_VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Make Gradlew Executable
@@ -65,22 +68,22 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/release.keystore"
-            ls -lh "$RUNNER_TEMP/release.keystore"
-            export KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
-            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
-          else
-            echo "Warning: ANDROID_KEYSTORE_BASE64 is empty; falling back to default debug signing."
-            unset KEYSTORE_FILE
-            unset ANDROID_KEYSTORE_PATH
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Missing permanent release signing secrets (ANDROID_KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS). Aborting to prevent mismatched APK signatures."
+            exit 1
           fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          ls -lh "$RUNNER_TEMP/release.keystore"
+          export KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
+          echo "Permanent release keystore SHA-256 fingerprint:"
+          keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | grep -E "SHA256:|Alias name:|Owner:" || true
 
-          KEYSTORE_FILE="${KEYSTORE_FILE:-}" \
-          ANDROID_KEYSTORE_PATH="${ANDROID_KEYSTORE_PATH:-}" \
-          KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD:-}" \
-          KEY_ALIAS="${KEY_ALIAS:-}" \
-          KEY_PASSWORD="${KEY_PASSWORD:-}" \
+          KEYSTORE_FILE="$KEYSTORE_FILE" \
+          ANDROID_KEYSTORE_PATH="$ANDROID_KEYSTORE_PATH" \
+          KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD" \
+          KEY_ALIAS="$KEY_ALIAS" \
+          KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" \
           ./gradlew assembleRelease \
             -PAPP_VERSION_CODE=${{ steps.version.outputs.next_index }} \
             -PAPP_VERSION_NAME=${{ steps.version.outputs.version_name }} \
@@ -109,7 +112,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.version_name }}
           name: OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}
           body: |
-            Automated signed release build of **OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.next_index }}`).
+            Automated signed release build of **OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.apk_version_code }}`).
             Download `OneClickAdmin_Sync-latest.apk` or `AdminSync-latest.apk` or update directly inside the app.
           files: |
             release-output/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk
@@ -130,8 +133,8 @@ jobs:
             -H "Content-Type: application/json" \
             -d "{
               \"fields\": {
-                \"buildIndex\": { \"integerValue\": \"${{ steps.version.outputs.next_index }}\" },
-                \"versionCode\": { \"integerValue\": \"${{ steps.version.outputs.next_index }}\" },
+                \"buildIndex\": { \"integerValue\": \"${{ steps.version.outputs.apk_version_code }}\" },
+                \"versionCode\": { \"integerValue\": \"${{ steps.version.outputs.apk_version_code }}\" },
                 \"versionLabel\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
                 \"versionName\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
                 \"fileName\": { \"stringValue\": \"OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk\" },
@@ -152,7 +155,7 @@ jobs:
 
       - name: Send Admin Push Notification (OneClickAdmin_Sync Update Ready)
         env:
-          NEXT_INDEX: ${{ steps.version.outputs.next_index }}
+          APK_VERSION_CODE: ${{ steps.version.outputs.apk_version_code }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
           LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${VERSION_NAME}/OneClickAdmin_Sync-${VERSION_NAME}.apk"
@@ -161,7 +164,7 @@ jobs:
             --arg title "🚀 OneClickAdmin_Sync Update Ready (${VERSION_NAME})" \
             --arg body "Tap Download Now to install the latest features!" \
             --arg type "app_update" \
-            --arg versionCode "${NEXT_INDEX}" \
+            --arg versionCode "${APK_VERSION_CODE}" \
             --arg versionName "${VERSION_NAME}" \
             --arg downloadUrl "${LATEST_URL}" \
             '{topic: $topic, title: $title, body: $body, type: $type, versionCode: $versionCode, versionName: $versionName, downloadUrl: $downloadUrl}')

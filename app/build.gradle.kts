@@ -16,8 +16,9 @@ android {
     applicationId = "com.oneclick.adminsync"
     minSdk = 24
     targetSdk = 37
-    val propVersionCode = (project.findProperty("APP_VERSION_CODE") as? String)?.trim()?.toIntOrNull() ?: 1
-    val propVersionName = (project.findProperty("APP_VERSION_NAME") as? String)?.trim()?.takeIf { it.isNotBlank() } ?: "v$propVersionCode"
+    val rawPropVersionCode = project.findProperty("APP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull()
+    val propVersionCode = if (rawPropVersionCode != null) rawPropVersionCode + 100 else 100
+    val propVersionName = project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "v$propVersionCode"
     versionCode = propVersionCode
     versionName = propVersionName
 
@@ -71,16 +72,7 @@ android {
       isMinifyEnabled = false
       isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = if (
-        releaseKeystoreFile != null &&
-        !releaseStorePassword.isNullOrEmpty() &&
-        !releaseKeyAlias.isNullOrEmpty() &&
-        !releaseKeyPassword.isNullOrEmpty()
-      ) {
-        signingConfigs.getByName("release")
-      } else {
-        signingConfigs.getByName("debug")
-      }
+      signingConfig = signingConfigs.getByName("release")
     }
     debug {
       signingConfig = signingConfigs.getByName("debug")
