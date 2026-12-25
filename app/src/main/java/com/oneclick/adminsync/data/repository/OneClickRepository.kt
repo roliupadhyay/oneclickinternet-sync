@@ -1,0 +1,2605 @@
+package com.oneclick.adminsync.data.repository
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Log
+import com.oneclick.adminsync.data.model.BilingualNotice
+import com.oneclick.adminsync.data.model.CustomerActivityItem
+import com.oneclick.adminsync.data.model.CustomerDocumentItem
+import com.oneclick.adminsync.data.model.CustomerLogItem
+import com.oneclick.adminsync.data.model.GatewayModesState
+import com.oneclick.adminsync.data.model.NoticeConstants
+import com.oneclick.adminsync.data.model.NoticeType
+import com.oneclick.adminsync.data.model.PaymentGatewayKey
+import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
+import com.oneclick.adminsync.data.model.PaymentModeKey
+import com.oneclick.adminsync.data.model.PromoBannerConfig
+import com.oneclick.adminsync.data.model.PublishNoticeResult
+import com.oneclick.adminsync.data.model.ServiceRequestItem
+import com.oneclick.adminsync.data.model.TransactionItem
+import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
+import com.oneclick.adminsync.auth.Msg91OtpClient
+import com.oneclick.adminsync.auth.PasswordPolicy
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class RealtimeCollectionUpdate<T>(
+    val items: List<T>,
+    val newlyAdded: List<T>
+)
+
+class OneClickRepository(context: Context) {
+    private val appContext = context.applicationContext
+
+    // Strictly connect to the (default) Firestore database of project oneclick-internet
+    private val db = FirebaseFirestore.getInstance()
+
+    private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
+
+    fun observeAllTransactions(): Flow<List<TransactionItem>> = callbackFlow {
+        val listMap = mutableMapOf<String, MutableMap<String, TransactionItem>>()
+        collections.forEach { col -> listMap[col] = mutableMapOf() }
+
+        val listeners = collections.map { col ->
+            db.collection(col).addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.e("OneClickRepo", "Error listening to $col", error)
+                    return@addSnapshotListener
+                }
+                val colMap = mutableMapOf<String, TransactionItem>()
+                snapshot?.documents?.forEach { doc ->
+                    val item = mapDocumentToTransaction(doc, col)
+                    if (item != null) {
+                        colMap[doc.id] = item
+                    }
+                }
+                listMap[col] = colMap
+
+                val combined = mutableListOf<TransactionItem>()
+                collections.forEach { c ->
+                    combined.addAll(listMap[c]?.values ?: emptyList())
+                }
+                combined.sortWith(
+                    compareByDescending<TransactionItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+                trySend(combined)
+            }
+        }
+
+        awaitClose {
+            listeners.forEach { it.remove() }
+        }
+    }
+
+    fun observeServiceRequests(): Flow<RealtimeCollectionUpdate<ServiceRequestItem>> = callbackFlow {
+        var initialized = false
+        val listener = db.collection("service_requests").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to service_requests", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val newlyAdded = mutableListOf<ServiceRequestItem>()
+            if (initialized) {
+                snapshot.documentChanges.forEach { change ->
+                    if (change.type == DocumentChange.Type.ADDED) {
+                        mapDocumentToServiceRequest(change.document)?.let { newlyAdded.add(it) }
+                    }
+                }
+            }
+
+            val items = snapshot.documents
+                .mapNotNull { mapDocumentToServiceRequest(it) }
+                .sortedWith(
+                    compareByDescending<ServiceRequestItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+
+            initialized = true
+            trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
+        }
+
+        awaitClose {
+            listener.remove()
+        }
+    }
+
+    fun observeCustomerActivities(): Flow<RealtimeCollectionUpdate<CustomerActivityItem>> = callbackFlow {
+        var initialized = false
+        val listener = db.collection("customer_activities").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to customer_activities", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val newlyAdded = mutableListOf<CustomerActivityItem>()
+            if (initialized) {
+                snapshot.documentChanges.forEach { change ->
+                    if (change.type == DocumentChange.Type.ADDED) {
+                        mapDocumentToCustomerActivity(change.document)?.let { newlyAdded.add(it) }
+                    }
+                }
+            }
+
+            val items = snapshot.documents
+                .mapNotNull { mapDocumentToCustomerActivity(it) }
+                .sortedWith(
+                    compareByDescending<CustomerActivityItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+
+            initialized = true
+            trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
+        }
+
+        awaitClose {
+            listener.remove()
+        }
+    }
+
+    fun observeUnifiedCustomerEntries(): Flow<RealtimeCollectionUpdate<UnifiedCustomerEntry>> = callbackFlow {
+        val entryCollections = listOf("bookings", "customers", "partial_leads")
+        val listMap = mutableMapOf<String, MutableMap<String, UnifiedCustomerEntry>>()
+        val initializedMap = mutableMapOf<String, Boolean>()
+        entryCollections.forEach { col ->
+            listMap[col] = mutableMapOf()
+            initializedMap[col] = false
+        }
+
+        val listeners = entryCollections.map { col ->
+            db.collection(col).addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.e("OneClickRepo", "Error listening to $col", error)
+                    return@addSnapshotListener
+                }
+                if (snapshot == null) return@addSnapshotListener
+
+                val newlyAdded = mutableListOf<UnifiedCustomerEntry>()
+                if (initializedMap[col] == true) {
+                    snapshot.documentChanges.forEach { change ->
+                        if (change.type == DocumentChange.Type.ADDED) {
+                            mapDocumentToUnifiedEntry(change.document, col)?.let { newlyAdded.add(it) }
+                        }
+                    }
+                }
+
+                val colMap = mutableMapOf<String, UnifiedCustomerEntry>()
+                snapshot.documents.forEach { doc ->
+                    mapDocumentToUnifiedEntry(doc, col)?.let { colMap[doc.id] = it }
+                }
+                listMap[col] = colMap
+                initializedMap[col] = true
+
+                val combined = mutableListOf<UnifiedCustomerEntry>()
+                entryCollections.forEach { c ->
+                    combined.addAll(listMap[c]?.values ?: emptyList())
+                }
+                combined.sortWith(
+                    compareByDescending<UnifiedCustomerEntry> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+                trySend(RealtimeCollectionUpdate(items = combined, newlyAdded = newlyAdded))
+            }
+        }
+
+        awaitClose {
+            listeners.forEach { it.remove() }
+        }
+    }
+
+    private fun extractOptionalDouble(raw: Any?): Double? = when (raw) {
+        is Number -> raw.toDouble()
+        is String -> raw.trim().toDoubleOrNull()
+        else -> null
+    }
+
+    private fun mapDocumentToUnifiedEntry(doc: DocumentSnapshot, col: String): UnifiedCustomerEntry? {
+        val data = doc.data ?: return null
+        val geo = data["location"] ?: data["geo"] ?: data["coordinates"]
+        val lat = extractOptionalDouble(data["lat"] ?: data["latitude"])
+            ?: (geo as? com.google.firebase.firestore.GeoPoint)?.latitude
+            ?: extractOptionalDouble((geo as? Map<*, *>)?.get("lat") ?: (geo as? Map<*, *>)?.get("latitude"))
+        val lng = extractOptionalDouble(data["lng"] ?: data["lon"] ?: data["longitude"])
+            ?: (geo as? com.google.firebase.firestore.GeoPoint)?.longitude
+            ?: extractOptionalDouble((geo as? Map<*, *>)?.get("lng") ?: (geo as? Map<*, *>)?.get("longitude"))
+
+        val defaultStatus = if (col == "partial_leads") "Partial Lead" else "Pending"
+        val defaultSource = if (col == "customers") "OneClick Fiber App" else "Website"
+
+        val rawOtp = data["completionOtp"]
+        val otpStr = when (rawOtp) {
+            is String -> rawOtp.trim()
+            is Number -> rawOtp.toLong().let { if (it >= 0) it.toString().padStart(4, '0') else "" }
+            else -> ""
+        }
+        val otpVerified = (data["otpVerified"] as? Boolean) == true
+        val otpLocked = (data["otpLocked"] as? Boolean) == true
+
+        return UnifiedCustomerEntry(
+            id = doc.id,
+            collection = col,
+            name = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+            mobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
+            email = extractString(data, "email", "emailAddress", "mail"),
+            userId = extractString(data, "userId", "customerId", "uid", "accountId"),
+            area = extractString(data, "area", "locality", "landmark", "zone", "city"),
+            fullAddress = extractString(data, "fullAddress", "address", "installationAddress", "newAddress", "serviceAddress"),
+            mapsPinRaw = extractString(data, "mapsLink", "googleMapsLink", "locationUrl", "mapUrl", "mapsUrl", "mapsPin", "locationLink"),
+            latitude = lat,
+            longitude = lng,
+            kycDocumentType = extractString(data, "kycDocumentType", "documentType", "docType", "idProofType", "kycType", "proofType"),
+            kycDocumentUrl = extractString(data, "kycDocumentUrl", "documentUrl", "docUrl", "kycUrl", "idProofUrl", "documentLink", "proofUrl", "kycFileUrl"),
+            sourceRaw = extractString(data, "source", "platform", "origin", "channel", "appSource", "submittedFrom").ifBlank { defaultSource },
+            paymentStatus = extractString(data, "paymentStatus", "status", "leadStatus", "accountStatus").ifBlank { defaultStatus },
+            status = extractString(data, "status", "bookingStatus", "leadStatus", "accountStatus", "paymentStatus").ifBlank { defaultStatus },
+            planType = extractString(data, "planType", "planName", "plan", "serviceName", "connectionType"),
+            amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"]),
+            timestamp = extractTimestamp(data),
+            technicianStatus = extractString(data, "technicianStatus", "techStatus"),
+            technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
+            technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
+            hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
+            otpVerified = otpVerified,
+            otpLocked = otpLocked
+        )
+    }
+
+    suspend fun markServiceRequestCompleted(requestId: String): Result<Unit> {
+        return try {
+            db.collection("service_requests").document(requestId)
+                .update(
+                    mapOf(
+                        "status" to "Completed",
+                        "completedAt" to FieldValue.serverTimestamp(),
+                        "completedBy" to "oneclicknet"
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to mark service request $requestId completed", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun extractString(data: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            val v = data[k]
+            if (v is String && v.isNotBlank()) return v.trim()
+        }
+        return ""
+    }
+
+    private fun extractUtrString(data: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            when (val v = data[k]) {
+                is String -> if (v.isNotBlank()) return v.trim()
+                is Number -> return v.toLong().toString()
+            }
+        }
+        return ""
+    }
+
+    private fun extractDouble(raw: Any?): Double = when (raw) {
+        is Number -> raw.toDouble()
+        is String -> raw.replace(Regex("[^0-9.]"), "").toDoubleOrNull() ?: 0.0
+        else -> 0.0
+    }
+
+    private fun extractTimestamp(data: Map<String, Any?>): Timestamp {
+        val tsRaw = data["timestamp"] ?: data["createdAt"] ?: data["updatedAt"] ?: data["date"] ?: data["requestedAt"]
+        return when (tsRaw) {
+            is Timestamp -> tsRaw
+            is Date -> Timestamp(tsRaw)
+            is Number -> {
+                val raw = tsRaw.toLong()
+                if (raw > 1_000_000_000_000L) Timestamp(Date(raw)) else Timestamp(raw, 0)
+            }
+            else -> Timestamp.now()
+        }
+    }
+
+    private fun mapDocumentToServiceRequest(doc: DocumentSnapshot): ServiceRequestItem? {
+        val data = doc.data ?: return null
+        val completedRaw = data["completedAt"]
+        val completedTs = when (completedRaw) {
+            is Timestamp -> completedRaw
+            is Date -> Timestamp(completedRaw)
+            else -> null
+        }
+
+        return ServiceRequestItem(
+            id = doc.id,
+            requestTypeRaw = extractString(data, "type", "requestType", "category", "action", "title", "subject"),
+            customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+            userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
+            mobileNumber = extractString(data, "mobile", "mobileNumber", "phone", "phoneNumber"),
+            newAddress = extractString(data, "newAddress", "address", "requestedAddress", "updatedAddress"),
+            newWifiPassword = extractString(data, "newWifiPassword", "wifiPassword", "newPassword", "password", "requestedPassword"),
+            details = extractString(data, "details", "description", "message", "note", "reason", "value"),
+            status = extractString(data, "status", "requestStatus").ifBlank { "Pending" },
+            timestamp = extractTimestamp(data),
+            completedAt = completedTs,
+            completedBy = extractString(data, "completedBy", "resolvedBy")
+        )
+    }
+
+    private fun mapDocumentToCustomerActivity(doc: DocumentSnapshot): CustomerActivityItem? {
+        val data = doc.data ?: return null
+        return CustomerActivityItem(
+            id = doc.id,
+            activityType = extractString(data, "type", "activityType", "action", "event", "category").ifBlank { "Activity" },
+            title = extractString(data, "title", "heading", "label", "summary"),
+            customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+            userId = extractString(data, "userId", "customerId", "uid", "accountId"),
+            mobileNumber = extractString(data, "mobile", "mobileNumber", "phone", "phoneNumber"),
+            description = extractString(data, "description", "message", "details", "note", "info"),
+            amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"]),
+            status = extractString(data, "status"),
+            timestamp = extractTimestamp(data)
+        )
+    }
+
+    private fun mapDocumentToTransaction(doc: DocumentSnapshot, col: String): TransactionItem? {
+        val data = doc.data ?: return null
+        val amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"])
+        val timestamp = extractTimestamp(data)
+
+        val defaultPlan = when (col) {
+            "bookings" -> "₹300 New Connection"
+            "tickets" -> "Support Ticket"
+            "iptv_activations" -> "One IPTV Activation"
+            else -> "Broadband Plan"
+        }
+        val defaultAmount = if (amount == 0.0 && col == "bookings") 300.0 else amount
+        val rawValidity = data["validityDays"] ?: data["validity"]
+        val validityDays = when (rawValidity) {
+            is Number -> rawValidity.toInt()
+            is String -> rawValidity.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 0
+            else -> 0
+        }
+        val isCustom = (data["isCustomBill"] as? Boolean) == true ||
+            extractString(data, "billCategory", "category").contains("custom", ignoreCase = true)
+        val rawOtp = data["completionOtp"]
+        val otpStr = when (rawOtp) {
+            is String -> rawOtp.trim()
+            is Number -> rawOtp.toLong().let { if (it >= 0) it.toString().padStart(4, '0') else "" }
+            else -> ""
+        }
+        val otpVerified = (data["otpVerified"] as? Boolean) == true
+        val otpLocked = (data["otpLocked"] as? Boolean) == true
+
+        val planTitle = extractString(
+            data,
+            "planType",
+            "planName",
+            "iptvPlan",
+            "packName",
+            "itemName",
+            "plan",
+            "serviceName",
+            "issueType",
+            "title"
+        ).ifBlank { defaultPlan }
+        val descText = extractString(
+            data,
+            "description",
+            "details",
+            "message",
+            "notes",
+            "note",
+            "remarks",
+            "stbNumber",
+            "macAddress",
+            "deviceMac"
+        )
+
+            val gwName = extractString(data, "gateway", "paymentGateway", "paymentMethod", "paymentMode")
+            val payMethodVal = extractString(data, "gateway", "paymentMethod", "paymentMode", "method", "mode").ifBlank {
+                when (col) {
+                    "tickets" -> "Support"
+                    "iptv_activations" -> "One IPTV"
+                    else -> "UPI"
+                }
+            }
+            val invNoVal = extractString(data, "invoiceNo", "receiptNo", "billNo")
+            val trackIdVal = extractString(data, "trackId", "trackingId", "udf5")
+            val catVal = extractString(data, "billCategory", "category", "itemType")
+            val isTestVal = (data["isTest"] as? Boolean) == true ||
+                catVal.contains("test", ignoreCase = true) ||
+                invNoVal.startsWith("OCF-TEST-", ignoreCase = true) ||
+                trackIdVal.startsWith("TEST/", ignoreCase = true)
+
+            return TransactionItem(
+                id = doc.id,
+                collection = col,
+                customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+                mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
+                userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
+                customerAddress = extractString(data, "customerAddress", "fullAddress", "address", "installationAddress"),
+                planType = planTitle,
+                description = descText,
+                speedOrValidity = extractString(data, "speedOrValidity", "speed", "validityLabel"),
+                validityDays = validityDays,
+                amount = defaultAmount,
+                paymentMethod = payMethodVal,
+                utrId = extractUtrString(
+                    data,
+                    "bankUtr",
+                    "bank_ref_num",
+                    "bankRefNum",
+                    "bankRefNo",
+                    "utr",
+                    "utrId",
+                    "utrNumber",
+                    "bankTxnId",
+                    "BANKTXNID",
+                    "rrn",
+                    "easepayid",
+                    "mihpayid",
+                    "transactionId",
+                    "txnId",
+                    "referenceId",
+                    "refId"
+                ),
+                invoiceNo = invNoVal,
+                timestamp = timestamp,
+                status = extractString(
+                    data,
+                    "status",
+                    "activationStatus",
+                    "iptvStatus",
+                    "bookingStatus",
+                    "ticketStatus",
+                    "paymentStatus"
+                ).ifBlank { "Pending" },
+                paymentStatus = extractString(data, "paymentStatus", "activationStatus", "status").ifBlank { "Pending" },
+                operatorId = extractString(data, "operatorId", "verifiedBy").ifBlank { "oneclicknet" },
+                billCategory = catVal,
+                isCustomBill = isCustom,
+                isTest = isTestVal,
+                gateway = gwName.ifBlank { payMethodVal },
+                trackId = trackIdVal,
+                source = extractString(data, "source", "platform").ifBlank {
+                    if (col == "iptv_activations") "OneClick Fiber App" else "Website"
+                },
+                technicianStatus = extractString(data, "technicianStatus", "techStatus"),
+                technicianName = extractString(data, "technicianName", "assignedTechnician", "techName"),
+                technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
+                hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
+                otpVerified = otpVerified,
+                otpLocked = otpLocked
+            )
+    }
+
+    private suspend fun getOperatorAuthDocument(): DocumentSnapshot? {
+        val docRef = db.collection("app_config").document("operator_auth")
+        return try {
+            docRef.get(Source.SERVER).await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (serverErr: Exception) {
+            Log.w("OneClickRepo", "Server fetch for operator_auth failed, trying cache", serverErr)
+            try {
+                docRef.get(Source.CACHE).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean {
+        val inputUser = username.trim()
+        val inputPass = password
+
+        val doc = getOperatorAuthDocument()
+        val validUser: String
+        val validPass: String
+
+        if (doc != null && doc.exists()) {
+            validUser = doc.getString("username")?.trim()?.takeIf { it.isNotBlank() } ?: "oneclicknet"
+            val remotePass = doc.getString("password")
+            if (remotePass.isNullOrBlank()) {
+                validPass = "9619"
+            } else {
+                validPass = remotePass
+            }
+        } else {
+            // Legacy fallback only when app_config/operator_auth has not been created yet
+            validUser = "oneclicknet"
+            validPass = "9619"
+        }
+
+        val userMatches = inputUser == validUser
+        val passMatches = MessageDigest.isEqual(
+            inputPass.toByteArray(Charsets.UTF_8),
+            validPass.toByteArray(Charsets.UTF_8)
+        )
+        return userMatches && passMatches
+    }
+
+    suspend fun fetchMsg91TokenAuthIfPresent(): String? {
+        val doc = getOperatorAuthDocument() ?: return null
+        if (!doc.exists()) return null
+        return doc.getString("msg91TokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+            ?: doc.getString("tokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+            ?: doc.getString("widgetTokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    suspend fun updateOperatorPassword(newPassword: String): Result<Unit> {
+        val policy = PasswordPolicy.validate(newPassword)
+        if (!policy.isAllValid) {
+            return Result.failure(
+                IllegalArgumentException(policy.firstErrorMessage() ?: "Password does not meet security requirements.")
+            )
+        }
+        return try {
+            val payload = mapOf(
+                "username" to "oneclicknet",
+                "password" to newPassword,
+                "otpMobile" to Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
+                "msg91WidgetId" to Msg91OtpClient.WIDGET_ID,
+                "resetChannel" to "MSG91_WIDGET",
+                "updatedBy" to "oneclicknet_otp_reset",
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to System.currentTimeMillis()
+            )
+            db.collection("app_config")
+                .document("operator_auth")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun extractBoolean(data: Map<String, Any?>, defaultVal: Boolean, vararg keys: String): Boolean {
+        for (k in keys) {
+            when (val raw = data[k]) {
+                is Boolean -> return raw
+                is String -> when (raw.trim().lowercase()) {
+                    "true", "1", "on", "live", "enabled", "show", "visible" -> return true
+                    "false", "0", "off", "hidden", "disabled", "hide" -> return false
+                }
+                is Number -> return raw.toInt() != 0
+            }
+        }
+        return defaultVal
+    }
+
+    private fun parseModesMap(raw: Any?): GatewayModesState {
+        val map = (raw as? Map<*, *>)?.entries?.associate { (k, v) -> k.toString() to v } ?: emptyMap()
+        return GatewayModesState(
+            upi = extractBoolean(map, true, "upi", "upiQr", "qr", "upiEnabled"),
+            debitCard = extractBoolean(map, true, "debitCard", "debit_card", "debit", "debitCardEnabled"),
+            creditCard = extractBoolean(map, true, "creditCard", "credit_card", "credit", "creditCardEnabled"),
+            netBanking = extractBoolean(map, true, "netBanking", "net_banking", "netbanking", "netBankingEnabled"),
+            payLater = extractBoolean(map, true, "payLater", "pay_later", "paylater", "bnpl", "payLaterEnabled")
+        )
+    }
+
+    private fun extractGatewayEnabled(
+        data: Map<String, Any?>,
+        gatewaysMap: Map<*, *>?,
+        key: PaymentGatewayKey,
+        defaultVal: Boolean,
+        vararg flatKeys: String
+    ): Boolean {
+        val gwEntry = gatewaysMap?.get(key.docKey) as? Map<*, *>
+        if (gwEntry != null && gwEntry.containsKey("enabled")) {
+            val gwEntryStrMap = gwEntry.entries.associate { (k, v) -> k.toString() to v }
+            return extractBoolean(gwEntryStrMap, defaultVal, "enabled")
+        }
+        return extractBoolean(data, defaultVal, *flatKeys)
+    }
+
+    private fun extractGatewayModes(
+        data: Map<String, Any?>,
+        gatewaysMap: Map<*, *>?,
+        key: PaymentGatewayKey
+    ): GatewayModesState {
+        val gwEntry = gatewaysMap?.get(key.docKey) as? Map<*, *>
+        val nestedModes = gwEntry?.get("modes")
+        if (nestedModes is Map<*, *>) {
+            return parseModesMap(nestedModes)
+        }
+        val flatModes = data["${key.docKey}Modes"]
+        if (flatModes is Map<*, *>) {
+            return parseModesMap(flatModes)
+        }
+        return GatewayModesState()
+    }
+
+    fun observePaymentGatewaysConfig(): Flow<PaymentGatewaysConfig> = callbackFlow {
+        val listener = db.collection("app_config").document("payment_gateways")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.e("OneClickRepo", "Error listening to app_config/payment_gateways", error)
+                    return@addSnapshotListener
+                }
+                val data = snapshot?.data ?: emptyMap()
+                val gatewaysMap = data["gateways"] as? Map<*, *>
+                val updatedRaw = data["updatedAt"]
+                val updatedTs = when (updatedRaw) {
+                    is Timestamp -> updatedRaw
+                    is Date -> Timestamp(updatedRaw)
+                    else -> null
+                }
+                trySend(
+                    PaymentGatewaysConfig(
+                        payuEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.PAYU, true,
+                            "payu", "payuEnabled", "showPayu"
+                        ),
+                        paytmEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.PAYTM, true,
+                            "paytm", "paytmEnabled", "showPaytm"
+                        ),
+                        zaakpayEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.ZAAKPAY, false,
+                            "zaakpay", "zaakpayEnabled", "showZaakpay"
+                        ),
+                        easebuzzEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.EASEBUZZ, true,
+                            "easebuzz", "easebuzzEnabled", "showEasebuzz", "easebuzzUpi", "directUpi", "directUpiEnabled"
+                        ),
+                        payuModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.PAYU),
+                        paytmModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.PAYTM),
+                        zaakpayModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.ZAAKPAY),
+                        easebuzzModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.EASEBUZZ),
+                        updatedAt = updatedTs,
+                        updatedBy = extractString(data, "updatedBy").ifBlank { "oneclicknet" }
+                    )
+                )
+            }
+
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun updatePaymentGateway(
+        key: PaymentGatewayKey,
+        enabled: Boolean,
+        easebuzzUpiEnabled: Boolean = true
+    ): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "gateways" to hashMapOf(
+                    key.docKey to hashMapOf(
+                        "enabled" to enabled
+                    )
+                ),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "oneclicknet"
+            )
+            when (key) {
+                PaymentGatewayKey.PAYU -> {
+                    payload["payu"] = enabled
+                    payload["payuEnabled"] = enabled
+                }
+                PaymentGatewayKey.PAYTM -> {
+                    payload["paytm"] = enabled
+                    payload["paytmEnabled"] = enabled
+                }
+                PaymentGatewayKey.ZAAKPAY -> {
+                    payload["zaakpay"] = enabled
+                    payload["zaakpayEnabled"] = enabled
+                }
+                PaymentGatewayKey.EASEBUZZ -> {
+                    payload["easebuzz"] = enabled
+                    payload["easebuzzEnabled"] = enabled
+                    payload["directUpi"] = enabled && easebuzzUpiEnabled
+                    payload["directUpiEnabled"] = enabled && easebuzzUpiEnabled
+                }
+            }
+            db.collection("app_config").document("payment_gateways")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to update payment gateway ${key.name}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePaymentGatewayMode(
+        key: PaymentGatewayKey,
+        mode: PaymentModeKey,
+        enabled: Boolean,
+        gatewayMasterEnabled: Boolean
+    ): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "gateways" to hashMapOf(
+                    key.docKey to hashMapOf(
+                        "modes" to hashMapOf(
+                            mode.docKey to enabled
+                        )
+                    )
+                ),
+                "${key.docKey}Modes" to hashMapOf(
+                    mode.docKey to enabled
+                ),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "oneclicknet"
+            )
+            if (key == PaymentGatewayKey.EASEBUZZ && mode == PaymentModeKey.UPI) {
+                payload["directUpi"] = gatewayMasterEnabled && enabled
+                payload["directUpiEnabled"] = gatewayMasterEnabled && enabled
+            }
+            db.collection("app_config").document("payment_gateways")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to update ${key.docKey}.${mode.docKey}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAllModesForGateway(
+        key: PaymentGatewayKey,
+        modes: GatewayModesState,
+        gatewayMasterEnabled: Boolean
+    ): Result<Unit> {
+        return try {
+            val modesMap = modes.toMap()
+            val payload = hashMapOf<String, Any>(
+                "gateways" to hashMapOf(
+                    key.docKey to hashMapOf(
+                        "modes" to modesMap
+                    )
+                ),
+                "${key.docKey}Modes" to modesMap,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "oneclicknet"
+            )
+            if (key == PaymentGatewayKey.EASEBUZZ) {
+                payload["directUpi"] = gatewayMasterEnabled && modes.upi
+                payload["directUpiEnabled"] = gatewayMasterEnabled && modes.upi
+            }
+            db.collection("app_config").document("payment_gateways")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to update all modes for ${key.docKey}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> {
+        return try {
+            val updates = if (item.collection == "bookings") {
+                val base = mutableMapOf<String, Any>("paymentStatus" to newStatus)
+                if (item.status.equals("Pending", ignoreCase = true)) {
+                    base["status"] = newStatus
+                }
+                base
+            } else {
+                mapOf("status" to newStatus, "paymentStatus" to newStatus)
+            }
+            db.collection(item.collection).document(item.id)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTransactionPaymentStatus(
+        item: TransactionItem,
+        newStatus: String,
+        paymentMethod: String = "",
+        utrId: String = ""
+    ): Result<Unit> {
+        return try {
+            val updates = mutableMapOf<String, Any>(
+                "status" to newStatus,
+                "paymentStatus" to newStatus
+            )
+            if (paymentMethod.isNotBlank()) {
+                updates["paymentMethod"] = paymentMethod
+            }
+            if (utrId.isNotBlank()) {
+                updates["utrId"] = utrId
+            }
+            if (newStatus.equals("Paid", ignoreCase = true) && item.invoiceNo.isBlank()) {
+                val rand = (100000..999999).random()
+                updates["invoiceNo"] = "OCF-INV-$rand"
+            }
+            db.collection(item.collection).document(item.id)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun assignTechnician(
+        collection: String,
+        docId: String,
+        customerName: String,
+        userId: String,
+        mobileNumber: String,
+        technicianName: String,
+        technicianPhone: String
+    ): Result<Unit> {
+        if (collection != "bookings" && collection != "tickets") {
+            return Result.failure(IllegalArgumentException("Technician assignment is supported for bookings and tickets only."))
+        }
+        val cleanName = technicianName.trim()
+        val cleanPhone = technicianPhone.trim()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter or select a technician name."))
+        }
+        return try {
+            val itemLabel = if (collection == "bookings") "new connection booking" else "support ticket"
+            val phonePart = if (cleanPhone.isNotBlank()) " ($cleanPhone)" else ""
+            val notifTitle = "👷 Technician Assigned"
+            val notifBody = "Technician $cleanName$phonePart has been assigned to your $itemLabel."
+
+            val updates = hashMapOf<String, Any>(
+                "technicianStatus" to "Technician Assigned",
+                "technicianName" to cleanName,
+                "technicianPhone" to cleanPhone,
+                "assignedTechnicianPhone" to cleanPhone,
+                "technicianAssignedAt" to FieldValue.serverTimestamp(),
+                "assignedBy" to "oneclicknet",
+                "customerNotificationTitle" to notifTitle,
+                "customerNotificationBody" to notifBody,
+                "customerNotificationAt" to FieldValue.serverTimestamp()
+            )
+            db.collection(collection).document(docId).update(updates).await()
+
+            try {
+                db.collection("customer_notifications").add(
+                    hashMapOf(
+                        "collection" to collection,
+                        "docId" to docId,
+                        "userId" to userId,
+                        "targetUserId" to userId,
+                        "customerName" to customerName,
+                        "mobileNumber" to mobileNumber,
+                        "mobile" to mobileNumber,
+                        "type" to "technician_assigned",
+                        "technicianName" to cleanName,
+                        "technicianPhone" to cleanPhone,
+                        "title" to notifTitle,
+                        "body" to notifBody,
+                        "message" to notifBody,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ne: Exception) {
+                Log.w("OneClickRepo", "Non-fatal notification log error", ne)
+            }
+
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to assign technician on $collection/$docId", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun verifyOtpAndComplete(
+        collection: String,
+        docId: String,
+        enteredOtp: String
+    ): Result<String> {
+        if (collection != "bookings" && collection != "tickets") {
+            return Result.failure(IllegalArgumentException("OTP verification applies only to bookings and support tickets."))
+        }
+        val cleanEntered = enteredOtp.trim()
+        if (cleanEntered.length != 4 || !cleanEntered.all { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException("Please enter the exact 4-digit customer OTP."))
+        }
+
+        return try {
+            val docRef = db.collection(collection).document(docId)
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                return Result.failure(IllegalStateException("Record not found in Firestore."))
+            }
+
+            val alreadyLocked = snapshot.getBoolean("otpLocked") == true || snapshot.getBoolean("otpVerified") == true
+            if (alreadyLocked) {
+                return Result.failure(IllegalStateException("This OTP has already been verified and locked."))
+            }
+
+            val data = snapshot.data ?: emptyMap()
+            val rawOtp = data["completionOtp"]
+            val serverOtp = when (rawOtp) {
+                is String -> rawOtp.trim()
+                is Number -> rawOtp.toLong().let { if (it >= 0) it.toString().padStart(4, '0') else "" }
+                else -> ""
+            }
+
+            if (serverOtp.isBlank()) {
+                return Result.failure(IllegalStateException("No completionOtp found on this record in Firestore."))
+            }
+            if (cleanEntered != serverOtp) {
+                return Result.failure(IllegalArgumentException("Incorrect 4-digit OTP. Ask the customer for the exact code."))
+            }
+
+            val targetStatus = if (collection == "bookings") "Installed & Active" else "Resolved"
+            val customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" }
+            val userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { docId }
+            val mobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber")
+
+            val notifTitle = if (collection == "bookings") {
+                "✅ Connection Installed & Active!"
+            } else {
+                "✅ Support Ticket Resolved!"
+            }
+            val notifBody = if (collection == "bookings") {
+                "Hi $customerName, your OneClick Fiber connection is now Installed & Active! Thank you for choosing OneClick Internet."
+            } else {
+                "Hi $customerName, your support ticket has been verified with OTP and marked Resolved."
+            }
+
+            val updates = hashMapOf<String, Any>(
+                "status" to targetStatus,
+                (if (collection == "bookings") "bookingStatus" else "ticketStatus") to targetStatus,
+                "technicianStatus" to "Completed",
+                "completionOtp" to "",
+                "otpVerified" to true,
+                "otpLocked" to true,
+                "otpVerifiedAt" to FieldValue.serverTimestamp(),
+                (if (collection == "bookings") "completedAt" else "resolvedAt") to FieldValue.serverTimestamp(),
+                (if (collection == "bookings") "completedBy" else "resolvedBy") to "oneclicknet",
+                "customerNotificationTitle" to notifTitle,
+                "customerNotificationBody" to notifBody,
+                "customerNotificationAt" to FieldValue.serverTimestamp()
+            )
+            docRef.update(updates).await()
+
+            try {
+                db.collection("customer_notifications").add(
+                    hashMapOf(
+                        "collection" to collection,
+                        "docId" to docId,
+                        "userId" to userId,
+                        "targetUserId" to userId,
+                        "customerName" to customerName,
+                        "mobileNumber" to mobile,
+                        "mobile" to mobile,
+                        "type" to if (collection == "bookings") "booking_installed" else "ticket_resolved",
+                        "status" to targetStatus,
+                        "title" to notifTitle,
+                        "body" to notifBody,
+                        "message" to notifBody,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (ne: Exception) {
+                Log.w("OneClickRepo", "Non-fatal customer notification write error", ne)
+            }
+
+            Result.success(targetStatus)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "OTP verification failed on $collection/$docId", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addTransaction(item: TransactionItem): Result<TransactionItem> {
+        return try {
+            val invoiceNumber = item.invoiceNo.ifBlank {
+                "OCF-${System.currentTimeMillis().toString().takeLast(6)}"
+            }
+            val refId = item.utrId.ifBlank {
+                "${item.paymentMethod.uppercase().replace(" ", "")}-${System.currentTimeMillis().toString().takeLast(6)}"
+            }
+            val payload = hashMapOf<String, Any>(
+                "invoiceNo" to invoiceNumber,
+                "receiptNo" to invoiceNumber,
+                "customerName" to item.customerName,
+                "mobileNumber" to item.mobileNumber,
+                "mobile" to item.mobileNumber,
+                "userId" to item.userId,
+                "customerAddress" to item.customerAddress,
+                "address" to item.customerAddress,
+                "planType" to item.planType,
+                "planName" to item.planType,
+                "itemName" to item.planType,
+                "description" to item.description,
+                "speedOrValidity" to item.displayValidity,
+                "validityDays" to item.validityDays,
+                "amount" to item.amount,
+                "gstApplicable" to false,
+                "gstNote" to "GST: Not Applicable (No Extra GST)",
+                "paymentMethod" to item.paymentMethod,
+                "paymentMode" to item.paymentMethod,
+                "utrId" to refId,
+                "utr" to refId,
+                "bankUtr" to refId,
+                "bankRefNo" to refId,
+                "transactionId" to refId,
+                "timestamp" to item.timestamp,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "status" to item.status,
+                "paymentStatus" to item.status,
+                "operatorId" to item.operatorId,
+                "billCategory" to item.billCategory,
+                "isCustomBill" to item.isCustomBill,
+                "source" to item.source
+            )
+            val docRef = db.collection(item.collection).add(payload).await()
+            val saved = item.copy(
+                id = docRef.id,
+                invoiceNo = invoiceNumber,
+                utrId = refId,
+                speedOrValidity = item.displayValidity
+            )
+            Result.success(saved)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private val notifyHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun observeNotices(): Flow<List<BilingualNotice>> = callbackFlow {
+        val listener = db.collection("notices").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to notices", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val createdTs = extractTimestamp(data)
+                val rawTargetUser = extractString(data, "targetUserId", "userId")
+                val rawTopic = extractString(data, "fcmTopic", "topic")
+                val activeFlag = if (data.containsKey("active")) {
+                    extractBoolean(data, true, "active")
+                } else {
+                    true
+                }
+                BilingualNotice(
+                    id = doc.id,
+                    active = activeFlag,
+                    targetUserId = rawTargetUser,
+                    fcmTopic = rawTopic.ifBlank {
+                        if (rawTargetUser.isNotBlank()) "customer_${rawTargetUser.uppercase(Locale.ROOT)}" else "all_customers"
+                    },
+                    area = extractString(data, "area").ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() },
+                    type = extractString(data, "type", "noticeType").ifBlank { NoticeType.SERVICE_ALERT.key },
+                    titleEn = extractString(data, "titleEn", "title"),
+                    titleMr = extractString(data, "titleMr"),
+                    messageEn = extractString(data, "messageEn", "message", "body"),
+                    messageMr = extractString(data, "messageMr"),
+                    attachmentUrl = extractString(data, "attachmentUrl", "fileUrl"),
+                    attachmentName = extractString(data, "attachmentName", "fileName"),
+                    attachmentType = extractString(data, "attachmentType", "mimeType", "fileType"),
+                    attachmentStoragePath = extractString(data, "attachmentStoragePath", "storagePath"),
+                    operatorId = extractString(data, "operatorId", "createdBy").ifBlank { "oneclicknet" },
+                    createdAt = createdTs,
+                    pushDelivered = extractBoolean(data, false, "pushDelivered", "fcmSent")
+                )
+            }.sortedByDescending { it.createdAt.seconds }
+
+            trySend(items)
+        }
+
+        awaitClose {
+            listener.remove()
+        }
+    }
+
+    private data class UploadedNoticeAttachment(
+        val url: String,
+        val name: String,
+        val type: String,
+        val storagePath: String
+    )
+
+    private fun resolveAttachmentMimeType(uri: Uri, fileName: String): String {
+        val rawMime = appContext.contentResolver.getType(uri)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val lowerName = fileName.lowercase(Locale.ROOT)
+        return when {
+            lowerName.endsWith(".apk") -> "application/vnd.android.package-archive"
+            lowerName.endsWith(".pdf") -> "application/pdf"
+            rawMime.isNotBlank() && rawMime != "application/octet-stream" -> rawMime
+            lowerName.endsWith(".png") -> "image/png"
+            lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") -> "image/jpeg"
+            lowerName.endsWith(".webp") -> "image/webp"
+            lowerName.endsWith(".gif") -> "image/gif"
+            lowerName.endsWith(".txt") -> "text/plain"
+            lowerName.endsWith(".csv") -> "text/csv"
+            lowerName.endsWith(".zip") -> "application/zip"
+            else -> rawMime.ifBlank { "application/octet-stream" }
+        }
+    }
+
+    private suspend fun uploadNoticeAttachment(
+        sourceUri: Uri,
+        onProgress: (Int) -> Unit
+    ): UploadedNoticeAttachment = withContext(Dispatchers.IO) {
+        val ts = System.currentTimeMillis()
+        val displayName = resolveDisplayName(appContext, sourceUri, "attachment_$ts").trim()
+            .ifBlank { "attachment_$ts" }
+        val safeFileName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "attachment_$ts" }
+        val mimeType = resolveAttachmentMimeType(sourceUri, displayName)
+        val storagePath = "pushed_files/${ts}_${safeFileName}"
+        val fileRef = storage.reference.child(storagePath)
+        val metadata = StorageMetadata.Builder()
+            .setContentType(mimeType)
+            .setCustomMetadata("uploadedBy", "oneclicknet")
+            .setCustomMetadata("source", "OneClickAdmin_Sync")
+            .setCustomMetadata("originalName", displayName)
+            .build()
+
+        onProgress(5)
+        val inputStream = appContext.contentResolver.openInputStream(sourceUri)
+            ?: throw IllegalStateException("Unable to open selected file for upload.")
+
+        inputStream.use { stream ->
+            val uploadTask = fileRef.putStream(stream, metadata)
+            uploadTask.addOnProgressListener { snap ->
+                val total = snap.totalByteCount
+                if (total > 0L) {
+                    val pct = ((snap.bytesTransferred * 100L) / total).toInt().coerceIn(5, 99)
+                    onProgress(pct)
+                }
+            }
+            uploadTask.await()
+        }
+
+        val downloadUrl = fileRef.downloadUrl.await().toString()
+        onProgress(100)
+        UploadedNoticeAttachment(
+            url = downloadUrl,
+            name = displayName,
+            type = mimeType,
+            storagePath = storagePath
+        )
+    }
+
+    suspend fun publishBilingualNotice(
+        targetUserId: String,
+        area: String,
+        type: NoticeType,
+        titleEn: String,
+        titleMr: String,
+        messageEn: String,
+        messageMr: String,
+        attachmentUri: Uri? = null,
+        onUploadProgress: (Int) -> Unit = {}
+    ): Result<PublishNoticeResult> {
+        val cleanUserId = targetUserId.trim()
+        val cleanTitleEn = titleEn.trim()
+        val cleanTitleMr = titleMr.trim()
+        val cleanMsgEn = messageEn.trim()
+        val cleanMsgMr = messageMr.trim()
+
+        if (cleanTitleEn.isBlank() && cleanTitleMr.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter a notification title."))
+        }
+        if (cleanMsgEn.isBlank() && cleanMsgMr.isBlank() && attachmentUri == null) {
+            return Result.failure(IllegalArgumentException("Please enter a message or attach a file."))
+        }
+
+        val fcmTopic = if (cleanUserId.isNotBlank()) "customer_${cleanUserId.uppercase(Locale.ROOT)}" else "all_customers"
+        val combinedTitle = listOf(cleanTitleEn, cleanTitleMr).filter { it.isNotBlank() }.joinToString(" | ")
+        val combinedBody = listOf(cleanMsgEn, cleanMsgMr).filter { it.isNotBlank() }.joinToString(" — ")
+        val effectiveArea = if (cleanUserId.isNotBlank()) area.ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() } else area
+
+        return try {
+            val uploadedAttachment = if (attachmentUri != null) {
+                uploadNoticeAttachment(attachmentUri, onUploadProgress)
+            } else {
+                null
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "active" to true,
+                "targetUserId" to cleanUserId,
+                "targetAudience" to if (cleanUserId.isNotBlank()) "single_user" else "broadcast",
+                "fcmTopic" to fcmTopic,
+                "area" to effectiveArea,
+                "type" to type.key,
+                "typeLabel" to type.label,
+                "titleEn" to cleanTitleEn,
+                "titleMr" to cleanTitleMr,
+                "messageEn" to cleanMsgEn,
+                "messageMr" to cleanMsgMr,
+                "title" to combinedTitle,
+                "body" to combinedBody,
+                "attachmentUrl" to (uploadedAttachment?.url ?: ""),
+                "attachmentName" to (uploadedAttachment?.name ?: ""),
+                "attachmentType" to (uploadedAttachment?.type ?: ""),
+                "attachmentStoragePath" to (uploadedAttachment?.storagePath ?: ""),
+                "operatorId" to "oneclicknet",
+                "createdBy" to "oneclicknet",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+
+            val docRef = db.collection("notices").add(payload).await()
+
+            val (pushSent, pushNote) = sendNoticePushViaApi(
+                noticeId = docRef.id,
+                fcmTopic = fcmTopic,
+                targetUserId = cleanUserId,
+                area = effectiveArea,
+                type = type.key,
+                titleEn = cleanTitleEn,
+                titleMr = cleanTitleMr,
+                messageEn = cleanMsgEn,
+                messageMr = cleanMsgMr,
+                combinedTitle = combinedTitle,
+                combinedBody = combinedBody,
+                attachmentUrl = uploadedAttachment?.url ?: "",
+                attachmentName = uploadedAttachment?.name ?: "",
+                attachmentType = uploadedAttachment?.type ?: ""
+            )
+
+            try {
+                db.collection("notices").document(docRef.id).set(
+                    mapOf(
+                        "pushDelivered" to pushSent,
+                        "pushStatusNote" to pushNote
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } catch (_: Exception) {
+            }
+
+            Result.success(
+                PublishNoticeResult(
+                    noticeId = docRef.id,
+                    fcmTopic = fcmTopic,
+                    pushSent = pushSent,
+                    pushStatusNote = pushNote,
+                    attachmentUrl = uploadedAttachment?.url ?: "",
+                    attachmentName = uploadedAttachment?.name ?: "",
+                    attachmentType = uploadedAttachment?.type ?: ""
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to publish bilingual notice", e)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun sendNoticePushViaApi(
+        noticeId: String,
+        fcmTopic: String,
+        targetUserId: String,
+        area: String,
+        type: String,
+        titleEn: String,
+        titleMr: String,
+        messageEn: String,
+        messageMr: String,
+        combinedTitle: String,
+        combinedBody: String,
+        attachmentUrl: String = "",
+        attachmentName: String = "",
+        attachmentType: String = ""
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val bodyJson = JSONObject().apply {
+            put("noticeId", noticeId)
+            put("topic", fcmTopic)
+            put("fcmTopic", fcmTopic)
+            put("targetUserId", targetUserId)
+            put("area", area)
+            put("type", type)
+            put("titleEn", titleEn)
+            put("titleMr", titleMr)
+            put("messageEn", messageEn)
+            put("messageMr", messageMr)
+            put("title", combinedTitle)
+            put("body", combinedBody)
+            put("attachmentUrl", attachmentUrl)
+            put("attachmentName", attachmentName)
+            put("attachmentType", attachmentType)
+            put("priority", "high")
+            put("source", "AdminSync")
+            put(
+                "data",
+                JSONObject().apply {
+                    put("noticeId", noticeId)
+                    put("fcmTopic", fcmTopic)
+                    put("targetUserId", targetUserId)
+                    put("area", area)
+                    put("type", type)
+                    put("titleEn", titleEn)
+                    put("titleMr", titleMr)
+                    put("messageEn", messageEn)
+                    put("messageMr", messageMr)
+                    put("title", combinedTitle)
+                    put("body", combinedBody)
+                    put("attachmentUrl", attachmentUrl)
+                    put("attachmentName", attachmentName)
+                    put("attachmentType", attachmentType)
+                }
+            )
+        }
+
+        val endpoints = listOf(
+            "https://oneclickinternetbroadbandservices.com/api/notify",
+            "https://www.oneclickinternetbroadbandservices.com/api/notify"
+        )
+        var lastReason = "Saved in Firestore; /api/notify endpoint unreachable"
+        for (url in endpoints) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody(jsonMediaType))
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .build()
+                notifyHttpClient.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        return@withContext true to "Lock-screen FCM push sent to $fcmTopic"
+                    }
+                    lastReason = "/api/notify returned HTTP ${resp.code}"
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                lastReason = e.localizedMessage?.take(100) ?: "Network error"
+            }
+        }
+        false to lastReason
+    }
+
+    suspend fun hideNotice(noticeId: String): Result<Unit> {
+        return try {
+            db.collection("notices").document(noticeId).set(
+                mapOf(
+                    "active" to false,
+                    "hiddenAt" to FieldValue.serverTimestamp(),
+                    "hiddenBy" to "oneclicknet"
+                ),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun cleanupNoticeStorageFile(storagePath: String) {
+        if (storagePath.isBlank() || !storagePath.startsWith("pushed_files/")) return
+        try {
+            storage.reference.child(storagePath).delete().await()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Non-fatal cleanup error for notice attachment $storagePath", e)
+        }
+    }
+
+    suspend fun deleteNotice(noticeId: String): Result<Unit> {
+        return try {
+            val docRef = db.collection("notices").document(noticeId)
+            val storagePath = try {
+                docRef.get().await().getString("attachmentStoragePath").orEmpty()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                ""
+            }
+            docRef.delete().await()
+            cleanupNoticeStorageFile(storagePath)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteNoticesByIds(noticeIds: List<String>): Result<Int> {
+        val uniqueIds = noticeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return Result.success(0)
+        return try {
+            val storagePaths = mutableListOf<String>()
+            uniqueIds.forEach { id ->
+                try {
+                    val path = db.collection("notices").document(id).get().await()
+                        .getString("attachmentStoragePath").orEmpty()
+                    if (path.startsWith("pushed_files/")) storagePaths.add(path)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
+            }
+            var deletedCount = 0
+            uniqueIds.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(db.collection("notices").document(id))
+                }
+                batch.commit().await()
+                deletedCount += chunk.size
+            }
+            storagePaths.distinct().forEach { cleanupNoticeStorageFile(it) }
+            Result.success(deletedCount)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to batch delete notices", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAllNotices(): Result<Int> {
+        return try {
+            val snapshot = db.collection("notices").get().await()
+            val ids = snapshot.documents.map { it.id }
+            val storagePaths = snapshot.documents.mapNotNull { doc ->
+                doc.getString("attachmentStoragePath")?.takeIf { it.startsWith("pushed_files/") }
+            }.distinct()
+            var deletedCount = 0
+            ids.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { id ->
+                    batch.delete(db.collection("notices").document(id))
+                }
+                batch.commit().await()
+                deletedCount += chunk.size
+            }
+            storagePaths.forEach { cleanupNoticeStorageFile(it) }
+            Result.success(deletedCount)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to delete all notices", e)
+            Result.failure(e)
+        }
+    }
+
+    fun observeCustomerDocuments(): Flow<List<CustomerDocumentItem>> = callbackFlow {
+        val listener = db.collection("customer_documents").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to customer_documents", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val url = extractString(
+                    data,
+                    "documentUrl",
+                    "kycDocumentUrl",
+                    "docUrl",
+                    "url",
+                    "fileUrl",
+                    "kycUrl",
+                    "idProofUrl",
+                    "documentLink",
+                    "proofUrl"
+                )
+                val docType = extractString(
+                    data,
+                    "documentType",
+                    "kycDocumentType",
+                    "docType",
+                    "idProofType",
+                    "type",
+                    "label"
+                ).ifBlank { "KYC Document" }
+                if (url.isBlank() && docType == "KYC Document") return@mapNotNull null
+
+                CustomerDocumentItem(
+                    id = doc.id,
+                    collection = "customer_documents",
+                    userId = extractString(data, "userId", "customerId", "uid", "accountId"),
+                    customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
+                    mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
+                    documentType = docType,
+                    documentUrl = url,
+                    mimeType = extractString(data, "mimeType", "contentType", "fileType"),
+                    fileName = extractString(data, "fileName", "nameOfFile", "title"),
+                    source = extractString(data, "source", "platform", "uploadedFrom").ifBlank { "Customer App" },
+                    uploadedBy = extractString(data, "uploadedBy", "operatorId"),
+                    notes = extractString(data, "notes", "remarks"),
+                    timestamp = extractTimestamp(data)
+                )
+            }.sortedByDescending { it.timestamp.seconds }
+
+            trySend(items)
+        }
+
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun uploadCustomerDocument(
+        context: Context,
+        userId: String,
+        customerName: String,
+        mobileNumber: String,
+        documentType: String,
+        sourceUri: Uri
+    ): Result<CustomerDocumentItem> {
+        val cleanUserId = userId.trim()
+        val cleanMobile = mobileNumber.filter { it.isDigit() || it == '+' }.trim()
+        val cleanName = customerName.trim().ifBlank { cleanUserId.ifBlank { "Customer" } }
+        val cleanDocType = documentType.trim().ifBlank { "KYC Document" }
+
+        if (cleanUserId.isBlank() && cleanMobile.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter either a Customer User ID or Mobile Number."))
+        }
+
+        return try {
+            val encodedPayload = withContext(Dispatchers.IO) {
+                encodeUriToFirestoreDataUrl(context, sourceUri)
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "userId" to cleanUserId,
+                "customerId" to cleanUserId,
+                "customerName" to cleanName,
+                "name" to cleanName,
+                "mobileNumber" to cleanMobile,
+                "mobile" to cleanMobile,
+                "documentType" to cleanDocType,
+                "kycDocumentType" to cleanDocType,
+                "documentUrl" to encodedPayload.dataUrl,
+                "kycDocumentUrl" to encodedPayload.dataUrl,
+                "mimeType" to encodedPayload.mimeType,
+                "fileName" to encodedPayload.fileName,
+                "source" to "AdminSync",
+                "uploadedBy" to "oneclicknet",
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "uploadedAtMs" to System.currentTimeMillis()
+            )
+
+            val docRef = db.collection("customer_documents").add(payload).await()
+
+            // Best-effort sync to matching customers record so OneClick Fiber app & Website see latest KYC too
+            try {
+                val custUpdates = hashMapOf<String, Any>(
+                    "kycDocumentType" to cleanDocType,
+                    "documentType" to cleanDocType,
+                    "kycDocumentUrl" to encodedPayload.dataUrl,
+                    "documentUrl" to encodedPayload.dataUrl,
+                    "kycUpdatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanUserId.isNotBlank()) {
+                    val directDoc = db.collection("customers").document(cleanUserId).get().await()
+                    if (directDoc.exists()) {
+                        directDoc.reference.set(custUpdates, SetOptions.merge()).await()
+                    } else {
+                        val byUid = db.collection("customers").whereEqualTo("userId", cleanUserId).get().await()
+                        byUid.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
+                    }
+                }
+                if (cleanMobile.isNotBlank()) {
+                    val digits10 = cleanMobile.filter { it.isDigit() }.takeLast(10)
+                    if (digits10.length >= 10) {
+                        val byMobile = db.collection("customers").whereEqualTo("mobile", digits10).get().await()
+                        byMobile.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
+                        val byMobileNum = db.collection("customers").whereEqualTo("mobileNumber", digits10).get().await()
+                        byMobileNum.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (syncErr: Exception) {
+                Log.w("OneClickRepo", "Non-fatal customers KYC mirror sync error", syncErr)
+            }
+
+            Result.success(
+                CustomerDocumentItem(
+                    id = docRef.id,
+                    collection = "customer_documents",
+                    userId = cleanUserId,
+                    customerName = cleanName,
+                    mobileNumber = cleanMobile,
+                    documentType = cleanDocType,
+                    documentUrl = encodedPayload.dataUrl,
+                    mimeType = encodedPayload.mimeType,
+                    fileName = encodedPayload.fileName,
+                    source = "AdminSync",
+                    uploadedBy = "oneclicknet",
+                    timestamp = Timestamp.now()
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to upload KYC document", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomerDocument(docId: String): Result<Unit> {
+        return try {
+            db.collection("customer_documents").document(docId).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private data class EncodedDocumentPayload(
+        val dataUrl: String,
+        val mimeType: String,
+        val fileName: String
+    )
+
+    private fun resolveDisplayName(context: Context, uri: Uri, fallback: String): String {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                } else null
+            } ?: fallback
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    private fun encodeUriToFirestoreDataUrl(context: Context, uri: Uri): EncodedDocumentPayload {
+        val resolver = context.contentResolver
+        val rawMime = resolver.getType(uri)?.lowercase().orEmpty()
+        val rawName = resolveDisplayName(context, uri, "")
+        val looksPdf = rawMime.contains("pdf") ||
+            rawName.lowercase().endsWith(".pdf") ||
+            uri.toString().lowercase().contains(".pdf")
+
+        if (looksPdf) {
+            val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Unable to read selected PDF file.")
+            if (bytes.isEmpty()) {
+                throw IllegalStateException("Selected PDF file is empty.")
+            }
+            if (bytes.size > 650 * 1024) {
+                throw IllegalArgumentException(
+                    "PDF is ${(bytes.size / 1024)} KB. Please choose a PDF under 650 KB for direct Firestore sync."
+                )
+            }
+            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val finalName = rawName.ifBlank { "kyc_document_${System.currentTimeMillis()}.pdf" }
+            return EncodedDocumentPayload(
+                dataUrl = "data:application/pdf;base64,$b64",
+                mimeType = "application/pdf",
+                fileName = finalName
+            )
+        }
+
+        // Decode image with downsampling to guarantee it stays under Firestore's 1 MiB document size limit
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Selected file is not a supported image or PDF.")
+        }
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 1600 || bounds.outHeight / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+            ?: throw IllegalStateException("Unable to decode selected image.")
+
+        val maxSide = maxOf(decoded.width, decoded.height)
+        val scaled = if (maxSide > 1280) {
+            val scale = 1280f / maxSide.toFloat()
+            val targetW = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        var compressedBytes = ByteArray(0)
+        for (q in listOf(82, 68, 55, 42, 32)) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+            compressedBytes = out.toByteArray()
+            if (compressedBytes.size <= 460 * 1024) break
+        }
+        scaled.recycle()
+
+        if (compressedBytes.size > 650 * 1024) {
+            throw IllegalArgumentException("Image is too large even after compression. Please select a smaller image.")
+        }
+
+        val b64 = Base64.encodeToString(compressedBytes, Base64.NO_WRAP)
+        val finalName = rawName.ifBlank { "kyc_photo_${System.currentTimeMillis()}.jpg" }
+        return EncodedDocumentPayload(
+            dataUrl = "data:image/jpeg;base64,$b64",
+            mimeType = "image/jpeg",
+            fileName = finalName
+        )
+    }
+
+    private fun extractRawText(data: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            val v = data[k]
+            if (v is String && v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    fun observeCustomerLogs(): Flow<List<CustomerLogItem>> = callbackFlow {
+        val listener = db.collection("customer_logs").addSnapshotListener { snapshot, error ->
+            if (error != null) {
+                Log.e("OneClickRepo", "Error listening to customer_logs", error)
+                return@addSnapshotListener
+            }
+            if (snapshot == null) return@addSnapshotListener
+
+            val items = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val rawSource = extractString(
+                    data,
+                    "source",
+                    "platform",
+                    "origin",
+                    "channel",
+                    "appSource",
+                    "submittedFrom"
+                ).ifBlank { "Website" }
+
+                val typed = extractRawText(
+                    data,
+                    "typedText",
+                    "liveTypedText",
+                    "inputText",
+                    "draftText",
+                    "partialText",
+                    "partialInput",
+                    "text",
+                    "value",
+                    "fieldValue",
+                    "query",
+                    "message",
+                    "details"
+                )
+                val mobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber")
+                val inferredMobile = if (mobile.isBlank() && typed.filter { it.isDigit() }.length >= 10) {
+                    val d = typed.filter { it.isDigit() }
+                    if (d.length == 10 || d.length == 12) d else ""
+                } else {
+                    mobile
+                }
+
+                val catVal = extractString(data, "category", "intent", "intentLabel")
+                val trackIdVal = extractString(data, "trackId", "trackingId")
+                val isTestVal = (data["isTest"] as? Boolean) == true ||
+                    catVal.contains("test", ignoreCase = true) ||
+                    trackIdVal.startsWith("TEST/", ignoreCase = true) ||
+                    typed.contains("Gateway Test", ignoreCase = true)
+
+                CustomerLogItem(
+                    id = doc.id,
+                    sourceRaw = rawSource,
+                    isTest = isTestVal,
+                    category = catVal,
+                    gateway = extractString(data, "gateway", "paymentMethod", "paymentMode"),
+                    status = extractString(data, "status", "paymentStatus"),
+                    utr = extractUtrString(data, "utr", "utrId", "bank_ref_num", "mihpayid", "bankTxnId"),
+                    trackId = trackIdVal,
+                    invoiceNo = extractString(data, "invoiceNo", "receiptNo"),
+                    customerName = extractString(data, "customerName", "name", "fullName", "visitorName", "userName"),
+                    userId = extractString(data, "userId", "customerId", "uid", "accountId", "visitorId"),
+                    mobileNumber = inferredMobile,
+                    locationArea = extractString(data, "area", "location", "locality", "city", "zone", "address"),
+                    intentRaw = extractString(data, "intent", "intentLabel", "category", "flow", "planType", "purpose"),
+                    actionRaw = extractString(data, "action", "event", "eventType", "type", "step"),
+                    fieldName = extractString(data, "fieldName", "inputField", "field", "targetField"),
+                    typedText = typed,
+                    isTypingEvent = extractBoolean(data, false, "isTyping", "typing", "isLiveTyping", "isPartial"),
+                    timestamp = extractTimestamp(data)
+                )
+            }.sortedWith(
+                compareByDescending<CustomerLogItem> { it.timestamp.seconds }
+                    .thenByDescending { it.timestamp.nanoseconds }
+            )
+
+            trySend(items)
+        }
+
+        awaitClose { listener.remove() }
+    }
+
+    // =========================================================================
+    // PROMO POSTER BANNER MANAGER (app_config/promo_banners + Storage promo_banners/)
+    // =========================================================================
+
+    private val storage by lazy {
+        FirebaseStorage.getInstance("gs://oneclick-internet.firebasestorage.app")
+    }
+
+    fun observePromoBannerConfig(): Flow<PromoBannerConfig> = callbackFlow {
+        val listener = db.collection("app_config").document("promo_banners")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.e("OneClickRepo", "Error listening to app_config/promo_banners", error)
+                    return@addSnapshotListener
+                }
+                val data = snapshot?.data ?: emptyMap()
+                val imageUrl = extractString(data, "imageUrl", "posterUrl", "bannerUrl")
+                val enabled = extractBoolean(data, true, "enabled", "isVisible", "active", "showBanner")
+                val isDefault = if (data.containsKey("isDefault")) {
+                    extractBoolean(data, imageUrl.isBlank(), "isDefault")
+                } else {
+                    imageUrl.isBlank()
+                }
+                val updatedRaw = data["updatedAt"]
+                val updatedTs = when (updatedRaw) {
+                    is Timestamp -> updatedRaw
+                    is Date -> Timestamp(updatedRaw)
+                    else -> null
+                }
+                trySend(
+                    PromoBannerConfig(
+                        enabled = enabled,
+                        imageUrl = imageUrl,
+                        storagePath = extractString(data, "storagePath"),
+                        isDefault = isDefault,
+                        fileName = extractString(data, "fileName"),
+                        mimeType = extractString(data, "mimeType").ifBlank { "image/jpeg" },
+                        updatedAt = updatedTs,
+                        updatedBy = extractString(data, "updatedBy").ifBlank { "oneclicknet" }
+                    )
+                )
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun uploadPromoBanner(
+        context: Context,
+        sourceUri: Uri,
+        currentEnabled: Boolean,
+        previousStoragePath: String,
+        onProgress: (Int) -> Unit = {}
+    ): Result<PromoBannerConfig> {
+        return try {
+            val prepared = withContext(Dispatchers.IO) {
+                preparePromoBannerImageBytes(context, sourceUri)
+            }
+            val timestampMs = System.currentTimeMillis()
+            val storagePath = "promo_banners/promo_poster_${timestampMs}.${prepared.extension}"
+            val bannerRef = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(prepared.mimeType)
+                .setCustomMetadata("uploadedBy", "oneclicknet")
+                .setCustomMetadata("source", "OneClickAdmin_Sync")
+                .build()
+
+            val uploadTask = bannerRef.putBytes(prepared.bytes, metadata)
+            uploadTask.addOnProgressListener { snap ->
+                val total = snap.totalByteCount
+                if (total > 0L) {
+                    val pct = ((snap.bytesTransferred * 100L) / total).toInt().coerceIn(0, 99)
+                    onProgress(pct)
+                }
+            }
+            uploadTask.await()
+            val downloadUrl = bannerRef.downloadUrl.await().toString()
+            onProgress(100)
+
+            val payload = hashMapOf<String, Any>(
+                "enabled" to currentEnabled,
+                "active" to currentEnabled,
+                "isVisible" to currentEnabled,
+                "showBanner" to currentEnabled,
+                "imageUrl" to downloadUrl,
+                "posterUrl" to downloadUrl,
+                "bannerUrl" to downloadUrl,
+                "storagePath" to storagePath,
+                "isDefault" to false,
+                "fileName" to prepared.fileName,
+                "mimeType" to prepared.mimeType,
+                "source" to "AdminSync",
+                "updatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config").document("promo_banners")
+                .set(payload, SetOptions.merge())
+                .await()
+
+            // Best-effort cleanup of previous custom poster file
+            if (previousStoragePath.isNotBlank() &&
+                previousStoragePath != storagePath &&
+                previousStoragePath.startsWith("promo_banners/")
+            ) {
+                try {
+                    storage.reference.child(previousStoragePath).delete().await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (cleanErr: Exception) {
+                    Log.w("OneClickRepo", "Non-fatal cleanup error for old promo poster", cleanErr)
+                }
+            }
+
+            Result.success(
+                PromoBannerConfig(
+                    enabled = currentEnabled,
+                    imageUrl = downloadUrl,
+                    storagePath = storagePath,
+                    isDefault = false,
+                    fileName = prepared.fileName,
+                    mimeType = prepared.mimeType,
+                    updatedAt = Timestamp.now(),
+                    updatedBy = "oneclicknet"
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to upload promo banner", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePromoBannerVisibility(enabled: Boolean): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "enabled" to enabled,
+                "active" to enabled,
+                "isVisible" to enabled,
+                "showBanner" to enabled,
+                "source" to "AdminSync",
+                "updatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config").document("promo_banners")
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to toggle promo banner visibility", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetPromoBannerToDefault(previousStoragePath: String): Result<Unit> {
+        return try {
+            val payload = hashMapOf<String, Any>(
+                "enabled" to true,
+                "active" to true,
+                "isVisible" to true,
+                "showBanner" to true,
+                "imageUrl" to "",
+                "posterUrl" to "",
+                "bannerUrl" to "",
+                "storagePath" to "",
+                "isDefault" to true,
+                "fileName" to "",
+                "mimeType" to "",
+                "source" to "AdminSync",
+                "updatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("app_config").document("promo_banners")
+                .set(payload, SetOptions.merge())
+                .await()
+
+            if (previousStoragePath.isNotBlank() && previousStoragePath.startsWith("promo_banners/")) {
+                try {
+                    storage.reference.child(previousStoragePath).delete().await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (cleanErr: Exception) {
+                    Log.w("OneClickRepo", "Non-fatal cleanup error resetting promo poster", cleanErr)
+                }
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to reset promo banner to default", e)
+            Result.failure(e)
+        }
+    }
+
+    private data class PreparedBannerImage(
+        val bytes: ByteArray,
+        val mimeType: String,
+        val extension: String,
+        val fileName: String
+    )
+
+    private fun preparePromoBannerImageBytes(context: Context, uri: Uri): PreparedBannerImage {
+        val resolver = context.contentResolver
+        val rawMime = resolver.getType(uri).orEmpty().lowercase()
+        val rawName = try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }.orEmpty()
+
+        // Preserve crisp PNG/WebP when reasonably sized (<= 2.5 MB)
+        if (rawMime == "image/png" || rawMime == "image/webp") {
+            val original = resolver.openInputStream(uri)?.use { it.readBytes() }
+            if (original != null && original.isNotEmpty() && original.size <= 2500 * 1024) {
+                val ext = if (rawMime == "image/png") "png" else "webp"
+                val finalName = rawName.ifBlank { "promo_poster_${System.currentTimeMillis()}.$ext" }
+                return PreparedBannerImage(
+                    bytes = original,
+                    mimeType = rawMime,
+                    extension = ext,
+                    fileName = finalName
+                )
+            }
+        }
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Selected file is not a valid image.")
+        }
+
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 2048 || bounds.outHeight / sampleSize > 2048) {
+            sampleSize *= 2
+        }
+        val decoded = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(
+                it,
+                null,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            )
+        } ?: throw IllegalStateException("Unable to read the selected poster image.")
+
+        val maxSide = maxOf(decoded.width, decoded.height)
+        val scaled = if (maxSide > 1600) {
+            val scale = 1600f / maxSide.toFloat()
+            val w = (decoded.width * scale).toInt().coerceAtLeast(1)
+            val h = (decoded.height * scale).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(decoded, w, h, true).also {
+                if (it !== decoded) decoded.recycle()
+            }
+        } else {
+            decoded
+        }
+
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        val bytes = out.toByteArray()
+        scaled.recycle()
+
+        if (bytes.isEmpty()) {
+            throw IllegalStateException("Could not process selected poster image.")
+        }
+        val finalName = rawName.ifBlank { "promo_poster_${System.currentTimeMillis()}.jpg" }
+        return PreparedBannerImage(
+            bytes = bytes,
+            mimeType = "image/jpeg",
+            extension = "jpg",
+            fileName = finalName
+        )
+    }
+
+    // =========================================================================
+    // ₹10 PAYMENT GATEWAY LIVE TEST (PayU, Easebuzz, Paytm, Zaakpay)
+    // =========================================================================
+
+    sealed class GatewayCheckoutLaunch {
+        data class HtmlFormPost(val actionUrl: String, val params: Map<String, String>) : GatewayCheckoutLaunch()
+        data class DirectUrl(
+            val url: String,
+            val sessionId: String = "",
+            val authToken: String = ""
+        ) : GatewayCheckoutLaunch()
+        data class Error(val message: String) : GatewayCheckoutLaunch()
+    }
+
+    suspend fun initiateGatewayTestTransaction(
+        gatewayKey: PaymentGatewayKey,
+        txnid: String,
+        trackId: String,
+        invoiceNo: String
+    ): Result<Unit> {
+        return try {
+            val gwLabel = gatewayKey.displayName
+            val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
+            val paymentPayload = hashMapOf<String, Any>(
+                "txnid" to txnid,
+                "transactionId" to txnid,
+                "trackId" to trackId,
+                "trackingId" to trackId,
+                "invoiceNo" to invoiceNo,
+                "receiptNo" to invoiceNo,
+                "customerName" to "Operator Test",
+                "mobileNumber" to "7208749934",
+                "mobile" to "7208749934",
+                "userId" to "OPERATOR_TEST",
+                "email" to "support@oneclickinternetbroadbandservices.com",
+                "customerAddress" to "Kalyan East, Maharashtra - 421306",
+                "planType" to "OneClick Gateway Test ₹10",
+                "planName" to "OneClick Gateway Test ₹10",
+                "speedOrValidity" to "Gateway Test ₹10",
+                "amount" to 10.0,
+                "paymentMethod" to gwLabel,
+                "paymentMode" to gwLabel,
+                "gateway" to gwLabel,
+                "status" to "In Process",
+                "paymentStatus" to "In Process",
+                "utr" to "",
+                "utrId" to "",
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "billCategory" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "operatorId" to "oneclicknet",
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("payments").document(txnid)
+                .set(paymentPayload, SetOptions.merge())
+                .await()
+
+            val logPayload = hashMapOf<String, Any>(
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "gateway" to gwLabel,
+                "paymentMethod" to gwLabel,
+                "status" to "In Process",
+                "utr" to "",
+                "utrId" to "",
+                "trackId" to trackId,
+                "invoiceNo" to invoiceNo,
+                "txnid" to txnid,
+                "amount" to 10.0,
+                "userId" to "OPERATOR_TEST",
+                "customerName" to "Operator Test",
+                "mobileNumber" to "7208749934",
+                "email" to "support@oneclickinternetbroadbandservices.com",
+                "action" to "gateway_test_initiated",
+                "intent" to "Gateway Test ₹10",
+                "fieldName" to "$gwLabel Live Test ₹10",
+                "typedText" to "Initiated $gwLabel ₹10 Live Test • $trackId • $invoiceNo",
+                "isTyping" to false,
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("customer_logs").add(logPayload).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to initiate gateway test transaction", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGatewayCheckoutSession(
+        gatewayKey: PaymentGatewayKey,
+        txnid: String,
+        trackId: String
+    ): GatewayCheckoutLaunch = withContext(Dispatchers.IO) {
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val baseUrl = "https://oneclickinternetbroadbandservices.com"
+        try {
+            when (gatewayKey) {
+                PaymentGatewayKey.PAYU -> {
+                    val reqJson = JSONObject().apply {
+                        put("txnid", txnid)
+                        put("amount", 10)
+                        put("productinfo", "OneClick Gateway Test ₹10")
+                        put("firstname", "Operator Test")
+                        put("email", "support@oneclickinternetbroadbandservices.com")
+                        put("phone", "7208749934")
+                        put("surl", "$baseUrl/api/payu/callback")
+                        put("furl", "$baseUrl/api/payu/callback")
+                        put("udf1", "OPERATOR_TEST")
+                        put("udf2", "7208749934")
+                        put("udf3", "gateway_test")
+                        put("udf4", "1")
+                        put("udf5", trackId)
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/payu/create-hash")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "PayU create-hash failed (HTTP ${resp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        val actionUrl = obj.optString("actionUrl")
+                        val paramsObj = obj.optJSONObject("params")
+                        if (actionUrl.isBlank() || paramsObj == null) {
+                            return@withContext GatewayCheckoutLaunch.Error("Incomplete PayU hash payload from server.")
+                        }
+                        val paramsMap = linkedMapOf<String, String>()
+                        val keys = paramsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            paramsMap[k] = paramsObj.optString(k)
+                        }
+                        GatewayCheckoutLaunch.HtmlFormPost(actionUrl = actionUrl, params = paramsMap)
+                    }
+                }
+
+                PaymentGatewayKey.ZAAKPAY -> {
+                    val reqJson = JSONObject().apply {
+                        put("orderId", txnid)
+                        put("amount", "10.00")
+                        put("amountPaise", 1000)
+                        put("currency", "INR")
+                        put("buyerEmail", "support@oneclickinternetbroadbandservices.com")
+                        put("buyerPhoneNumber", "7208749934")
+                        put("buyerFirstName", "Operator")
+                        put("buyerLastName", "Test")
+                        put("productDescription", "OneClick Gateway Test ₹10")
+                        put("returnUrl", "$baseUrl/api/zaakpay/callback")
+                        put("udf1", "OPERATOR_TEST")
+                        put("udf2", "7208749934")
+                        put("udf3", "gateway_test")
+                        put("udf4", "1")
+                        put("udf5", trackId)
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/zaakpay/create-checkout")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        if (!resp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Zaakpay checkout failed (HTTP ${resp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        val actionUrl = obj.optString("actionUrl")
+                        val paramsObj = obj.optJSONObject("params")
+                        if (actionUrl.isBlank() || paramsObj == null) {
+                            return@withContext GatewayCheckoutLaunch.Error("Incomplete Zaakpay checkout payload.")
+                        }
+                        val paramsMap = linkedMapOf<String, String>()
+                        val keys = paramsObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            paramsMap[k] = paramsObj.optString(k)
+                        }
+                        GatewayCheckoutLaunch.HtmlFormPost(actionUrl = actionUrl, params = paramsMap)
+                    }
+                }
+
+                PaymentGatewayKey.PAYTM -> {
+                    val authJson = JSONObject().apply {
+                        put("mobile", "7208749934")
+                        put("userId", "OPERATOR_TEST")
+                    }
+                    val authReq = Request.Builder()
+                        .url("$baseUrl/api/auth/customer-session")
+                        .post(authJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    val authToken = notifyHttpClient.newCall(authReq).execute().use { authResp ->
+                        val bodyStr = authResp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        if (!authResp.isSuccessful || obj == null || !obj.optBoolean("ok", false)) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Paytm auth session failed (HTTP ${authResp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        obj.optString("authToken")
+                    }
+                    if (authToken.isBlank()) {
+                        return@withContext GatewayCheckoutLaunch.Error("Empty authToken from customer-session")
+                    }
+
+                    val sessJson = JSONObject().apply {
+                        put("paymentType", "gateway_test")
+                        put("planId", "gateway-test-10")
+                        put("planName", "OneClick Gateway Test ₹10")
+                        put("speedMbps", 0)
+                        put("months", 1)
+                        put("planValidity", "Gateway Test ₹10")
+                        put("amount", 10)
+                        put("customerUserId", "OPERATOR_TEST")
+                        put("customerName", "Operator Test")
+                        put("customerMobile", "7208749934")
+                        put("trackId", trackId)
+                        put("txnid", txnid)
+                        put("source", "Mobile App (OneClickAdmin_Sync)")
+                    }
+                    val sessReq = Request.Builder()
+                        .url("$baseUrl/api/paytm/create-session")
+                        .addHeader("Authorization", "Bearer $authToken")
+                        .post(sessJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(sessReq).execute().use { sessResp ->
+                        val bodyStr = sessResp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        val sessionObj = obj?.optJSONObject("session")
+                        val paytmUrl = sessionObj?.optString("paytmLinkUrl")?.ifBlank { obj.optString("paytmLinkUrl") }
+                            ?: obj?.optString("paytmLinkUrl").orEmpty()
+                        val sessionId = sessionObj?.optString("sessionId")?.ifBlank { obj.optString("sessionId") }
+                            ?: obj?.optString("sessionId").orEmpty()
+                        if (!sessResp.isSuccessful || obj == null || !obj.optBoolean("ok", false) || paytmUrl.isBlank()) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Paytm session creation failed (HTTP ${sessResp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        GatewayCheckoutLaunch.DirectUrl(
+                            url = paytmUrl,
+                            sessionId = sessionId,
+                            authToken = authToken
+                        )
+                    }
+                }
+
+                PaymentGatewayKey.EASEBUZZ -> {
+                    val reqJson = JSONObject().apply {
+                        put("txnid", txnid)
+                        put("amount", "10.00")
+                        put("productinfo", "OneClick Gateway Test ₹10")
+                        put("firstname", "Operator Test")
+                        put("email", "support@oneclickinternetbroadbandservices.com")
+                        put("phone", "7208749934")
+                        put("udf1", "OPERATOR_TEST")
+                        put("udf5", trackId)
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/easebuzz/create-checkout")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        val payUrl = obj?.optString("paymentUrl")
+                            ?.ifBlank { obj.optString("url") }
+                            ?.ifBlank { obj.optString("redirectUrl") }
+                            .orEmpty()
+                        if (!resp.isSuccessful || payUrl.isBlank()) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Easebuzz checkout endpoint is not configured on backend (HTTP ${resp.code})"
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        GatewayCheckoutLaunch.DirectUrl(url = payUrl)
+                    }
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "createGatewayCheckoutSession error", e)
+            GatewayCheckoutLaunch.Error(e.localizedMessage ?: "Network error contacting gateway backend.")
+        }
+    }
+
+    fun observePaymentTransactionDoc(txnid: String): Flow<TransactionItem?> = callbackFlow {
+        val listener = db.collection("payments").document(txnid)
+            .addSnapshotListener { snap, err ->
+                if (err != null) return@addSnapshotListener
+                if (snap != null && snap.exists()) {
+                    trySend(mapDocumentToTransaction(snap, "payments"))
+                }
+            }
+        awaitClose { listener.remove() }
+    }
+
+    suspend fun pollPaytmSessionStatus(sessionId: String, authToken: String): Pair<String, String>? =
+        withContext(Dispatchers.IO) {
+            if (sessionId.isBlank() || authToken.isBlank()) return@withContext null
+            try {
+                val req = Request.Builder()
+                    .url("https://oneclickinternetbroadbandservices.com/api/paytm/session/${Uri.encode(sessionId)}")
+                    .addHeader("Authorization", "Bearer $authToken")
+                    .get()
+                    .build()
+                notifyHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val obj = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                        ?: return@withContext null
+                    val sess = obj.optJSONObject("session")
+                    val rawStatus = (sess?.optString("status") ?: obj.optString("status")).lowercase(Locale.ROOT)
+                    val utr = (sess?.optString("utr")?.ifBlank { sess.optString("bankTxnId") } ?: sessionId)
+                    when {
+                        rawStatus in listOf("paid", "success", "completed") -> "Paid" to utr
+                        rawStatus.contains("fail") || rawStatus == "expired" -> "Failed" to utr
+                        else -> null
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    suspend fun finalizeGatewayTestAttempt(
+        txnid: String,
+        trackId: String,
+        invoiceNo: String,
+        gatewayDisplay: String,
+        status: String,
+        utr: String,
+        note: String = ""
+    ): Result<TransactionItem> {
+        return try {
+            val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
+            val finalUtr = utr.trim().ifBlank { txnid }
+            val updatePayload = hashMapOf<String, Any>(
+                "status" to status,
+                "paymentStatus" to status,
+                "utr" to finalUtr,
+                "utrId" to finalUtr,
+                "bankUtr" to finalUtr,
+                "gateway" to gatewayDisplay,
+                "paymentMethod" to gatewayDisplay,
+                "paymentMode" to gatewayDisplay,
+                "invoiceNo" to invoiceNo,
+                "receiptNo" to invoiceNo,
+                "trackId" to trackId,
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "billCategory" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "description" to (note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("payments").document(txnid)
+                .set(updatePayload, SetOptions.merge())
+                .await()
+
+            val actionName = when {
+                status.equals("Paid", ignoreCase = true) -> "gateway_test_paid"
+                status.equals("Failed", ignoreCase = true) -> "gateway_test_failed"
+                else -> "gateway_test_updated"
+            }
+            val logPayload = hashMapOf<String, Any>(
+                "isTest" to true,
+                "category" to "Gateway Test ₹10",
+                "source" to sourceLabel,
+                "platform" to sourceLabel,
+                "gateway" to gatewayDisplay,
+                "paymentMethod" to gatewayDisplay,
+                "status" to status,
+                "utr" to finalUtr,
+                "utrId" to finalUtr,
+                "trackId" to trackId,
+                "invoiceNo" to invoiceNo,
+                "txnid" to txnid,
+                "amount" to 10.0,
+                "userId" to "OPERATOR_TEST",
+                "customerName" to "Operator Test",
+                "mobileNumber" to "7208749934",
+                "email" to "support@oneclickinternetbroadbandservices.com",
+                "action" to actionName,
+                "intent" to "Gateway Test ₹10",
+                "fieldName" to "$gatewayDisplay Live Test ₹10",
+                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $invoiceNo",
+                "isTyping" to false,
+                "timestamp" to FieldValue.serverTimestamp(),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("customer_logs").add(logPayload).await()
+
+            Result.success(
+                TransactionItem(
+                    id = txnid,
+                    collection = "payments",
+                    customerName = "Operator Test",
+                    mobileNumber = "7208749934",
+                    userId = "OPERATOR_TEST",
+                    customerAddress = "Kalyan East, Maharashtra - 421306",
+                    planType = "OneClick Gateway Test ₹10",
+                    description = note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" },
+                    speedOrValidity = "Gateway Test ₹10",
+                    validityDays = 0,
+                    amount = 10.0,
+                    paymentMethod = gatewayDisplay,
+                    utrId = finalUtr,
+                    invoiceNo = invoiceNo,
+                    timestamp = Timestamp.now(),
+                    status = status,
+                    paymentStatus = status,
+                    operatorId = "oneclicknet",
+                    billCategory = "Gateway Test ₹10",
+                    isCustomBill = false,
+                    isTest = true,
+                    gateway = gatewayDisplay,
+                    trackId = trackId,
+                    source = sourceLabel
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to finalize gateway test attempt", e)
+            Result.failure(e)
+        }
+    }
+}

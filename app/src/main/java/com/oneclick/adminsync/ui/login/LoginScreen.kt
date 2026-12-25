@@ -1,0 +1,460 @@
+package com.oneclick.adminsync.ui.login
+
+import android.content.Context
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.oneclick.adminsync.R
+import com.oneclick.adminsync.data.repository.OneClickRepository
+import com.oneclick.adminsync.update.InAppUpdater
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun LoginScreen(onLoginSuccess: () -> Unit) {
+    val context = LocalContext.current
+    val repository = remember { OneClickRepository(context) }
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
+    val actionAreaBringIntoView = remember { BringIntoViewRequester() }
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    var isLoading by remember { mutableStateOf(false) }
+    var authState by remember { mutableStateOf(LockAuthState.IDLE) }
+    var secondsLeft by remember { mutableIntStateOf(10) }
+    var failedAttemptKey by remember { mutableIntStateOf(0) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var successMessage by remember { mutableStateOf<String?>(null) }
+    var showForgotPasswordDialog by remember { mutableStateOf(false) }
+
+    val prefs = remember {
+        context.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
+    }
+
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0) {
+            delay(80L)
+            actionAreaBringIntoView.bringIntoView()
+        }
+    }
+
+    fun submitLogin() {
+        if (isLoading || authState == LockAuthState.SUCCESS) return
+        if (username.isBlank() || password.isBlank()) {
+            errorMessage = "Please enter Operator Username and Password"
+            successMessage = null
+            authState = LockAuthState.FAILED
+            failedAttemptKey++
+            return
+        }
+
+        isLoading = true
+        authState = LockAuthState.VERIFYING
+        secondsLeft = 10
+        errorMessage = null
+        successMessage = null
+
+        scope.launch {
+            val credentialCheck = async {
+                try {
+                    repository.verifyOperatorCredentials(username, password)
+                } catch (_: Exception) {
+                    false
+                }
+            }
+
+            // Smooth 10-second security verification countdown (10s down to 1s)
+            for (sec in 10 downTo 1) {
+                secondsLeft = sec
+                delay(1000L)
+            }
+
+            val ok = credentialCheck.await()
+            isLoading = false
+
+            if (ok) {
+                authState = LockAuthState.SUCCESS
+                successMessage = "Security verified! Opening dashboard..."
+                prefs.edit()
+                    .putBoolean("is_logged_in", true)
+                    .putString("operator_id", username.trim())
+                    .apply()
+                delay(1250L)
+                onLoginSuccess()
+            } else {
+                authState = LockAuthState.FAILED
+                failedAttemptKey++
+                errorMessage = "Invalid Credentials. Please verify username and password."
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 440.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_oneclick_logo),
+                        contentDescription = "OneClickAdmin_Sync Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Text(
+                        text = "OneClickAdmin_Sync",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(3.dp))
+
+                    Text(
+                        text = "OneClick Internet Broadband Services\nReal-Time Payment & UTR Sync",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = "Version ${InAppUpdater.installedVersionLabel}",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    OutlinedTextField(
+                        value = username,
+                        onValueChange = {
+                            username = it
+                            errorMessage = null
+                            if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
+                        },
+                        enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                        label = { Text("Operator Username") },
+                        placeholder = { Text("Operator Username") },
+                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) {
+                                    scope.launch {
+                                        delay(120L)
+                                        actionAreaBringIntoView.bringIntoView()
+                                    }
+                                }
+                            }
+                            .testTag("username_input"),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Compact 44.dp Inline Lock / Scan / Sad / Smile Badge + Status Pill between Username & Password
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SecurityScanLockBadge(
+                            authState = authState,
+                            secondsLeft = secondsLeft,
+                            failedAttemptKey = failedAttemptKey
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        SecurityLockStatusPill(
+                            authState = authState,
+                            secondsLeft = secondsLeft
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(actionAreaBringIntoView)
+                    ) {
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                errorMessage = null
+                                if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
+                            },
+                            enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                            label = { Text("Operator Password") },
+                            placeholder = { Text("Operator Password") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = { passwordVisible = !passwordVisible },
+                                    enabled = !isLoading && authState != LockAuthState.SUCCESS
+                                ) {
+                                    Icon(
+                                        imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        scope.launch {
+                                            delay(120L)
+                                            actionAreaBringIntoView.bringIntoView()
+                                        }
+                                    }
+                                }
+                                .testTag("password_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    errorMessage = null
+                                    if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
+                                    showForgotPasswordDialog = true
+                                },
+                                enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                                modifier = Modifier.testTag("forgot_password_button")
+                            ) {
+                                Text(
+                                    text = "🔑 Forgot Password?",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+
+                    if (successMessage != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = Color(0xFFECFDF5),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF15803D),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = successMessage!!,
+                                    color = Color(0xFF166534),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    if (errorMessage != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = Color(0xFFDC2626).copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = errorMessage!!,
+                                color = Color(0xFFFCA5A5),
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Button(
+                            onClick = { submitLogin() },
+                            enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = when (authState) {
+                                    LockAuthState.SUCCESS -> Color(0xFF16A34A)
+                                    LockAuthState.FAILED -> Color(0xFFDC2626)
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                disabledContainerColor = when (authState) {
+                                    LockAuthState.SUCCESS -> Color(0xFF16A34A)
+                                    LockAuthState.VERIFYING -> Color(0xFF0E7490)
+                                    else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                                },
+                                disabledContentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                                .testTag("login_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            when (authState) {
+                                LockAuthState.VERIFYING -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = "Verifying Security... ${secondsLeft}s",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                                LockAuthState.SUCCESS -> {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Verified & Unlocked!",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = "Secure Operator Login",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showForgotPasswordDialog) {
+        ForgotPasswordDialog(
+            repository = repository,
+            onDismiss = { showForgotPasswordDialog = false },
+            onPasswordResetSuccess = {
+                showForgotPasswordDialog = false
+                if (username.isBlank()) username = "oneclicknet"
+                password = ""
+                errorMessage = null
+                authState = LockAuthState.IDLE
+                successMessage = "Password reset successfully and synced with Firestore. Sign in with your new password."
+            }
+        )
+    }
+}
