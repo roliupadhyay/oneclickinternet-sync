@@ -15,7 +15,9 @@ fun HomeDashboard(
     onLogout: () -> Unit,
     autoStartUpdate: Boolean = false,
     intentUpdateInfo: AppUpdateInfo? = null,
-    onAutoStartUpdateHandled: () -> Unit = {}
+    onAutoStartUpdateHandled: () -> Unit = {},
+    availableUpdate: AppUpdateInfo? = null,
+    onRequestShowUpdateDialog: (() -> Unit)? = null
 ) {
     DashboardScreen(
         initialTab = initialTab,
@@ -23,6 +25,8 @@ fun HomeDashboard(
         onLogout = onLogout,
         autoStartUpdate = autoStartUpdate,
         intentUpdateInfo = intentUpdateInfo,
-        onAutoStartUpdateHandled = onAutoStartUpdateHandled
+        onAutoStartUpdateHandled = onAutoStartUpdateHandled,
+        externalAvailableUpdate = availableUpdate,
+        onRequestShowUpdateDialog = onRequestShowUpdateDialog
     )
 }

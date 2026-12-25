@@ -48,6 +48,15 @@ object AdminAlertNotifier {
     private val VIBRATION_PATTERN = longArrayOf(0, 500, 200, 500, 200, 700)
     private val recentAlertTimestamps = ConcurrentHashMap<String, Long>()
 
+    data class AdminAlertEvent(
+        val title: String,
+        val body: String,
+        val openTab: String? = null,
+        val timestamp: Long = System.currentTimeMillis()
+    )
+
+    val currentAlertEventState = kotlinx.coroutines.flow.MutableStateFlow<AdminAlertEvent?>(null)
+
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
@@ -471,9 +480,18 @@ object AdminAlertNotifier {
         }
 
         try {
+            currentAlertEventState.value = AdminAlertEvent(
+                title = title,
+                body = body,
+                openTab = openTab,
+                timestamp = System.currentTimeMillis()
+            )
+
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_tab", openTab)
+                putExtra("alert_title", title)
+                putExtra("alert_body", body)
                 if (isAppUpdate) {
                     putExtra("autoStartUpdate", true)
                     if (downloadUrl.isNotBlank()) putExtra("downloadUrl", downloadUrl)

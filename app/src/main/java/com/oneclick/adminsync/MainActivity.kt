@@ -1,40 +1,55 @@
 package com.oneclick.adminsync
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
 import com.oneclick.adminsync.auth.OperatorSessionManager
 import com.oneclick.adminsync.notifications.AdminAlertKeepAliveWorker
 import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import com.oneclick.adminsync.notifications.AdminAlertMonitorService
 import com.oneclick.adminsync.notifications.AdminAlertNotifier
+import com.oneclick.adminsync.notifications.BatteryOptimizationHelper
+import com.oneclick.adminsync.ui.dashboard.AdminAlertNotificationDialog
+import com.oneclick.adminsync.ui.dashboard.InAppUpdateDialog
 import com.oneclick.adminsync.ui.theme.MyApplicationTheme
+import com.oneclick.adminsync.update.AppUpdateInfo
+import com.oneclick.adminsync.update.InAppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
   private var requestedTabState = mutableStateOf<String?>(null)
   private var autoStartUpdateState = mutableStateOf(false)
-  private var intentUpdateInfoState = mutableStateOf<com.oneclick.adminsync.update.AppUpdateInfo?>(null)
+  private var intentUpdateInfoState = mutableStateOf<AppUpdateInfo?>(null)
   private var startupErrorState = mutableStateOf<String?>(null)
 
-  private fun parseUpdateInfoFromIntent(intent: Intent?): com.oneclick.adminsync.update.AppUpdateInfo? {
+  private fun parseUpdateInfoFromIntent(intent: Intent?): AppUpdateInfo? {
     if (intent == null) return null
     val dlUrl = intent.getStringExtra("downloadUrl")?.trim().orEmpty()
     val vName = intent.getStringExtra("versionName")?.trim().orEmpty()
@@ -46,12 +61,12 @@ class MainActivity : ComponentActivity() {
     val resolvedUrl = dlUrl.ifBlank {
       "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$resolvedName/OneClickAdmin_Sync-$resolvedName.apk"
     }
-    return com.oneclick.adminsync.update.AppUpdateInfo(
+    return AppUpdateInfo(
       buildIndex = resolvedCode,
       versionLabel = resolvedName,
       fileName = "OneClickAdmin_Sync-$resolvedName.apk",
       apkUrl = resolvedUrl,
-      whatsNew = com.oneclick.adminsync.update.InAppUpdater.DEFAULT_WHATS_NEW
+      whatsNew = InAppUpdater.DEFAULT_WHATS_NEW
     )
   }
 
@@ -95,11 +110,47 @@ class MainActivity : ComponentActivity() {
       requestedTabState.value = intent?.getStringExtra("open_tab")
       autoStartUpdateState.value = intent?.getBooleanExtra("autoStartUpdate", false) == true
       intentUpdateInfoState.value = parseUpdateInfoFromIntent(intent)
+
+      val alertTitle = intent?.getStringExtra("alert_title")
+      val alertBody = intent?.getStringExtra("alert_body")
+      val alertTab = intent?.getStringExtra("open_tab")
+      if (!alertTitle.isNullOrBlank()) {
+        AdminAlertNotifier.currentAlertEventState.value = AdminAlertNotifier.AdminAlertEvent(
+          title = alertTitle,
+          body = alertBody.orEmpty(),
+          openTab = alertTab
+        )
+      }
     } catch (_: Exception) {}
 
     setContent {
       MyApplicationTheme {
+        val scope = rememberCoroutineScope()
+        val context = this@MainActivity
+
+        // Notification Permission Launcher to guarantee push alerts pop up before login
+        val notificationPermissionLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+          if (granted) {
+            val appCtx = applicationContext
+            AdminAlertNotifier.ensureChannel(appCtx)
+            AdminAlertMessagingService.subscribeToAdminAlerts(appCtx)
+            AdminAlertMonitorService.start(appCtx)
+          }
+        }
+
         LaunchedEffect(Unit) {
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+              context,
+              Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+              notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+          }
+
           withContext(Dispatchers.IO) {
             try {
               val appCtx = applicationContext
@@ -107,6 +158,17 @@ class MainActivity : ComponentActivity() {
               AdminAlertMessagingService.subscribeToAdminAlerts(appCtx)
               AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(appCtx)
               AdminAlertMonitorService.start(appCtx)
+
+              // Request unrestricted battery optimization once so 24×7 alerts survive doze
+              val prefs = appCtx.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
+              val needsPrompt = !BatteryOptimizationHelper.isIgnoringBatteryOptimizations(appCtx) &&
+                  !prefs.getBoolean("battery_opt_prompted", false)
+              if (needsPrompt) {
+                prefs.edit().putBoolean("battery_opt_prompted", true).apply()
+                withContext(Dispatchers.Main) {
+                  BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                }
+              }
             } catch (t: Throwable) {
               Log.e("StartupSafe", "Init warning", t)
             }
@@ -140,19 +202,19 @@ class MainActivity : ComponentActivity() {
           }
         } else {
           var isLoggedIn by remember {
-            mutableStateOf(OperatorSessionManager.isLoggedIn(this@MainActivity))
+            mutableStateOf(OperatorSessionManager.isLoggedIn(context))
           }
           var sessionRevokedNotice by remember { mutableStateOf<String?>(null) }
 
           // Real-time Single-Device Session Protection listener
           DisposableEffect(isLoggedIn) {
             val registration = if (isLoggedIn) {
-              OperatorSessionManager.observeSingleDeviceSession(this@MainActivity) {
+              OperatorSessionManager.observeSingleDeviceSession(context) {
                 runOnUiThread {
                   sessionRevokedNotice = "Signed out because your account was logged in on another device."
                   isLoggedIn = false
                   Toast.makeText(
-                    this@MainActivity,
+                    context,
                     "Signed out: Account opened on another device.",
                     Toast.LENGTH_LONG
                   ).show()
@@ -162,6 +224,249 @@ class MainActivity : ComponentActivity() {
               null
             }
             onDispose { registration?.remove() }
+          }
+
+          // Top-level App Update state
+          var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+          var isDownloadingUpdate by remember { mutableStateOf(false) }
+          var downloadProgress by remember { mutableIntStateOf(0) }
+          var downloadStatusText by remember { mutableStateOf("Starting...") }
+          var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+          var needsInstallPermissionHint by remember { mutableStateOf(false) }
+          var updateErrorText by remember { mutableStateOf<String?>(null) }
+          var showUpdateDialog by remember { mutableStateOf(false) }
+
+          // Real-time Firestore snapshot listener for app_config/admin_sync_update at root level
+          DisposableEffect(Unit) {
+            val registration = try {
+              AdminSyncApplication.configureRealtimeFirestore()
+              val db = FirebaseFirestore.getInstance()
+              db.collection("app_config").document("admin_sync_update")
+                .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
+                  val data = snap?.data ?: return@addSnapshotListener
+                  val remoteCode = (data["versionCode"] as? Number)?.toInt()
+                    ?: (data["buildIndex"] as? Number)?.toInt()
+                    ?: data["versionCode"]?.toString()?.toIntOrNull()
+                    ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
+
+                  if (remoteCode > BuildConfig.VERSION_CODE) {
+                    val versionName = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
+                      ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
+                      ?: "v$remoteCode"
+                    val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
+                      ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
+                      ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
+
+                    val whatsNewList = (data["whatsNew"] as? List<*>)
+                      ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                      ?.takeIf { it.isNotEmpty() }
+                      ?: InAppUpdater.DEFAULT_WHATS_NEW
+
+                    val info = AppUpdateInfo(
+                      buildIndex = remoteCode,
+                      versionLabel = versionName,
+                      fileName = "OneClickAdmin_Sync-$versionName.apk",
+                      apkUrl = apkUrl,
+                      whatsNew = whatsNewList
+                    )
+                    val isDifferentVersion = availableUpdate?.buildIndex != info.buildIndex
+                    availableUpdate = info
+                    updateErrorText = null
+                    if (isDifferentVersion) {
+                      downloadedApkFile = null
+                      downloadProgress = 0
+                      needsInstallPermissionHint = false
+                    }
+                    showUpdateDialog = true
+                  }
+                }
+            } catch (_: Exception) {
+              null
+            }
+            onDispose { registration?.remove() }
+          }
+
+          // Handle incoming update intent
+          LaunchedEffect(intentUpdateInfoState.value) {
+            val intentUpdate = intentUpdateInfoState.value
+            if (intentUpdate != null && intentUpdate.buildIndex > BuildConfig.VERSION_CODE) {
+              val isDifferentVersion = availableUpdate?.buildIndex != intentUpdate.buildIndex
+              availableUpdate = intentUpdate
+              updateErrorText = null
+              if (isDifferentVersion) {
+                downloadedApkFile = null
+                downloadProgress = 0
+                needsInstallPermissionHint = false
+              }
+              showUpdateDialog = true
+            }
+          }
+
+          // Auto-start download if triggered via push notification action
+          LaunchedEffect(autoStartUpdateState.value, availableUpdate) {
+            val targetUpdate = availableUpdate ?: intentUpdateInfoState.value
+            if (autoStartUpdateState.value && targetUpdate != null && !isDownloadingUpdate && downloadedApkFile == null) {
+              availableUpdate = targetUpdate
+              showUpdateDialog = true
+              isDownloadingUpdate = true
+              updateErrorText = null
+              downloadedApkFile = null
+              needsInstallPermissionHint = false
+              downloadProgress = 0
+              downloadStatusText = "Starting..."
+              autoStartUpdateState.value = false
+              intentUpdateInfoState.value = null
+              scope.launch {
+                val result = InAppUpdater.downloadUpdateApk(
+                  context = context,
+                  updateInfo = targetUpdate,
+                  onProgress = { pct, bytesRead, totalBytes ->
+                    downloadProgress = pct
+                    val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
+                    downloadStatusText = if (totalBytes > 0) {
+                      val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                      "$mbRead MB / $mbTotal MB"
+                    } else {
+                      "$mbRead MB"
+                    }
+                  }
+                )
+                isDownloadingUpdate = false
+                result.fold(
+                  onSuccess = { apkFile ->
+                    downloadProgress = 100
+                    downloadedApkFile = apkFile
+                    updateErrorText = null
+                    if (apkFile.length() > 5_000_000L) {
+                      val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
+                      autoInstall.fold(
+                        onSuccess = { launched ->
+                          needsInstallPermissionHint = !launched
+                        },
+                        onFailure = { err ->
+                          updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                        }
+                      )
+                    }
+                  },
+                  onFailure = { err ->
+                    updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
+                  }
+                )
+              }
+            }
+          }
+
+          // Top-level Real-time In-App Alert Notification Pop-Up
+          val alertEvent by AdminAlertNotifier.currentAlertEventState.collectAsState()
+          if (alertEvent != null) {
+            AdminAlertNotificationDialog(
+              alert = alertEvent!!,
+              isLoggedIn = isLoggedIn,
+              onDismiss = { AdminAlertNotifier.currentAlertEventState.value = null },
+              onOpenSection = { tab ->
+                requestedTabState.value = tab
+                AdminAlertNotifier.currentAlertEventState.value = null
+                if (!isLoggedIn) {
+                  Toast.makeText(
+                    context,
+                    "Opening '$tab' section after operator sign-in.",
+                    Toast.LENGTH_SHORT
+                  ).show()
+                }
+              }
+            )
+          }
+
+          // Top-level Spring-In Animated App Update Pop-Up (above LoginScreen & HomeDashboard)
+          if (showUpdateDialog && availableUpdate != null) {
+            val info = availableUpdate!!
+            InAppUpdateDialog(
+              updateInfo = info,
+              isDownloading = isDownloadingUpdate,
+              downloadProgress = downloadProgress,
+              downloadStatusText = downloadStatusText,
+              downloadedApkFile = downloadedApkFile,
+              needsInstallPermissionHint = needsInstallPermissionHint,
+              errorText = updateErrorText,
+              onDownloadClick = {
+                isDownloadingUpdate = true
+                updateErrorText = null
+                downloadedApkFile = null
+                needsInstallPermissionHint = false
+                downloadProgress = 0
+                downloadStatusText = "Starting..."
+                scope.launch {
+                  val result = InAppUpdater.downloadUpdateApk(
+                    context = context,
+                    updateInfo = info,
+                    onProgress = { pct, bytesRead, totalBytes ->
+                      downloadProgress = pct
+                      val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
+                      downloadStatusText = if (totalBytes > 0) {
+                        val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                        "$mbRead MB / $mbTotal MB"
+                      } else {
+                        "$mbRead MB"
+                      }
+                    }
+                  )
+                  isDownloadingUpdate = false
+                  result.fold(
+                    onSuccess = { apkFile ->
+                      downloadProgress = 100
+                      downloadedApkFile = apkFile
+                      updateErrorText = null
+                      if (apkFile.length() > 5_000_000L) {
+                        val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
+                        autoInstall.fold(
+                          onSuccess = { launched ->
+                            needsInstallPermissionHint = !launched
+                            if (!launched) {
+                              Toast.makeText(
+                                context,
+                                "Allow 'Install unknown apps', then return and tap Install Now.",
+                                Toast.LENGTH_LONG
+                              ).show()
+                            }
+                          },
+                          onFailure = { err ->
+                            updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                          }
+                        )
+                      }
+                    },
+                    onFailure = { err ->
+                      updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
+                    }
+                  )
+                }
+              },
+              onInstallClick = {
+                val apkFile = downloadedApkFile ?: return@InAppUpdateDialog
+                val installResult = InAppUpdater.installDownloadedApk(context, apkFile)
+                installResult.fold(
+                  onSuccess = { launched ->
+                    needsInstallPermissionHint = !launched
+                    if (!launched) {
+                      Toast.makeText(
+                        context,
+                        "Allow 'Install unknown apps' for OneClickAdmin_Sync, then tap Install Update Now.",
+                        Toast.LENGTH_LONG
+                      ).show()
+                    }
+                  },
+                  onFailure = { err ->
+                    updateErrorText = "Installer error: ${err.message ?: "Unable to launch package installer"}"
+                  }
+                )
+              },
+              onDismiss = {
+                if (!isDownloadingUpdate) {
+                  showUpdateDialog = false
+                }
+              }
+            )
           }
 
           val openTab by requestedTabState
@@ -184,7 +489,7 @@ class MainActivity : ComponentActivity() {
                 sessionRevokedNotice = null
                 isLoggedIn = false
                 lifecycleScope.launch {
-                  OperatorSessionManager.signOutSafely(this@MainActivity)
+                  OperatorSessionManager.signOutSafely(context)
                 }
               },
               autoStartUpdate = autoUpdate,
@@ -192,7 +497,9 @@ class MainActivity : ComponentActivity() {
               onAutoStartUpdateHandled = {
                 autoStartUpdateState.value = false
                 intentUpdateInfoState.value = null
-              }
+              },
+              availableUpdate = availableUpdate,
+              onRequestShowUpdateDialog = { showUpdateDialog = true }
             )
           }
         }
@@ -213,6 +520,17 @@ class MainActivity : ComponentActivity() {
       }
       parseUpdateInfoFromIntent(intent)?.let {
         intentUpdateInfoState.value = it
+      }
+
+      val alertTitle = intent.getStringExtra("alert_title")
+      val alertBody = intent.getStringExtra("alert_body")
+      val alertTab = intent.getStringExtra("open_tab")
+      if (!alertTitle.isNullOrBlank()) {
+        AdminAlertNotifier.currentAlertEventState.value = AdminAlertNotifier.AdminAlertEvent(
+          title = alertTitle,
+          body = alertBody.orEmpty(),
+          openTab = alertTab
+        )
       }
     } catch (_: Exception) {}
   }

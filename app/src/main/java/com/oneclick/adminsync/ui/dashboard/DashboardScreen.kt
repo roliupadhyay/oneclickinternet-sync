@@ -109,7 +109,9 @@ fun DashboardScreen(
     onLogout: () -> Unit,
     autoStartUpdate: Boolean = false,
     intentUpdateInfo: AppUpdateInfo? = null,
-    onAutoStartUpdateHandled: () -> Unit = {}
+    onAutoStartUpdateHandled: () -> Unit = {},
+    externalAvailableUpdate: AppUpdateInfo? = null,
+    onRequestShowUpdateDialog: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
@@ -178,6 +180,12 @@ fun DashboardScreen(
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     var needsInstallPermissionHint by remember { mutableStateOf(false) }
     var updateErrorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(externalAvailableUpdate) {
+        if (externalAvailableUpdate != null) {
+            availableUpdate = externalAvailableUpdate
+        }
+    }
 
     var previousCount by remember { mutableIntStateOf(-1) }
     var isBatteryUnrestricted by remember {
@@ -378,7 +386,11 @@ fun DashboardScreen(
                         downloadProgress = 0
                         needsInstallPermissionHint = false
                     }
-                    showUpdateDialog = true
+                    if (onRequestShowUpdateDialog != null) {
+                        onRequestShowUpdateDialog()
+                    } else {
+                        showUpdateDialog = true
+                    }
                 }
                 is UpdateCheckResult.UpToDate -> {
                     availableUpdate = null
@@ -995,7 +1007,13 @@ fun DashboardScreen(
                                             color = Color(0xFFF59E0B).copy(alpha = 0.22f),
                                             shape = RoundedCornerShape(999.dp),
                                             modifier = Modifier
-                                                .clickable { showUpdateDialog = true }
+                                                .clickable {
+                                                    if (onRequestShowUpdateDialog != null) {
+                                                        onRequestShowUpdateDialog()
+                                                    } else {
+                                                        showUpdateDialog = true
+                                                    }
+                                                }
                                                 .testTag("header_update_available_badge")
                                         ) {
                                             Text(
