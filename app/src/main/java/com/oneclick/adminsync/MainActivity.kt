@@ -82,6 +82,7 @@ class MainActivity : ComponentActivity() {
         }
       } catch (_: Exception) {}
     }
+    AdminSyncApplication.configureRealtimeFirestore()
 
     try {
       enableEdgeToEdge()

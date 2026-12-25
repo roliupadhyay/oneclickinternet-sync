@@ -29,8 +29,10 @@ import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.oneclick.adminsync.AdminSyncApplication
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
@@ -59,8 +61,11 @@ data class RealtimeCollectionUpdate<T>(
 class OneClickRepository(context: Context) {
     private val appContext = context.applicationContext
 
-    // Strictly connect to the (default) Firestore database of project oneclick-internet
-    private val db = FirebaseFirestore.getInstance()
+    // Strictly connect to the (default) Firestore database of project oneclick-internet with memory-only cache
+    private val db: FirebaseFirestore = run {
+        AdminSyncApplication.configureRealtimeFirestore()
+        FirebaseFirestore.getInstance()
+    }
 
     private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
 
@@ -69,7 +74,7 @@ class OneClickRepository(context: Context) {
         collections.forEach { col -> listMap[col] = mutableMapOf() }
 
         val listeners = collections.map { col ->
-            db.collection(col).addSnapshotListener { snapshot, error ->
+            db.collection(col).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.e("OneClickRepo", "Error listening to $col", error)
                     return@addSnapshotListener
@@ -102,7 +107,7 @@ class OneClickRepository(context: Context) {
 
     fun observeServiceRequests(): Flow<RealtimeCollectionUpdate<ServiceRequestItem>> = callbackFlow {
         var initialized = false
-        val listener = db.collection("service_requests").addSnapshotListener { snapshot, error ->
+        val listener = db.collection("service_requests").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
                 Log.e("OneClickRepo", "Error listening to service_requests", error)
                 return@addSnapshotListener
@@ -136,7 +141,7 @@ class OneClickRepository(context: Context) {
 
     fun observeCustomerActivities(): Flow<RealtimeCollectionUpdate<CustomerActivityItem>> = callbackFlow {
         var initialized = false
-        val listener = db.collection("customer_activities").addSnapshotListener { snapshot, error ->
+        val listener = db.collection("customer_activities").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
                 Log.e("OneClickRepo", "Error listening to customer_activities", error)
                 return@addSnapshotListener
@@ -178,7 +183,7 @@ class OneClickRepository(context: Context) {
         }
 
         val listeners = entryCollections.map { col ->
-            db.collection(col).addSnapshotListener { snapshot, error ->
+            db.collection(col).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.e("OneClickRepo", "Error listening to $col", error)
                     return@addSnapshotListener
@@ -290,12 +295,15 @@ class OneClickRepository(context: Context) {
     suspend fun markServiceRequestCompleted(requestId: String): Result<Unit> {
         return try {
             db.collection("service_requests").document(requestId)
-                .update(
+                .set(
                     mapOf(
                         "status" to "Completed",
                         "completedAt" to FieldValue.serverTimestamp(),
-                        "completedBy" to "oneclicknet"
-                    )
+                        "completedBy" to "oneclicknet",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to System.currentTimeMillis()
+                    ),
+                    SetOptions.merge()
                 )
                 .await()
             Result.success(Unit)
@@ -667,7 +675,7 @@ class OneClickRepository(context: Context) {
 
     fun observePaymentGatewaysConfig(): Flow<PaymentGatewaysConfig> = callbackFlow {
         val listener = db.collection("app_config").document("payment_gateways")
-            .addSnapshotListener { snapshot, error ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.e("OneClickRepo", "Error listening to app_config/payment_gateways", error)
                     return@addSnapshotListener
@@ -831,16 +839,25 @@ class OneClickRepository(context: Context) {
     suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> {
         return try {
             val updates = if (item.collection == "bookings") {
-                val base = mutableMapOf<String, Any>("paymentStatus" to newStatus)
+                val base = mutableMapOf<String, Any>(
+                    "paymentStatus" to newStatus,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtMs" to System.currentTimeMillis()
+                )
                 if (item.status.equals("Pending", ignoreCase = true)) {
                     base["status"] = newStatus
                 }
                 base
             } else {
-                mapOf("status" to newStatus, "paymentStatus" to newStatus)
+                mapOf(
+                    "status" to newStatus,
+                    "paymentStatus" to newStatus,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtMs" to System.currentTimeMillis()
+                )
             }
             db.collection(item.collection).document(item.id)
-                .update(updates)
+                .set(updates, SetOptions.merge())
                 .await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -884,7 +901,7 @@ class OneClickRepository(context: Context) {
                 updates["receiptNo"] = updates["invoiceNo"] as String
             }
             db.collection(item.collection).document(item.id)
-                .update(updates)
+                .set(updates, SetOptions.merge())
                 .await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -911,7 +928,7 @@ class OneClickRepository(context: Context) {
                 "updatedAtMs" to System.currentTimeMillis()
             )
             db.collection(item.collection).document(item.id)
-                .update(updates)
+                .set(updates, SetOptions.merge())
                 .await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -1030,7 +1047,7 @@ class OneClickRepository(context: Context) {
                 "customerNotificationBody" to notifBody,
                 "customerNotificationAt" to FieldValue.serverTimestamp()
             )
-            db.collection(collection).document(docId).update(updates).await()
+            db.collection(collection).document(docId).set(updates, SetOptions.merge()).await()
 
             try {
                 db.collection("customer_notifications").add(
@@ -1138,7 +1155,7 @@ class OneClickRepository(context: Context) {
                 "customerNotificationBody" to notifBody,
                 "customerNotificationAt" to FieldValue.serverTimestamp()
             )
-            docRef.update(updates).await()
+            docRef.set(updates, SetOptions.merge()).await()
 
             try {
                 db.collection("customer_notifications").add(
@@ -1322,7 +1339,7 @@ class OneClickRepository(context: Context) {
     }
 
     fun observeNotices(): Flow<List<BilingualNotice>> = callbackFlow {
-        val listener = db.collection("notices").addSnapshotListener { snapshot, error ->
+        val listener = db.collection("notices").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
                 Log.e("OneClickRepo", "Error listening to notices", error)
                 return@addSnapshotListener
@@ -1743,7 +1760,7 @@ class OneClickRepository(context: Context) {
     }
 
     fun observeCustomerDocuments(): Flow<List<CustomerDocumentItem>> = callbackFlow {
-        val listener = db.collection("customer_documents").addSnapshotListener { snapshot, error ->
+        val listener = db.collection("customer_documents").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
                 Log.e("OneClickRepo", "Error listening to customer_documents", error)
                 return@addSnapshotListener
@@ -2018,7 +2035,7 @@ class OneClickRepository(context: Context) {
     }
 
     fun observeCustomerLogs(): Flow<List<CustomerLogItem>> = callbackFlow {
-        val listener = db.collection("customer_logs").addSnapshotListener { snapshot, error ->
+        val listener = db.collection("customer_logs").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (error != null) {
                 Log.e("OneClickRepo", "Error listening to customer_logs", error)
                 return@addSnapshotListener
@@ -2109,7 +2126,7 @@ class OneClickRepository(context: Context) {
 
     fun observePromoBannerConfig(): Flow<PromoBannerConfig> = callbackFlow {
         val listener = db.collection("app_config").document("promo_banners")
-            .addSnapshotListener { snapshot, error ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.e("OneClickRepo", "Error listening to app_config/promo_banners", error)
                     return@addSnapshotListener
@@ -2675,7 +2692,7 @@ class OneClickRepository(context: Context) {
 
     fun observePaymentTransactionDoc(txnid: String): Flow<TransactionItem?> = callbackFlow {
         val listener = db.collection("payments").document(txnid)
-            .addSnapshotListener { snap, err ->
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, err ->
                 if (err != null) return@addSnapshotListener
                 if (snap != null && snap.exists()) {
                     trySend(mapDocumentToTransaction(snap, "payments"))

@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.work.Configuration
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MemoryCacheSettings
 import com.oneclick.adminsync.notifications.SafeAdminWorkerFactory
 
 class AdminSyncApplication : Application(), Configuration.Provider {
@@ -29,6 +32,30 @@ class AdminSyncApplication : Application(), Configuration.Provider {
                     FirebaseApp.initializeApp(this)
                 }
             } catch (_: Exception) {}
+        }
+        configureRealtimeFirestore()
+    }
+
+    companion object {
+        @Volatile
+        private var firestoreConfigured = false
+
+        fun configureRealtimeFirestore() {
+            if (firestoreConfigured) return
+            synchronized(this) {
+                if (firestoreConfigured) return
+                try {
+                    val settings = FirebaseFirestoreSettings.Builder()
+                        .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build())
+                        .build()
+                    FirebaseFirestore.getInstance().firestoreSettings = settings
+                    firestoreConfigured = true
+                } catch (_: IllegalStateException) {
+                    // Firestore already initialized in this process
+                    firestoreConfigured = true
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 }

@@ -220,50 +220,57 @@ fun DashboardScreen(
             prefs.edit().putBoolean("battery_opt_prompted", true).apply()
             BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
         }
+    }
 
-        // Real-time Firestore snapshot listener for app_config/admin_sync_update
-        try {
+    // Real-time Firestore snapshot listener for app_config/admin_sync_update
+    DisposableEffect(Unit) {
+        val registration = try {
+            com.oneclick.adminsync.AdminSyncApplication.configureRealtimeFirestore()
             val db = com.google.firebase.firestore.FirebaseFirestore.getInstance()
-            db.collection("app_config").document("admin_sync_update").addSnapshotListener { snap, _ ->
-                val data = snap?.data ?: return@addSnapshotListener
-                val remoteCode = (data["versionCode"] as? Number)?.toInt()
-                    ?: (data["buildIndex"] as? Number)?.toInt()
-                    ?: data["versionCode"]?.toString()?.toIntOrNull()
-                    ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
+            db.collection("app_config").document("admin_sync_update")
+                .addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, _ ->
+                    val data = snap?.data ?: return@addSnapshotListener
+                    val remoteCode = (data["versionCode"] as? Number)?.toInt()
+                        ?: (data["buildIndex"] as? Number)?.toInt()
+                        ?: data["versionCode"]?.toString()?.toIntOrNull()
+                        ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
 
-                if (remoteCode > BuildConfig.VERSION_CODE) {
-                    val versionName = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
-                        ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
-                        ?: "v$remoteCode"
-                    val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
-                        ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
-                        ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
+                    if (remoteCode > BuildConfig.VERSION_CODE) {
+                        val versionName = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: "v$remoteCode"
+                        val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
 
-                    val whatsNewList = (data["whatsNew"] as? List<*>)
-                        ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
-                        ?.takeIf { it.isNotEmpty() }
-                        ?: InAppUpdater.DEFAULT_WHATS_NEW
+                        val whatsNewList = (data["whatsNew"] as? List<*>)
+                            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: InAppUpdater.DEFAULT_WHATS_NEW
 
-                    val info = AppUpdateInfo(
-                        buildIndex = remoteCode,
-                        versionLabel = versionName,
-                        fileName = "OneClickAdmin_Sync-$versionName.apk",
-                        apkUrl = apkUrl,
-                        whatsNew = whatsNewList
-                    )
-                    val isDifferentVersion = availableUpdate?.buildIndex != info.buildIndex
-                    availableUpdate = info
-                    isUpToDate = false
-                    updateErrorText = null
-                    if (isDifferentVersion) {
-                        downloadedApkFile = null
-                        downloadProgress = 0
-                        needsInstallPermissionHint = false
+                        val info = AppUpdateInfo(
+                            buildIndex = remoteCode,
+                            versionLabel = versionName,
+                            fileName = "OneClickAdmin_Sync-$versionName.apk",
+                            apkUrl = apkUrl,
+                            whatsNew = whatsNewList
+                        )
+                        val isDifferentVersion = availableUpdate?.buildIndex != info.buildIndex
+                        availableUpdate = info
+                        isUpToDate = false
+                        updateErrorText = null
+                        if (isDifferentVersion) {
+                            downloadedApkFile = null
+                            downloadProgress = 0
+                            needsInstallPermissionHint = false
+                        }
+                        showUpdateDialog = true
                     }
-                    showUpdateDialog = true
                 }
-            }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            null
+        }
+        onDispose { registration?.remove() }
     }
 
     LaunchedEffect(intentUpdateInfo) {

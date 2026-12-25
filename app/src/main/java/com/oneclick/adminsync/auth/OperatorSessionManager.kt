@@ -7,6 +7,7 @@ import android.util.Base64
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
@@ -177,7 +178,7 @@ object OperatorSessionManager {
             .collection(CONFIG_COLLECTION)
             .document(OPERATOR_AUTH_DOC)
 
-        return docRef.addSnapshotListener { snap, error ->
+        return docRef.addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
             if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
             if (snap.metadata.hasPendingWrites()) return@addSnapshotListener
             if (!isLoggedIn(appCtx)) return@addSnapshotListener
