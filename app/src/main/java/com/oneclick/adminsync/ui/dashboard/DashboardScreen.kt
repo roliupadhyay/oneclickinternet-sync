@@ -611,7 +611,13 @@ fun DashboardScreen(
                 mobileNumber = item.mobileNumber.ifBlank { matchedCustomer?.mobile.orEmpty() },
                 customerName = item.customerName.ifBlank { matchedCustomer?.name.orEmpty() },
                 verified = verify,
-                knownCustomerDocId = if (matchedCustomer?.collection == "customers") matchedCustomer.id else ""
+                knownCustomerDocId = if (matchedCustomer?.collection == "customers") matchedCustomer.id else "",
+                latestInvoiceNo = item.invoiceNo.ifBlank { if (item.isPaid) item.displayInvoiceNo else "" },
+                latestAmount = item.amount,
+                latestPlanName = item.planType,
+                latestGateway = item.displayGatewayMode,
+                latestUtr = item.utrId,
+                latestTrackId = item.displayTrackId
             )
             busyApprovalIds = busyApprovalIds - item.id
             res.fold(
@@ -1423,7 +1429,8 @@ fun DashboardScreen(
                         onQuickStatusUpdate = { item, status -> handleQuickStatusUpdate(item, status) },
                         onEditUtr = { item -> editUtrTarget = item },
                         onToggleKyc = { item, cust, verify -> handleToggleCustomerKyc(item, cust, verify) },
-                        onOpenInvoice = { item -> previewInvoiceItem = item }
+                        onOpenInvoice = { item -> previewInvoiceItem = item },
+                        onWhatsAppReceipt = { item -> InvoicePdfHelper.sendWhatsAppReceipt(context, item) }
                     )
                 }
                 item(key = "compact_home_dashboard") {
@@ -2021,7 +2028,8 @@ fun DashboardScreen(
                         onOpenInvoice = { previewInvoiceItem = item },
                         onQuickStatusUpdate = { status -> handleQuickStatusUpdate(item, status) },
                         onEditUtr = { editUtrTarget = item },
-                        onToggleKyc = { verify -> handleToggleCustomerKyc(item, matchedCustomer, verify) }
+                        onToggleKyc = { verify -> handleToggleCustomerKyc(item, matchedCustomer, verify) },
+                        onWhatsAppReceipt = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) }
                     )
                 }
             }
@@ -2404,6 +2412,7 @@ fun TransactionCard(
     onAssignTechnician: () -> Unit = {},
     onOpenOtpVerify: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
         dateFormat.format(item.timestamp.toDate())
@@ -2610,9 +2619,30 @@ fun TransactionCard(
                 }
                 Spacer(modifier = Modifier.width(8.dp))
                 Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val tabCat = classifyTransactionTab(item)
+                    if (tabCat == "Paid") {
+                        Button(
+                            onClick = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF16A34A),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("txn_whatsapp_receipt_${item.id}")
+                        ) {
+                            Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("📲 WhatsApp Receipt", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        }
+                    }
+
                     OutlinedButton(
                         onClick = onOpenInvoice,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
@@ -2626,7 +2656,6 @@ fun TransactionCard(
                         Text("PDF Bill", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
 
-                    val tabCat = classifyTransactionTab(item)
                     if (tabCat == "Paid") {
                         OutlinedButton(
                             onClick = onMarkAsUnpaid,

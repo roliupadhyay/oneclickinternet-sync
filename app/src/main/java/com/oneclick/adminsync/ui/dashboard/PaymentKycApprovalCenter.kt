@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -47,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
+import com.oneclick.adminsync.pdf.InvoicePdfHelper
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -181,8 +184,10 @@ fun PaymentKycApprovalCenterHomeCard(
     onQuickStatusUpdate: (TransactionItem, String) -> Unit,
     onEditUtr: (TransactionItem) -> Unit,
     onToggleKyc: (TransactionItem, UnifiedCustomerEntry?, Boolean) -> Unit,
-    onOpenInvoice: (TransactionItem) -> Unit
+    onOpenInvoice: (TransactionItem) -> Unit,
+    onWhatsAppReceipt: ((TransactionItem) -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val previewEntries = remember(transactions, selectedTab) {
         transactions
             .filter { classifyTransactionTab(it) == selectedTab }
@@ -300,7 +305,14 @@ fun PaymentKycApprovalCenterHomeCard(
                         onOpenInvoice = { onOpenInvoice(item) },
                         onQuickStatusUpdate = { status -> onQuickStatusUpdate(item, status) },
                         onEditUtr = { onEditUtr(item) },
-                        onToggleKyc = { verify -> onToggleKyc(item, matchedCustomer, verify) }
+                        onToggleKyc = { verify -> onToggleKyc(item, matchedCustomer, verify) },
+                        onWhatsAppReceipt = {
+                            if (onWhatsAppReceipt != null) {
+                                onWhatsAppReceipt(item)
+                            } else {
+                                InvoicePdfHelper.sendWhatsAppReceipt(context, item)
+                            }
+                        }
                     )
                 }
             }
@@ -316,8 +328,10 @@ fun PaymentKycApprovalItemCard(
     onOpenInvoice: () -> Unit,
     onQuickStatusUpdate: (String) -> Unit,
     onEditUtr: () -> Unit,
-    onToggleKyc: (Boolean) -> Unit
+    onToggleKyc: (Boolean) -> Unit,
+    onWhatsAppReceipt: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
         dateFormat.format(item.timestamp.toDate())
@@ -508,6 +522,31 @@ fun PaymentKycApprovalItemCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (tabCategory == "Paid") {
+                    Button(
+                        onClick = {
+                            if (onWhatsAppReceipt != null) {
+                                onWhatsAppReceipt()
+                            } else {
+                                InvoicePdfHelper.sendWhatsAppReceipt(context, item)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF16A34A),
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("whatsapp_receipt_${item.id}")
+                    ) {
+                        Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("📲 WhatsApp Receipt", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                    }
+                }
+
                 // 1. Approve (Paid)
                 Button(
                     onClick = { onQuickStatusUpdate("Paid") },

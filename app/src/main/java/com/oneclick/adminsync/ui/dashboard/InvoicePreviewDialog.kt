@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Print
@@ -506,83 +507,112 @@ fun InvoicePreviewDialog(
                     }
                 }
 
-                // Bottom 1-Tap Action Bar: Save PDF, Share PDF, Print
+                // Bottom 1-Tap Action Bar: Save PDF, Share PDF, 📲 WhatsApp Receipt, Print
                 Surface(color = InvCardBg, modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = {
-                                InvoicePdfHelper.generateInvoicePdf(context, item).fold(
-                                    onSuccess = { file ->
-                                        InvoicePdfHelper.downloadPdfToDevice(context, file).fold(
-                                            onSuccess = { msg ->
-                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                            },
-                                            onFailure = { err ->
-                                                Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
-                                            }
-                                        )
-                                    },
-                                    onFailure = { err ->
-                                        Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                                )
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = CorporateRoyalBlue,
-                                contentColor = InvWhite
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("invoice_download_pdf_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Save PDF", fontSize = 10.8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Button(
+                                onClick = {
+                                    InvoicePdfHelper.generateInvoicePdf(context, item).fold(
+                                        onSuccess = { file ->
+                                            InvoicePdfHelper.downloadPdfToDevice(context, file).fold(
+                                                onSuccess = { msg ->
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                },
+                                                onFailure = { err ->
+                                                    Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CorporateRoyalBlue,
+                                    contentColor = InvWhite
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("invoice_download_pdf_button")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Save PDF", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+
+                            OutlinedButton(
+                                onClick = { InvoicePdfHelper.shareInvoicePdf(context, item) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, CorporateRoyalBlue.copy(alpha = 0.55f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = InvWhite,
+                                    contentColor = CorporateRoyalBlue
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("invoice_share_pdf_button")
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Share PDF", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                         }
 
-                        Button(
-                            onClick = { InvoicePdfHelper.shareInvoicePdf(context, item) },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = WhatsAppGreen,
-                                contentColor = InvWhite
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1.1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("invoice_share_pdf_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Share PDF", fontSize = 10.8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
+                            Button(
+                                onClick = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = WhatsAppGreen,
+                                    contentColor = InvWhite
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("invoice_whatsapp_receipt_button")
+                            ) {
+                                Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("📲 WhatsApp Receipt", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                            }
 
-                        OutlinedButton(
-                            onClick = { InvoicePdfHelper.printInvoicePdf(context, item) },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, InvBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = InvWhite,
-                                contentColor = InvSlateDark
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(0.9f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("invoice_print_button")
-                        ) {
-                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Print", fontSize = 10.8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            OutlinedButton(
+                                onClick = { InvoicePdfHelper.printInvoicePdf(context, item) },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, InvBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = InvWhite,
+                                    contentColor = InvSlateDark
+                                ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(0.75f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("invoice_print_button")
+                            ) {
+                                Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Print", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
                         }
                     }
                 }

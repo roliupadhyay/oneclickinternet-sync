@@ -33,6 +33,7 @@ import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.data.model.VaultPaymentGateway
 import com.oneclick.adminsync.data.model.classifyGatewayBadge
+import com.oneclick.adminsync.pdf.InvoicePdfHelper
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -892,6 +893,7 @@ private fun VaultSyncedPaymentCard(
     item: TransactionItem,
     onOpenInvoice: () -> Unit
 ) {
+    val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     val dateStr = remember(item.timestamp) {
         try {
@@ -985,6 +987,25 @@ private fun VaultSyncedPaymentCard(
                 overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(8.dp))
+            if (isPaid) {
+                Button(
+                    onClick = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF16A34A),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("vault_whatsapp_receipt_${item.id}")
+                ) {
+                    Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("📲 WhatsApp Receipt", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+            }
             OutlinedButton(
                 onClick = onOpenInvoice,
                 shape = RoundedCornerShape(10.dp),

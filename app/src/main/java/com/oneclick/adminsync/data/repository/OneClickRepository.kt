@@ -36,10 +36,13 @@ import com.oneclick.adminsync.AdminSyncApplication
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -66,6 +69,8 @@ class OneClickRepository(context: Context) {
         AdminSyncApplication.configureRealtimeFirestore()
         FirebaseFirestore.getInstance()
     }
+
+    private val receiptAlertScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
 
@@ -859,6 +864,21 @@ class OneClickRepository(context: Context) {
             db.collection(item.collection).document(item.id)
                 .set(updates, SetOptions.merge())
                 .await()
+            if (newStatus.trim().equals("Paid", ignoreCase = true)) {
+                triggerReceiptAlertInBackground(
+                    eventType = "payment_paid",
+                    customerName = item.customerName,
+                    userId = item.userId,
+                    mobileNumber = item.mobileNumber,
+                    invoiceNo = item.displayInvoiceNo,
+                    amount = item.amount,
+                    planName = item.planType,
+                    gateway = item.displayGatewayMode,
+                    utr = item.utrId,
+                    trackId = item.displayTrackId,
+                    status = "Paid"
+                )
+            }
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -890,19 +910,43 @@ class OneClickRepository(context: Context) {
                 updates["utr"] = cleanUtr
                 updates["bankUtr"] = cleanUtr
             }
-            if (cleanStatus.equals("Paid", ignoreCase = true) && item.invoiceNo.isBlank()) {
+            var resolvedInvoiceNo = item.invoiceNo.trim()
+            if (cleanStatus.equals("Paid", ignoreCase = true) && resolvedInvoiceNo.isBlank()) {
                 val existing = findExistingPaymentByUtrOrTxn(
                     utr = cleanUtr.ifBlank { item.utrId },
                     txnid = item.id,
                     excludeDocId = item.id
                 )
-                updates["invoiceNo"] = existing?.second?.takeIf { it.isNotBlank() }
+                resolvedInvoiceNo = existing?.second?.takeIf { it.isNotBlank() }
                     ?: generateUniqueInvoiceNo(excludeDocId = item.id)
-                updates["receiptNo"] = updates["invoiceNo"] as String
+                updates["invoiceNo"] = resolvedInvoiceNo
+                updates["receiptNo"] = resolvedInvoiceNo
             }
             db.collection(item.collection).document(item.id)
                 .set(updates, SetOptions.merge())
                 .await()
+            if (cleanStatus.equals("Paid", ignoreCase = true)) {
+                val effectiveItem = item.copy(
+                    invoiceNo = resolvedInvoiceNo.ifBlank { item.invoiceNo },
+                    paymentMethod = paymentMethod.trim().ifBlank { item.paymentMethod },
+                    utrId = cleanUtr.ifBlank { item.utrId },
+                    status = "Paid",
+                    paymentStatus = "Paid"
+                )
+                triggerReceiptAlertInBackground(
+                    eventType = "payment_paid",
+                    customerName = effectiveItem.customerName,
+                    userId = effectiveItem.userId,
+                    mobileNumber = effectiveItem.mobileNumber,
+                    invoiceNo = effectiveItem.displayInvoiceNo,
+                    amount = effectiveItem.amount,
+                    planName = effectiveItem.planType,
+                    gateway = effectiveItem.displayGatewayMode,
+                    utr = effectiveItem.utrId,
+                    trackId = effectiveItem.displayTrackId,
+                    status = "Paid"
+                )
+            }
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -941,13 +985,20 @@ class OneClickRepository(context: Context) {
     /**
      * Toggles a customer's KYC status in `(default)` Firestore DB (`customers` collection)
      * between `KYC Verified` (with `status = "Active"`) and `KYC Pending`.
+     * When verified, automatically triggers `/api/send-receipt-alert` in the background.
      */
     suspend fun updateCustomerKycStatus(
         userId: String,
         mobileNumber: String,
         customerName: String,
         verified: Boolean,
-        knownCustomerDocId: String = ""
+        knownCustomerDocId: String = "",
+        latestInvoiceNo: String = "",
+        latestAmount: Double = 0.0,
+        latestPlanName: String = "",
+        latestGateway: String = "",
+        latestUtr: String = "",
+        latestTrackId: String = ""
     ): Result<Unit> {
         val cleanUid = userId.trim()
         val cleanMob = mobileNumber.filter { it.isDigit() }.takeLast(10)
@@ -1004,6 +1055,23 @@ class OneClickRepository(context: Context) {
                 .document(targetDocId)
                 .set(payload, SetOptions.merge())
                 .await()
+
+            if (verified) {
+                triggerReceiptAlertInBackground(
+                    eventType = "kyc_verified",
+                    customerName = cleanName,
+                    userId = cleanUid,
+                    mobileNumber = cleanMob,
+                    invoiceNo = latestInvoiceNo.trim(),
+                    amount = latestAmount,
+                    planName = latestPlanName,
+                    gateway = latestGateway,
+                    utr = latestUtr,
+                    trackId = latestTrackId,
+                    status = "KYC Verified",
+                    kycStatus = "KYC Verified"
+                )
+            }
 
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -1322,6 +1390,21 @@ class OneClickRepository(context: Context) {
                 utrId = refId,
                 speedOrValidity = item.displayValidity
             )
+            if (saved.isPaid) {
+                triggerReceiptAlertInBackground(
+                    eventType = "payment_paid",
+                    customerName = saved.customerName,
+                    userId = saved.userId,
+                    mobileNumber = saved.mobileNumber,
+                    invoiceNo = saved.displayInvoiceNo,
+                    amount = saved.amount,
+                    planName = saved.planType,
+                    gateway = saved.displayGatewayMode,
+                    utr = saved.utrId,
+                    trackId = saved.displayTrackId,
+                    status = "Paid"
+                )
+            }
             Result.success(saved)
         } catch (ce: CancellationException) {
             throw ce
@@ -1336,6 +1419,123 @@ class OneClickRepository(context: Context) {
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun triggerReceiptAlertInBackground(
+        eventType: String,
+        customerName: String,
+        userId: String,
+        mobileNumber: String,
+        invoiceNo: String,
+        amount: Double,
+        planName: String,
+        gateway: String,
+        utr: String,
+        trackId: String,
+        status: String,
+        kycStatus: String = ""
+    ) {
+        receiptAlertScope.launch {
+            triggerReceiptAlert(
+                eventType = eventType,
+                customerName = customerName,
+                userId = userId,
+                mobileNumber = mobileNumber,
+                invoiceNo = invoiceNo,
+                amount = amount,
+                planName = planName,
+                gateway = gateway,
+                utr = utr,
+                trackId = trackId,
+                status = status,
+                kycStatus = kycStatus
+            )
+        }
+    }
+
+    suspend fun triggerReceiptAlert(
+        eventType: String,
+        customerName: String,
+        userId: String,
+        mobileNumber: String,
+        invoiceNo: String,
+        amount: Double,
+        planName: String,
+        gateway: String,
+        utr: String,
+        trackId: String,
+        status: String,
+        kycStatus: String = ""
+    ): Boolean = withContext(Dispatchers.IO) {
+        val cleanInvoice = invoiceNo.trim()
+        val invoiceUrl = if (cleanInvoice.isNotBlank()) {
+            "https://oneclickinternetbroadbandservices.com/?invoiceId=${Uri.encode(cleanInvoice)}"
+        } else {
+            "https://oneclickinternetbroadbandservices.com"
+        }
+        val cleanDigits = mobileNumber.filter { it.isDigit() }
+        val mobile10 = if (cleanDigits.length >= 10) cleanDigits.takeLast(10) else cleanDigits
+
+        val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val payload = JSONObject().apply {
+            put("eventType", eventType)
+            put("type", eventType)
+            put("status", status)
+            if (kycStatus.isNotBlank()) {
+                put("kycStatus", kycStatus)
+                put("kycVerified", kycStatus.equals("KYC Verified", ignoreCase = true))
+            }
+            put("customerName", customerName.ifBlank { "OneClick Subscriber" })
+            put("name", customerName.ifBlank { "OneClick Subscriber" })
+            put("userId", userId)
+            put("customerId", userId)
+            put("mobileNumber", mobile10)
+            put("mobile", mobile10)
+            put("phone", mobile10)
+            put("invoiceNo", cleanInvoice)
+            put("invoiceId", cleanInvoice)
+            put("invoiceUrl", invoiceUrl)
+            put("invoiceLink", invoiceUrl)
+            put("amount", amount)
+            put("planName", planName)
+            put("planType", planName)
+            put("gateway", gateway)
+            put("paymentMethod", gateway)
+            put("utr", utr)
+            put("utrId", utr)
+            put("bankUtr", utr)
+            put("trackId", trackId)
+            put("sendSms", true)
+            put("sendWhatsApp", true)
+            put("source", "OneClickAdmin_Sync")
+        }
+
+        val endpoints = listOf(
+            "https://oneclickinternetbroadbandservices.com/api/send-receipt-alert",
+            "https://www.oneclickinternetbroadbandservices.com/api/send-receipt-alert"
+        )
+        for (url in endpoints) {
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json")
+                    .build()
+                notifyHttpClient.newCall(request).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        Log.i("OneClickRepo", "Triggered /api/send-receipt-alert ($eventType) -> HTTP ${resp.code}")
+                        return@withContext true
+                    }
+                    Log.w("OneClickRepo", "$url returned HTTP ${resp.code}")
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("OneClickRepo", "Failed calling $url: ${e.message}")
+            }
+        }
+        false
     }
 
     fun observeNotices(): Flow<List<BilingualNotice>> = callbackFlow {
@@ -2796,6 +2996,22 @@ class OneClickRepository(context: Context) {
                 "createdAt" to FieldValue.serverTimestamp()
             )
             db.collection("customer_logs").add(logPayload).await()
+
+            if (status.equals("Paid", ignoreCase = true)) {
+                triggerReceiptAlertInBackground(
+                    eventType = "payment_paid",
+                    customerName = "ROSHAN UPADHYAY",
+                    userId = "roshandemo",
+                    mobileNumber = "7208749934",
+                    invoiceNo = finalInvoiceNo,
+                    amount = 10.0,
+                    planName = "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                    gateway = gatewayDisplay,
+                    utr = finalUtr,
+                    trackId = trackId,
+                    status = "Paid"
+                )
+            }
 
             Result.success(
                 TransactionItem(

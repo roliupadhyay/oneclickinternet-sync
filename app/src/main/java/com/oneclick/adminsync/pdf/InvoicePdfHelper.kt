@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -1633,6 +1634,57 @@ object InvoicePdfHelper {
         }
     }
 
+    fun buildInvoiceLink(invoiceNo: String): String {
+        val clean = invoiceNo.trim().ifBlank { "OCF-INV-000001" }
+        return "https://oneclickinternetbroadbandservices.com/?invoiceId=${Uri.encode(clean)}"
+    }
+
+    fun sendWhatsAppReceipt(context: Context, item: TransactionItem) {
+        val digits = item.mobileNumber.filter { it.isDigit() }
+        val waNumber = when {
+            digits.length == 10 -> "91$digits"
+            digits.length > 10 && digits.startsWith("91") -> digits.takeLast(12)
+            digits.length > 10 -> "91${digits.takeLast(10)}"
+            else -> ""
+        }
+        val invoiceUrl = buildInvoiceLink(item.displayInvoiceNo)
+        val message = buildString {
+            appendLine("🧾 *ONECLICK INTERNET BROADBAND SERVICES*")
+            appendLine("Official Payment Receipt (${item.status.uppercase(Locale.ROOT)})")
+            appendLine("Customer: ${item.customerName.ifBlank { "Subscriber" }} (${item.userId.ifBlank { "-" }})")
+            appendLine("Invoice No: ${item.displayInvoiceNo}")
+            appendLine("Track ID: ${item.displayTrackId}")
+            appendLine("Plan: ${planPrimaryTitle(item)}")
+            appendLine("Amount: ${formatInr(item.amount)} (No Extra GST)")
+            appendLine("Gateway: ${item.displayGatewayMode}")
+            appendLine("Bank UTR: ${item.displayRefId}")
+            appendLine("View / Download A4 Invoice:")
+            append(invoiceUrl)
+        }
+
+        if (waNumber.isNotBlank()) {
+            val waUri = Uri.parse("https://wa.me/$waNumber?text=${Uri.encode(message)}")
+            val waPkgIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                setPackage("com.whatsapp")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(waPkgIntent)
+                return
+            } catch (_: Exception) {
+                try {
+                    val genericWaIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(genericWaIntent)
+                    return
+                } catch (_: Exception) {
+                }
+            }
+        }
+        shareInvoiceOnWhatsApp(context, item)
+    }
+
     private fun buildInvoiceShareCaption(item: TransactionItem): String = buildString {
         appendLine(COMPANY_NAME)
         appendLine("Official Invoice: ${item.displayInvoiceNo}")
@@ -1644,6 +1696,7 @@ object InvoicePdfHelper {
         appendLine("Amount in Words: ${amountInWords(item.amount)}")
         appendLine("Gateway Mode: ${item.displayGatewayMode} • Status: ${item.status.uppercase(Locale.ROOT)}")
         appendLine("Bank UTR Number: ${item.displayRefId}")
+        appendLine("Direct A4 Invoice: ${buildInvoiceLink(item.displayInvoiceNo)}")
         append("Kalyan East, Maharashtra - 421306 • Helpline: +91 7208749934")
     }
 
