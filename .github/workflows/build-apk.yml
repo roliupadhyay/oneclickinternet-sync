@@ -126,7 +126,7 @@ jobs:
         run: |
           LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${{ steps.version.outputs.version_name }}/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk"
           curl -sSfL -X PATCH \
-            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl&updateMask.fieldPaths=updatedAt" \
+            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl&updateMask.fieldPaths=whatsNew&updateMask.fieldPaths=updatedAt" \
             -H "Content-Type: application/json" \
             -d "{
               \"fields\": {
@@ -137,6 +137,15 @@ jobs:
                 \"fileName\": { \"stringValue\": \"OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk\" },
                 \"downloadUrl\": { \"stringValue\": \"${LATEST_URL}\" },
                 \"apkUrl\": { \"stringValue\": \"${LATEST_URL}\" },
+                \"whatsNew\": {
+                  \"arrayValue\": {
+                    \"values\": [
+                      { \"stringValue\": \"Instant Lock-Screen & In-App Payment Alerts\" },
+                      { \"stringValue\": \"Compact Home Grid with Direct Back & Home Buttons\" },
+                      { \"stringValue\": \"Unique Official A4 Bill & ₹10 Gateway Live Test\" }
+                    ]
+                  }
+                },
                 \"updatedAt\": { \"timestampValue\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" }
               }
             }" || true
@@ -149,8 +158,8 @@ jobs:
           LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${VERSION_NAME}/OneClickAdmin_Sync-${VERSION_NAME}.apk"
           PAYLOAD=$(jq -n \
             --arg topic "admin_alerts" \
-            --arg title "🚀 New Update Available (${VERSION_NAME})" \
-            --arg body "Tap 'Download Now' to install OneClickAdmin_Sync ${VERSION_NAME} instantly without losing data." \
+            --arg title "🚀 OneClickAdmin_Sync Update Ready (${VERSION_NAME})" \
+            --arg body "Tap Download Now to install the latest features!" \
             --arg type "app_update" \
             --arg versionCode "${NEXT_INDEX}" \
             --arg versionName "${VERSION_NAME}" \

@@ -388,7 +388,7 @@ fun CreateCustomBillDialog(
                         return@Button
                     }
                     val vDays = validityDays.toIntOrNull() ?: 0
-                    val invoiceNo = "OCF-${System.currentTimeMillis().toString().takeLast(6)}"
+                    val invoiceNo = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
                     val newBill = TransactionItem(
                         collection = "payments",
                         customerName = customerName.trim(),

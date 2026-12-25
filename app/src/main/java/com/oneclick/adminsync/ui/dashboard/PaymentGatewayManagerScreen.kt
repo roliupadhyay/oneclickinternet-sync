@@ -46,6 +46,7 @@ fun PaymentGatewayManagerScreen(
     isSynced: Boolean,
     updatingKeys: Set<String>,
     onBack: () -> Unit,
+    onHome: () -> Unit = onBack,
     onToggleGateway: (PaymentGatewayKey, Boolean) -> Unit,
     onToggleMode: (PaymentGatewayKey, PaymentModeKey, Boolean) -> Unit,
     onSetAllModes: (PaymentGatewayKey, Boolean) -> Unit
@@ -65,26 +66,26 @@ fun PaymentGatewayManagerScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            CenterAlignedTopAppBar(
                 navigationIcon = {
                     TopLeftBackButton(
                         onClick = onBack,
-                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                        modifier = Modifier.padding(start = 6.dp),
                         testTag = "gateway_manager_back_button"
                     )
                 },
                 title = {
-                    Column {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Payment Gateway & Mode Manager",
-                            fontSize = 16.sp,
+                            text = "Gateways & Modes",
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -93,8 +94,8 @@ fun PaymentGatewayManagerScreen(
                                     .background(if (isSynced) Color(0xFF10B981) else Color(0xFFF59E0B))
                             )
                             Text(
-                                text = "app_config/payment_gateways • Real-Time",
-                                fontSize = 11.sp,
+                                text = if (isSynced) "Real-Time Synced" else "Connecting...",
+                                fontSize = 10.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -102,7 +103,14 @@ fun PaymentGatewayManagerScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
+                actions = {
+                    com.oneclick.adminsync.ui.components.TopRightHomeButton(
+                        onClick = onHome,
+                        modifier = Modifier.padding(end = 6.dp),
+                        testTag = "gateway_manager_home_button"
+                    )
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )

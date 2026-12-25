@@ -110,6 +110,7 @@ fun CustomerDocumentVaultScreen(
     customerEntries: List<UnifiedCustomerEntry>,
     transactions: List<TransactionItem>,
     onBack: () -> Unit,
+    onHome: () -> Unit = onBack,
     onOpenInvoice: (TransactionItem) -> Unit,
     onUploadDocument: suspend (
         userId: String,
@@ -293,19 +294,19 @@ fun CustomerDocumentVaultScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            CenterAlignedTopAppBar(
                 title = {
-                    Column {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Customer Document Vault",
+                            text = "Doc Vault",
                             fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            fontSize = 15.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "(default) DB • customer_documents, customers & payments",
-                            fontSize = 10.5.sp,
+                            text = "Aadhaar, PAN & Customer Docs",
+                            fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -315,22 +316,27 @@ fun CustomerDocumentVaultScreen(
                 navigationIcon = {
                     TopLeftBackButton(
                         onClick = onBack,
-                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                        modifier = Modifier.padding(start = 6.dp),
                         testTag = "vault_back_button"
                     )
                 },
                 actions = {
-                    TextButton(
-                        onClick = { openAttachFor() },
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("vault_top_attach_button")
-                    ) {
-                        Icon(Icons.Default.AddAPhoto, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Attach KYC", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
+                    com.oneclick.adminsync.ui.components.TopRightHomeButton(
+                        onClick = onHome,
+                        modifier = Modifier.padding(end = 6.dp),
+                        testTag = "vault_home_button"
+                    )
                 }
+            )
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { openAttachFor() },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.testTag("vault_top_attach_button"),
+                icon = { Icon(Icons.Default.AddAPhoto, contentDescription = null) },
+                text = { Text("Attach KYC", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
             )
         }
     ) { padding ->

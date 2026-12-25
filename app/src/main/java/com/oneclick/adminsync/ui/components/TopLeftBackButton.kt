@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,7 +65,7 @@ fun TopLeftBackButton(
         ) {
             Text(
                 text = label,
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = if (enabled) contentColor else contentColor.copy(alpha = 0.45f),
                 maxLines = 1,
@@ -76,53 +77,110 @@ fun TopLeftBackButton(
 }
 
 /**
- * Sticky top-left "← Back" header strip shown when viewing sub-sections
- * (Live Customer Logs, Customers & Entries, Requests & Live Activity) inside the Dashboard.
+ * Consistent top-right "🏠 Home" pill button with a 48.dp minimum interactive touch target
+ * that jumps straight back to the main Home Dashboard from any inner screen in 1 tap.
+ */
+@Composable
+fun TopRightHomeButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    label: String = "🏠 Home",
+    testTag: String = "top_right_home_button",
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+    borderColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+    contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
+) {
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .semantics {
+                role = Role.Button
+                contentDescription = "Home"
+            }
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.CenterEnd
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = if (enabled) containerColor else containerColor.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, borderColor.copy(alpha = if (enabled) 0.75f else 0.35f))
+        ) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (enabled) contentColor else contentColor.copy(alpha = 0.45f),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Sticky header strip shown inside every dashboard sub-section with:
+ * "← Back" on the left, centered title/subtitle, and "🏠 Home" on the right.
  */
 @Composable
 fun SubSectionBackHeader(
     title: String,
     subtitle: String? = null,
     onBack: () -> Unit,
+    onHome: (() -> Unit)? = null,
     testTag: String,
+    homeTestTag: String = "section_home_button",
     modifier: Modifier = Modifier
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 1.dp,
+        tonalElevation = 2.dp,
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
             TopLeftBackButton(
                 onClick = onBack,
                 testTag = testTag
             )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 Text(
                     text = title,
-                    fontSize = 14.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
+            Spacer(modifier = Modifier.width(6.dp))
+            TopRightHomeButton(
+                onClick = onHome ?: onBack,
+                testTag = homeTestTag
+            )
         }
     }
 }

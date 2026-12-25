@@ -1,0 +1,459 @@
+package com.oneclick.adminsync.ui.dashboard
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+
+private data class HomeModuleItem(
+    val key: String,
+    val emoji: String,
+    val title: String,
+    val subtitle: String,
+    val badgeText: String? = null,
+    val accentColor: Color,
+    val containerColor: Color,
+    val testTag: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+fun CompactHomeDashboardContent(
+    todayTotal: Double,
+    monthTotal: Double,
+    customersCount: Int,
+    logsCount: Int,
+    pendingPaymentsCount: Int,
+    pendingRequestsCount: Int,
+    docsCount: Int,
+    activeNoticesCount: Int,
+    onOpenPayments: () -> Unit,
+    onOpenLiveTest: () -> Unit,
+    onOpenDocVault: () -> Unit,
+    onOpenMasterLogs: () -> Unit,
+    onOpenPushAndPoster: () -> Unit,
+    onOpenGateways: () -> Unit,
+    onOpenExtraBill: () -> Unit,
+    onOpenCustomers: () -> Unit,
+    onOpenRequests: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onTestAlert: () -> Unit,
+    isCheckingUpdate: Boolean,
+    hasUpdateAvailable: Boolean,
+    availableUpdateLabel: String?
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Compact 4-item Top Summary Strip (fits cleanly on a single row)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("home_compact_summary_strip"),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SummaryStripCell(
+                    label = "Today",
+                    value = "₹${String.format(Locale.US, "%,.0f", todayTotal)}",
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    onClick = onOpenPayments,
+                    modifier = Modifier.weight(1f)
+                )
+                VerticalStripDivider()
+                SummaryStripCell(
+                    label = "Month",
+                    value = "₹${String.format(Locale.US, "%,.0f", monthTotal)}",
+                    valueColor = Color(0xFF059669),
+                    onClick = onOpenPayments,
+                    modifier = Modifier.weight(1f)
+                )
+                VerticalStripDivider()
+                SummaryStripCell(
+                    label = "Customers",
+                    value = "$customersCount",
+                    valueColor = MaterialTheme.colorScheme.secondary,
+                    onClick = onOpenCustomers,
+                    modifier = Modifier.weight(0.85f)
+                )
+                VerticalStripDivider()
+                SummaryStripCell(
+                    label = "Logs",
+                    value = if (logsCount > 999) "999+" else "$logsCount",
+                    valueColor = MaterialTheme.colorScheme.tertiary,
+                    onClick = onOpenMasterLogs,
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+        }
+
+        // Optional slim Requests alert chip if any support ticket or request is pending
+        if (pendingRequestsCount > 0) {
+            Surface(
+                onClick = onOpenRequests,
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("home_pending_requests_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SupportAgent,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "$pendingRequestsCount Pending Requests & Tickets",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = "Open →",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
+        // Compact 2-column grid of all 8 operator modules (icon left, title + 1-line description beside it)
+        val modules = listOf(
+            HomeModuleItem(
+                key = "payments",
+                emoji = "💳",
+                title = "Payments",
+                subtitle = "Paid, In Process, Failed & Unpaid",
+                badgeText = if (pendingPaymentsCount > 0) "$pendingPaymentsCount" else null,
+                accentColor = Color(0xFF2563EB),
+                containerColor = Color(0xFF2563EB).copy(alpha = 0.13f),
+                testTag = "home_card_payments",
+                onClick = onOpenPayments
+            ),
+            HomeModuleItem(
+                key = "live_test",
+                emoji = "🧪",
+                title = "₹10 Live Test",
+                subtitle = "Test Gateway & Real Bill",
+                accentColor = Color(0xFF7C3AED),
+                containerColor = Color(0xFF7C3AED).copy(alpha = 0.13f),
+                testTag = "home_card_live_test",
+                onClick = onOpenLiveTest
+            ),
+            HomeModuleItem(
+                key = "doc_vault",
+                emoji = "📁",
+                title = "Doc Vault",
+                subtitle = "Aadhaar, PAN & Customer Docs",
+                badgeText = if (docsCount > 0) "$docsCount" else null,
+                accentColor = Color(0xFF0284C7),
+                containerColor = Color(0xFF0284C7).copy(alpha = 0.13f),
+                testTag = "home_card_doc_vault",
+                onClick = onOpenDocVault
+            ),
+            HomeModuleItem(
+                key = "master_logs",
+                emoji = "📜",
+                title = "Master Logs",
+                subtitle = "All Bookings, Renewals & Typing",
+                badgeText = if (logsCount > 0) (if (logsCount > 99) "99+" else "$logsCount") else null,
+                accentColor = Color(0xFF059669),
+                containerColor = Color(0xFF059669).copy(alpha = 0.13f),
+                testTag = "home_card_master_logs",
+                onClick = onOpenMasterLogs
+            ),
+            HomeModuleItem(
+                key = "push_poster",
+                emoji = "📢",
+                title = "Push & Poster",
+                subtitle = "Send Alert, File/APK & Banner",
+                badgeText = if (activeNoticesCount > 0) "$activeNoticesCount" else null,
+                accentColor = Color(0xFFEA580C),
+                containerColor = Color(0xFFEA580C).copy(alpha = 0.13f),
+                testTag = "home_card_push_poster",
+                onClick = onOpenPushAndPoster
+            ),
+            HomeModuleItem(
+                key = "gateways",
+                emoji = "⚙️",
+                title = "Gateways",
+                subtitle = "Toggle PayU, Easebuzz & Modes",
+                accentColor = Color(0xFF475569),
+                containerColor = Color(0xFF475569).copy(alpha = 0.14f),
+                testTag = "home_card_gateways",
+                onClick = onOpenGateways
+            ),
+            HomeModuleItem(
+                key = "extra_bill",
+                emoji = "🧾",
+                title = "Extra Bill",
+                subtitle = "Create Custom A4 Invoice",
+                accentColor = Color(0xFF0D9488),
+                containerColor = Color(0xFF0D9488).copy(alpha = 0.13f),
+                testTag = "home_card_extra_bill",
+                onClick = onOpenExtraBill
+            ),
+            HomeModuleItem(
+                key = "customers",
+                emoji = "👥",
+                title = "Customers",
+                subtitle = "New Leads & Renewal Requests",
+                badgeText = if (pendingRequestsCount > 0) "$pendingRequestsCount" else null,
+                accentColor = Color(0xFFDB2777),
+                containerColor = Color(0xFFDB2777).copy(alpha = 0.13f),
+                testTag = "home_card_customers",
+                onClick = onOpenCustomers
+            )
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            modules.chunked(2).forEach { rowItems ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rowItems.forEach { item ->
+                        HomeModuleCard(
+                            item = item,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // Compact Utility Action Row (Check Update + Test Alert)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onCheckUpdate,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("home_check_update_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = if (hasUpdateAvailable) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        hasUpdateAvailable -> "Update ${availableUpdateLabel.orEmpty()}"
+                        isCheckingUpdate -> "Checking..."
+                        else -> "Check Update"
+                    },
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedButton(
+                onClick = onTestAlert,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("home_test_alert_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.NotificationsActive,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Test Alert",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SummaryStripCell(
+    label: String,
+    value: String,
+    valueColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = value,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = valueColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun VerticalStripDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(26.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    )
+}
+
+@Composable
+private fun HomeModuleCard(
+    item: HomeModuleItem,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = item.onClick,
+        modifier = modifier
+            .defaultMinSize(minHeight = 76.dp)
+            .testTag(item.testTag),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        shadowElevation = 1.dp,
+        border = BorderStroke(1.dp, item.accentColor.copy(alpha = 0.24f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(item.containerColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = item.emoji,
+                    fontSize = 18.sp
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (!item.badgeText.isNullOrBlank()) {
+                        Surface(
+                            color = item.accentColor,
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = item.badgeText,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = item.subtitle,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    lineHeight = 12.5.sp,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}

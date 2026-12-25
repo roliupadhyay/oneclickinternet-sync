@@ -39,6 +39,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.oneclick.adminsync.R
+import com.oneclick.adminsync.auth.OperatorSessionManager
 import com.oneclick.adminsync.data.repository.OneClickRepository
 import com.oneclick.adminsync.update.InAppUpdater
 import kotlinx.coroutines.async
@@ -47,7 +48,10 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun LoginScreen(onLoginSuccess: () -> Unit) {
+fun LoginScreen(
+    onLoginSuccess: () -> Unit,
+    sessionNotice: String? = null
+) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
     val scope = rememberCoroutineScope()
@@ -66,8 +70,10 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
     var successMessage by remember { mutableStateOf<String?>(null) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
 
-    val prefs = remember {
-        context.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
+    LaunchedEffect(sessionNotice) {
+        if (!sessionNotice.isNullOrBlank()) {
+            errorMessage = sessionNotice
+        }
     }
 
     LaunchedEffect(imeBottomPx) {
@@ -112,13 +118,10 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
             isLoading = false
 
             if (ok) {
+                OperatorSessionManager.registerNewLoginSession(context, username.trim())
                 authState = LockAuthState.SUCCESS
                 successMessage = "Security verified! Opening dashboard..."
-                prefs.edit()
-                    .putBoolean("is_logged_in", true)
-                    .putString("operator_id", username.trim())
-                    .apply()
-                delay(1250L)
+                delay(900L)
                 onLoginSuccess()
             } else {
                 authState = LockAuthState.FAILED

@@ -233,6 +233,7 @@ fun BilingualNoticeCreatorScreen(
     notices: List<BilingualNotice>,
     knownUserIds: List<String>,
     onBack: () -> Unit,
+    onHome: () -> Unit = onBack,
     onPublishNotice: suspend (
         targetUserId: String,
         area: String,
@@ -327,26 +328,26 @@ fun BilingualNoticeCreatorScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            CenterAlignedTopAppBar(
                 navigationIcon = {
                     TopLeftBackButton(
                         onClick = onBack,
-                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                        modifier = Modifier.padding(start = 6.dp),
                         testTag = "notice_creator_back_button"
                     )
                 },
                 title = {
-                    Column {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Push Notification & Alert Manager",
-                            fontSize = 15.5.sp,
+                            text = "Push & Alert Manager",
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -355,8 +356,8 @@ fun BilingualNoticeCreatorScreen(
                                     .background(NoticeEmerald)
                             )
                             Text(
-                                text = "(default) DB • notices + Storage pushed_files/",
-                                fontSize = 11.sp,
+                                text = "Alerts, Files & Offers",
+                                fontSize = 10.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -364,7 +365,14 @@ fun BilingualNoticeCreatorScreen(
                         }
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
+                actions = {
+                    com.oneclick.adminsync.ui.components.TopRightHomeButton(
+                        onClick = onHome,
+                        modifier = Modifier.padding(end = 6.dp),
+                        testTag = "notice_creator_home_button"
+                    )
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )

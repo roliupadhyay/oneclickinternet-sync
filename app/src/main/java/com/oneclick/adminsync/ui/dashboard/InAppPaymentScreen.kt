@@ -103,7 +103,8 @@ fun InAppPaymentScreen(
     request: GatewayTestLaunchRequest,
     repository: OneClickRepository,
     onCompleted: (TransactionItem) -> Unit,
-    onDismissKeepPending: () -> Unit
+    onDismissKeepPending: () -> Unit,
+    onHome: () -> Unit = onDismissKeepPending
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -292,48 +293,34 @@ fun InAppPaymentScreen(
                             enabled = !isFinalizing,
                             testTag = "inapp_payment_back_button"
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
-                                text = "🧪 ₹10 Live Test • ${request.gatewayKey.displayName}",
-                                fontSize = 14.sp,
+                                text = "₹10 Test • ${request.gatewayKey.displayName}",
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${request.trackId} • ${request.invoiceNo}",
-                                fontSize = 11.sp,
+                                text = "${request.trackId} • LIVE",
+                                fontSize = 10.5.sp,
                                 fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = Color(0xFF10B981),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Surface(
-                            color = Color(0xFF064E3B),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Lock,
-                                    contentDescription = "Encrypted Checkout",
-                                    tint = Color(0xFF34D399),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "₹10 LIVE",
-                                    color = Color(0xFF34D399),
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        com.oneclick.adminsync.ui.components.TopRightHomeButton(
+                            onClick = { onHome() },
+                            enabled = !isFinalizing,
+                            testTag = "inapp_payment_home_button"
+                        )
                     }
 
                     if (uiState is InAppCheckoutUiState.ActiveWebView && webViewProgress in 1..99) {

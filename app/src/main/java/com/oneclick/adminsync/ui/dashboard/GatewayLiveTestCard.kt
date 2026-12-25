@@ -231,7 +231,7 @@ fun GatewayLiveTestCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "trackId: TEST/XXXXX • OCF-INV-XXXXXX",
+                        text = "trackId: TEST/XXXXX • OCF-INV-YYYYMMDD-XXXXXX",
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

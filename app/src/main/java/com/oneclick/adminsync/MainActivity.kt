@@ -13,8 +13,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.oneclick.adminsync.auth.OperatorSessionManager
 import com.oneclick.adminsync.notifications.AdminAlertKeepAliveWorker
 import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import com.oneclick.adminsync.notifications.AdminAlertMonitorService
@@ -22,11 +25,34 @@ import com.oneclick.adminsync.notifications.AdminAlertNotifier
 import com.oneclick.adminsync.ui.dashboard.DashboardScreen
 import com.oneclick.adminsync.ui.login.LoginScreen
 import com.oneclick.adminsync.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   private var requestedTabState = mutableStateOf<String?>(null)
   private var autoStartUpdateState = mutableStateOf(false)
+  private var intentUpdateInfoState = mutableStateOf<com.oneclick.adminsync.update.AppUpdateInfo?>(null)
   private var startupErrorState = mutableStateOf<String?>(null)
+
+  private fun parseUpdateInfoFromIntent(intent: Intent?): com.oneclick.adminsync.update.AppUpdateInfo? {
+    if (intent == null) return null
+    val dlUrl = intent.getStringExtra("downloadUrl")?.trim().orEmpty()
+    val vName = intent.getStringExtra("versionName")?.trim().orEmpty()
+    val vCode = intent.getStringExtra("versionCode")?.trim()?.toIntOrNull()
+      ?: intent.getIntExtra("versionCode", 0)
+    if (dlUrl.isBlank() && vCode <= 0) return null
+    val resolvedCode = if (vCode > 0) vCode else BuildConfig.VERSION_CODE + 1
+    val resolvedName = vName.ifBlank { "v$resolvedCode" }
+    val resolvedUrl = dlUrl.ifBlank {
+      "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$resolvedName/OneClickAdmin_Sync-$resolvedName.apk"
+    }
+    return com.oneclick.adminsync.update.AppUpdateInfo(
+      buildIndex = resolvedCode,
+      versionLabel = resolvedName,
+      fileName = "OneClickAdmin_Sync-$resolvedName.apk",
+      apkUrl = resolvedUrl,
+      whatsNew = com.oneclick.adminsync.update.InAppUpdater.DEFAULT_WHATS_NEW
+    )
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -66,6 +92,7 @@ class MainActivity : ComponentActivity() {
     try {
       requestedTabState.value = intent?.getStringExtra("open_tab")
       autoStartUpdateState.value = intent?.getBooleanExtra("autoStartUpdate", false) == true
+      intentUpdateInfoState.value = parseUpdateInfoFromIntent(intent)
     } catch (_: Exception) {}
 
     setContent {
@@ -106,18 +133,40 @@ class MainActivity : ComponentActivity() {
             }
           }
         } else {
-          val prefs = remember {
-            getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
-          }
           var isLoggedIn by remember {
-            mutableStateOf(prefs.getBoolean("is_logged_in", false))
+            mutableStateOf(OperatorSessionManager.isLoggedIn(this@MainActivity))
           }
+          var sessionRevokedNotice by remember { mutableStateOf<String?>(null) }
+
+          // Real-time Single-Device Session Protection listener
+          DisposableEffect(isLoggedIn) {
+            val registration = if (isLoggedIn) {
+              OperatorSessionManager.observeSingleDeviceSession(this@MainActivity) {
+                runOnUiThread {
+                  sessionRevokedNotice = "Signed out because your account was logged in on another device."
+                  isLoggedIn = false
+                  Toast.makeText(
+                    this@MainActivity,
+                    "Signed out: Account opened on another device.",
+                    Toast.LENGTH_LONG
+                  ).show()
+                }
+              }
+            } else {
+              null
+            }
+            onDispose { registration?.remove() }
+          }
+
           val openTab by requestedTabState
           val autoUpdate by autoStartUpdateState
+          val intentUpdate by intentUpdateInfoState
 
           if (!isLoggedIn) {
             LoginScreen(
+              sessionNotice = sessionRevokedNotice,
               onLoginSuccess = {
+                sessionRevokedNotice = null
                 isLoggedIn = true
               }
             )
@@ -126,10 +175,18 @@ class MainActivity : ComponentActivity() {
               initialTab = openTab,
               onTabHandled = { requestedTabState.value = null },
               onLogout = {
-                prefs.edit().putBoolean("is_logged_in", false).remove("operator_id").apply()
+                sessionRevokedNotice = null
                 isLoggedIn = false
+                lifecycleScope.launch {
+                  OperatorSessionManager.signOutSafely(this@MainActivity)
+                }
               },
-              autoStartUpdate = autoUpdate
+              autoStartUpdate = autoUpdate,
+              intentUpdateInfo = intentUpdate,
+              onAutoStartUpdateHandled = {
+                autoStartUpdateState.value = false
+                intentUpdateInfoState.value = null
+              }
             )
           }
         }
@@ -147,6 +204,9 @@ class MainActivity : ComponentActivity() {
       }
       if (intent.getBooleanExtra("autoStartUpdate", false)) {
         autoStartUpdateState.value = true
+      }
+      parseUpdateInfoFromIntent(intent)?.let {
+        intentUpdateInfoState.value = it
       }
     } catch (_: Exception) {}
   }

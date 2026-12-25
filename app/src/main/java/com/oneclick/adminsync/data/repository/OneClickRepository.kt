@@ -856,8 +856,14 @@ class OneClickRepository(context: Context) {
                 updates["utrId"] = utrId
             }
             if (newStatus.equals("Paid", ignoreCase = true) && item.invoiceNo.isBlank()) {
-                val rand = (100000..999999).random()
-                updates["invoiceNo"] = "OCF-INV-$rand"
+                val existing = findExistingPaymentByUtrOrTxn(
+                    utr = utrId.ifBlank { item.utrId },
+                    txnid = item.id,
+                    excludeDocId = item.id
+                )
+                updates["invoiceNo"] = existing?.second?.takeIf { it.isNotBlank() }
+                    ?: generateUniqueInvoiceNo(excludeDocId = item.id)
+                updates["receiptNo"] = updates["invoiceNo"] as String
             }
             db.collection(item.collection).document(item.id)
                 .update(updates)
@@ -1049,14 +1055,95 @@ class OneClickRepository(context: Context) {
         }
     }
 
+    private suspend fun findExistingPaymentByUtrOrTxn(
+        utr: String,
+        txnid: String = "",
+        excludeDocId: String = ""
+    ): Pair<String, String>? {
+        val candidates = listOf(utr.trim(), txnid.trim()).filter { it.isNotBlank() }.distinct()
+        val fields = listOf("utr", "utrId", "bankUtr", "txnid")
+        for (value in candidates) {
+            for (field in fields) {
+                val snap = try {
+                    db.collection("payments")
+                        .whereEqualTo(field, value)
+                        .limit(3)
+                        .get()
+                        .await()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                for (doc in snap.documents) {
+                    if (excludeDocId.isNotBlank() && doc.id == excludeDocId) continue
+                    val inv = doc.getString("invoiceNo")?.takeIf { it.isNotBlank() }
+                        ?: doc.getString("receiptNo")?.takeIf { it.isNotBlank() }
+                        ?: ""
+                    return doc.id to inv
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun isInvoiceNoTaken(invoiceNo: String, excludeDocId: String = ""): Boolean {
+        if (invoiceNo.isBlank()) return true
+        for (field in listOf("invoiceNo", "receiptNo")) {
+            val snap = try {
+                db.collection("payments")
+                    .whereEqualTo(field, invoiceNo)
+                    .limit(3)
+                    .get()
+                    .await()
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (snap.documents.any { excludeDocId.isBlank() || it.id != excludeDocId }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    suspend fun generateUniqueInvoiceNo(
+        preferred: String = "",
+        excludeDocId: String = ""
+    ): String {
+        val cleaned = preferred.trim().uppercase(Locale.ROOT)
+        if (Regex("^OCF-INV-\\d{8}-\\d{6}$").matches(cleaned) && !isInvoiceNoTaken(cleaned, excludeDocId)) {
+            return cleaned
+        }
+        repeat(10) {
+            val candidate = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
+            if (!isInvoiceNoTaken(candidate, excludeDocId)) {
+                return candidate
+            }
+        }
+        return com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
+    }
+
     suspend fun addTransaction(item: TransactionItem): Result<TransactionItem> {
         return try {
-            val invoiceNumber = item.invoiceNo.ifBlank {
-                "OCF-${System.currentTimeMillis().toString().takeLast(6)}"
-            }
-            val refId = item.utrId.ifBlank {
+            val refId = item.utrId.trim().ifBlank {
                 "${item.paymentMethod.uppercase().replace(" ", "")}-${System.currentTimeMillis().toString().takeLast(6)}"
             }
+            // Prevent duplicate invoices if this UTR was already recorded in Firestore payments
+            val existingMatch = if (item.collection == "payments" && item.utrId.isNotBlank()) {
+                findExistingPaymentByUtrOrTxn(utr = item.utrId)
+            } else null
+            if (existingMatch != null) {
+                val (existingId, existingInv) = existingMatch
+                val reusedInv = existingInv.ifBlank { generateUniqueInvoiceNo(excludeDocId = existingId) }
+                return Result.success(
+                    item.copy(
+                        id = existingId,
+                        invoiceNo = reusedInv,
+                        utrId = refId,
+                        speedOrValidity = item.displayValidity
+                    )
+                )
+            }
+
+            val invoiceNumber = generateUniqueInvoiceNo(preferred = item.invoiceNo)
             val payload = hashMapOf<String, Any>(
                 "invoiceNo" to invoiceNumber,
                 "receiptNo" to invoiceNumber,
@@ -2516,6 +2603,23 @@ class OneClickRepository(context: Context) {
         return try {
             val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
             val finalUtr = utr.trim().ifBlank { txnid }
+            val existingMatch = findExistingPaymentByUtrOrTxn(
+                utr = finalUtr,
+                txnid = txnid,
+                excludeDocId = txnid
+            )
+            val targetDocId = existingMatch?.first ?: txnid
+            val existingSelfInv = try {
+                db.collection("payments").document(targetDocId).get().await()
+                    .getString("invoiceNo").orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val finalInvoiceNo = when {
+                !existingMatch?.second.isNullOrBlank() -> existingMatch!!.second
+                existingSelfInv.matches(Regex("^OCF-INV-\\d{8}-\\d{6}$")) -> existingSelfInv
+                else -> generateUniqueInvoiceNo(preferred = invoiceNo, excludeDocId = targetDocId)
+            }
             val updatePayload = hashMapOf<String, Any>(
                 "status" to status,
                 "paymentStatus" to status,
@@ -2525,8 +2629,8 @@ class OneClickRepository(context: Context) {
                 "gateway" to gatewayDisplay,
                 "paymentMethod" to gatewayDisplay,
                 "paymentMode" to gatewayDisplay,
-                "invoiceNo" to invoiceNo,
-                "receiptNo" to invoiceNo,
+                "invoiceNo" to finalInvoiceNo,
+                "receiptNo" to finalInvoiceNo,
                 "trackId" to trackId,
                 "isTest" to true,
                 "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
@@ -2536,7 +2640,7 @@ class OneClickRepository(context: Context) {
                 "description" to (note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            db.collection("payments").document(txnid)
+            db.collection("payments").document(targetDocId)
                 .set(updatePayload, SetOptions.merge())
                 .await()
 
@@ -2556,8 +2660,8 @@ class OneClickRepository(context: Context) {
                 "utr" to finalUtr,
                 "utrId" to finalUtr,
                 "trackId" to trackId,
-                "invoiceNo" to invoiceNo,
-                "txnid" to txnid,
+                "invoiceNo" to finalInvoiceNo,
+                "txnid" to targetDocId,
                 "amount" to 10.0,
                 "userId" to "roshandemo",
                 "customerName" to "ROSHAN UPADHYAY",
@@ -2566,7 +2670,7 @@ class OneClickRepository(context: Context) {
                 "action" to actionName,
                 "intent" to "Gateway Test ₹10",
                 "fieldName" to "$gatewayDisplay Live Test ₹10",
-                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $invoiceNo",
+                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $finalInvoiceNo",
                 "isTyping" to false,
                 "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
@@ -2575,7 +2679,7 @@ class OneClickRepository(context: Context) {
 
             Result.success(
                 TransactionItem(
-                    id = txnid,
+                    id = targetDocId,
                     collection = "payments",
                     customerName = "ROSHAN UPADHYAY",
                     mobileNumber = "7208749934",
@@ -2588,7 +2692,7 @@ class OneClickRepository(context: Context) {
                     amount = 10.0,
                     paymentMethod = gatewayDisplay,
                     utrId = finalUtr,
-                    invoiceNo = invoiceNo,
+                    invoiceNo = finalInvoiceNo,
                     timestamp = Timestamp.now(),
                     status = status,
                     paymentStatus = status,

@@ -94,13 +94,15 @@ fun DashboardScreen(
     initialTab: String? = null,
     onTabHandled: () -> Unit = {},
     onLogout: () -> Unit,
-    autoStartUpdate: Boolean = false
+    autoStartUpdate: Boolean = false,
+    intentUpdateInfo: AppUpdateInfo? = null,
+    onAutoStartUpdateHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
     val scope = rememberCoroutineScope()
 
-    var activeSection by remember { mutableStateOf("payments") } // "payments", "customers", "requests"
+    var activeSection by remember { mutableStateOf("home") } // "home", "payments", "live_test", "customers", "requests", "logs", "push_poster"
     var transactions by remember { mutableStateOf<List<TransactionItem>>(emptyList()) }
     var customerEntries by remember { mutableStateOf<List<UnifiedCustomerEntry>>(emptyList()) }
     var serviceRequests by remember { mutableStateOf<List<ServiceRequestItem>>(emptyList()) }
@@ -185,7 +187,7 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs") {
+        if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster") {
             activeSection = initialTab
             onTabHandled()
         }
@@ -233,11 +235,17 @@ fun DashboardScreen(
                         ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
                         ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
 
+                    val whatsNewList = (data["whatsNew"] as? List<*>)
+                        ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: InAppUpdater.DEFAULT_WHATS_NEW
+
                     val info = AppUpdateInfo(
                         buildIndex = remoteCode,
                         versionLabel = versionName,
                         fileName = "OneClickAdmin_Sync-$versionName.apk",
-                        apkUrl = apkUrl
+                        apkUrl = apkUrl,
+                        whatsNew = whatsNewList
                     )
                     val isDifferentVersion = availableUpdate?.buildIndex != info.buildIndex
                     availableUpdate = info
@@ -254,8 +262,25 @@ fun DashboardScreen(
         } catch (_: Exception) {}
     }
 
+    LaunchedEffect(intentUpdateInfo) {
+        if (intentUpdateInfo != null && intentUpdateInfo.buildIndex > BuildConfig.VERSION_CODE) {
+            val isDifferentVersion = availableUpdate?.buildIndex != intentUpdateInfo.buildIndex
+            availableUpdate = intentUpdateInfo
+            isUpToDate = false
+            updateErrorText = null
+            if (isDifferentVersion) {
+                downloadedApkFile = null
+                downloadProgress = 0
+                needsInstallPermissionHint = false
+            }
+            showUpdateDialog = true
+        }
+    }
+
     LaunchedEffect(autoStartUpdate, availableUpdate) {
-        if (autoStartUpdate && availableUpdate != null && !isDownloadingUpdate && downloadedApkFile == null) {
+        val targetUpdate = availableUpdate ?: intentUpdateInfo
+        if (autoStartUpdate && targetUpdate != null && !isDownloadingUpdate && downloadedApkFile == null) {
+            availableUpdate = targetUpdate
             showUpdateDialog = true
             isDownloadingUpdate = true
             updateErrorText = null
@@ -263,16 +288,17 @@ fun DashboardScreen(
             needsInstallPermissionHint = false
             downloadProgress = 0
             downloadStatusText = "Starting..."
+            onAutoStartUpdateHandled()
             scope.launch {
                 val result = InAppUpdater.downloadUpdateApk(
                     context = context,
-                    updateInfo = availableUpdate!!,
+                    updateInfo = targetUpdate,
                     onProgress = { pct, bytesRead, totalBytes ->
                         downloadProgress = pct
                         val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
                         downloadStatusText = if (totalBytes > 0) {
                             val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
-                            "$mbRead / $mbTotal MB"
+                            "$mbRead MB / $mbTotal MB"
                         } else {
                             "$mbRead MB"
                         }
@@ -284,6 +310,17 @@ fun DashboardScreen(
                         downloadProgress = 100
                         downloadedApkFile = apkFile
                         updateErrorText = null
+                        if (apkFile.length() > 5_000_000L) {
+                            val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
+                            autoInstall.fold(
+                                onSuccess = { launched ->
+                                    needsInstallPermissionHint = !launched
+                                },
+                                onFailure = { err ->
+                                    updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                                }
+                            )
+                        }
                     },
                     onFailure = { err ->
                         updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
@@ -529,6 +566,7 @@ fun DashboardScreen(
                 item.technicianName.contains(searchQuery, ignoreCase = true) ||
                 item.trackId.contains(searchQuery, ignoreCase = true) ||
                 item.invoiceNo.contains(searchQuery, ignoreCase = true) ||
+                item.displayInvoiceNo.contains(searchQuery, ignoreCase = true) ||
                 item.gateway.contains(searchQuery, ignoreCase = true) ||
                 item.sourceBadgeLabel.contains(searchQuery, ignoreCase = true)
 
@@ -559,6 +597,10 @@ fun DashboardScreen(
             isSynced = paymentGatewaysSynced,
             updatingKeys = updatingGatewayKeys,
             onBack = { showGatewayManager = false },
+            onHome = {
+                showGatewayManager = false
+                activeSection = "home"
+            },
             onToggleGateway = { key, enabled ->
                 val prev = paymentGatewaysConfig
                 paymentGatewaysConfig = paymentGatewaysConfig.withGateway(key, enabled)
@@ -669,6 +711,10 @@ fun DashboardScreen(
             notices = notices,
             knownUserIds = knownUserIds,
             onBack = { showNoticeCreator = false },
+            onHome = {
+                showNoticeCreator = false
+                activeSection = "home"
+            },
             onPublishNotice = { targetUserId, area, type, titleEn, titleMr, messageEn, messageMr, attachmentUri, onUploadProgress ->
                 repository.publishBilingualNotice(
                     targetUserId = targetUserId,
@@ -716,6 +762,10 @@ fun DashboardScreen(
                         Toast.LENGTH_SHORT
                     ).show()
                 }
+            },
+            onHome = {
+                activeGatewayTestRequest = null
+                activeSection = "home"
             }
         )
         return
@@ -727,6 +777,10 @@ fun DashboardScreen(
             customerEntries = customerEntries,
             transactions = transactions,
             onBack = { showDocumentVault = false },
+            onHome = {
+                showDocumentVault = false
+                activeSection = "home"
+            },
             onOpenInvoice = { txn -> previewInvoiceItem = txn },
             onUploadDocument = { uid, name, mobile, docType, uri ->
                 repository.uploadCustomerDocument(
@@ -743,14 +797,19 @@ fun DashboardScreen(
         if (previewInvoiceItem != null) {
             InvoicePreviewDialog(
                 item = previewInvoiceItem!!,
-                onDismiss = { previewInvoiceItem = null }
+                onDismiss = { previewInvoiceItem = null },
+                onHome = {
+                    previewInvoiceItem = null
+                    showDocumentVault = false
+                    activeSection = "home"
+                }
             )
         }
         return
     }
 
-    BackHandler(enabled = activeSection != "payments") {
-        activeSection = "payments"
+    BackHandler(enabled = activeSection != "home") {
+        activeSection = "home"
     }
 
     Scaffold(
@@ -951,30 +1010,47 @@ fun DashboardScreen(
                 .padding(padding)
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            AnimatedVisibility(visible = activeSection != "payments") {
+            AnimatedVisibility(visible = activeSection != "home") {
                 val (subTitle, subSubtitle, backTag) = when (activeSection) {
+                    "payments" -> Triple(
+                        "Payments",
+                        "Paid, In Process, Failed & Unpaid",
+                        "payments_back_button"
+                    )
+                    "live_test" -> Triple(
+                        "₹10 Live Test",
+                        "Test Gateway & Real Bill",
+                        "live_test_back_button"
+                    )
+                    "push_poster" -> Triple(
+                        "Push & Poster",
+                        "Alerts, File/APK & Banner",
+                        "push_poster_back_button"
+                    )
                     "logs" -> Triple(
-                        "Live Customer Logs",
-                        "Real-time typing & action telemetry",
+                        "Master Logs",
+                        "Bookings, Renewals & Typing",
                         "logs_back_button"
                     )
                     "customers" -> Triple(
-                        "All Customers & Leads",
-                        "Website & OneClick Fiber entries",
+                        "Customers & Leads",
+                        "New Leads & Renewal Requests",
                         "customers_back_button"
                     )
                     "requests" -> Triple(
-                        "Requests & Activity",
-                        "Support tickets & service requests",
+                        "Requests & Tickets",
+                        "Support & Service Requests",
                         "requests_back_button"
                     )
-                    else -> Triple("Dashboard", null, "section_back_button")
+                    else -> Triple("Home", null, "section_back_button")
                 }
                 SubSectionBackHeader(
                     title = subTitle,
                     subtitle = subSubtitle,
-                    onBack = { activeSection = "payments" },
-                    testTag = backTag
+                    onBack = { activeSection = "home" },
+                    onHome = { activeSection = "home" },
+                    testTag = backTag,
+                    homeTestTag = "${activeSection}_home_button"
                 )
             }
 
@@ -1022,7 +1098,8 @@ fun DashboardScreen(
                 }
             }
 
-            // Primary Section Switcher Tabs (4-tab mobile-fit bar including Live Logs)
+            // Primary Section Switcher Tabs (only shown when navigating between data tabs, hidden on compact Home)
+            if (activeSection == "customers" || activeSection == "requests" || activeSection == "logs") {
             item(key = "section_tabs") {
                 val pendingLeadsCount = customerEntries.count { !it.isPaid }
                 Row(
@@ -1249,8 +1326,255 @@ fun DashboardScreen(
                     }
                 }
             }
+            }
 
-            if (activeSection == "logs") {
+            if (activeSection == "home") {
+                item(key = "compact_home_dashboard") {
+                    val activeNoticesCount = remember(notices) { notices.count { it.active } }
+                    val totalKycDocs = remember(customerDocuments, customerEntries) {
+                        customerDocuments.size + customerEntries.count { it.kycDocumentUrl.isNotBlank() }
+                    }
+                    CompactHomeDashboardContent(
+                        todayTotal = todayTotal,
+                        monthTotal = monthTotal,
+                        customersCount = customerEntries.size,
+                        logsCount = customerLogs.size,
+                        pendingPaymentsCount = inProcessCount + failedCount + unpaidCount,
+                        pendingRequestsCount = pendingServiceRequestsCount,
+                        docsCount = totalKycDocs,
+                        activeNoticesCount = activeNoticesCount,
+                        onOpenPayments = { activeSection = "payments" },
+                        onOpenLiveTest = { activeSection = "live_test" },
+                        onOpenDocVault = { showDocumentVault = true },
+                        onOpenMasterLogs = { activeSection = "logs" },
+                        onOpenPushAndPoster = { activeSection = "push_poster" },
+                        onOpenGateways = { showGatewayManager = true },
+                        onOpenExtraBill = { showCustomBillDialog = true },
+                        onOpenCustomers = { activeSection = "customers" },
+                        onOpenRequests = { activeSection = "requests" },
+                        onCheckUpdate = { triggerUpdateCheck(true) },
+                        onTestAlert = {
+                            AdminAlertNotifier.triggerSoundVibrationAndWake(context)
+                            AdminAlertNotifier.notifyFcmAlert(
+                                context = context,
+                                data = mapOf(
+                                    "title" to "🔔 Test Alert • Sound & Vibration",
+                                    "body" to "Urgent lock-screen alert test matching live payment & booking push.",
+                                    "trackId" to "TEST/99999",
+                                    "amount" to "999",
+                                    "customerName" to "Test Customer",
+                                    "paymentMethod" to "PhonePe UPI"
+                                )
+                            )
+                            Toast.makeText(context, "Test Alert triggered! Check sound, vibration & lock screen.", Toast.LENGTH_LONG).show()
+                        },
+                        isCheckingUpdate = isCheckingUpdate,
+                        hasUpdateAvailable = availableUpdate != null,
+                        availableUpdateLabel = availableUpdate?.versionLabel
+                    )
+                }
+            } else if (activeSection == "live_test") {
+                item(key = "live_test_screen_card") {
+                    GatewayLiveTestCard(
+                        config = paymentGatewaysConfig,
+                        isSynced = paymentGatewaysSynced,
+                        selectedGateway = selectedTestGateway,
+                        onSelectGateway = { selectedTestGateway = it },
+                        onStartLiveTest = { gw ->
+                            val randTrack = (10000..99999).random()
+                            val randTxn = "OCTST${System.currentTimeMillis()}${(100..999).random()}"
+                            activeGatewayTestRequest = GatewayTestLaunchRequest(
+                                gatewayKey = gw,
+                                txnid = randTxn,
+                                trackId = "TEST/$randTrack",
+                                invoiceNo = InvoicePdfHelper.generateCandidateInvoiceNo()
+                            )
+                        }
+                    )
+                }
+            } else if (activeSection == "push_poster") {
+                item(key = "push_notice_creator_entry") {
+                    val activeCount = remember(notices) { notices.count { it.active } }
+                    BilingualNoticeCreatorButton(
+                        activeNoticesCount = activeCount,
+                        onClick = { showNoticeCreator = true }
+                    )
+                }
+                item(key = "push_promo_poster_manager_entry") {
+                    PromoPosterBannerManagerCard(
+                        config = promoBannerConfig,
+                        isSynced = promoBannerSynced,
+                        isUploading = isUploadingPromoBanner,
+                        uploadProgress = promoBannerUploadProgress,
+                        isUpdatingVisibility = isUpdatingPromoBannerVisibility,
+                        isResetting = isResettingPromoBanner,
+                        errorMessage = promoBannerError,
+                        onDismissError = { promoBannerError = null },
+                        onPickImage = { uri ->
+                            promoBannerError = null
+                            isUploadingPromoBanner = true
+                            promoBannerUploadProgress = 0
+                            val previousPath = promoBannerConfig.storagePath
+                            val keepEnabled = promoBannerConfig.enabled
+                            scope.launch {
+                                val result = repository.uploadPromoBanner(
+                                    context = context,
+                                    sourceUri = uri,
+                                    currentEnabled = keepEnabled,
+                                    previousStoragePath = previousPath,
+                                    onProgress = { pct -> promoBannerUploadProgress = pct }
+                                )
+                                isUploadingPromoBanner = false
+                                result.fold(
+                                    onSuccess = { updated ->
+                                        promoBannerConfig = updated
+                                        Toast.makeText(
+                                            context,
+                                            "Promo poster uploaded & synced live to Web & App!",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        val msg = err.localizedMessage ?: "Failed to upload promo poster."
+                                        promoBannerError = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        },
+                        onToggleVisibility = { newEnabled ->
+                            promoBannerError = null
+                            val prev = promoBannerConfig
+                            promoBannerConfig = prev.copy(enabled = newEnabled)
+                            isUpdatingPromoBannerVisibility = true
+                            scope.launch {
+                                val result = repository.updatePromoBannerVisibility(newEnabled)
+                                isUpdatingPromoBannerVisibility = false
+                                result.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            if (newEnabled) {
+                                                "Promo banner turned ON across Web & App"
+                                            } else {
+                                                "Promo banner hidden across Web & App"
+                                            },
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        promoBannerConfig = prev
+                                        val msg = err.localizedMessage ?: "Failed to update visibility."
+                                        promoBannerError = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        },
+                        onResetToDefault = {
+                            promoBannerError = null
+                            isResettingPromoBanner = true
+                            val previousPath = promoBannerConfig.storagePath
+                            scope.launch {
+                                val result = repository.resetPromoBannerToDefault(previousPath)
+                                isResettingPromoBanner = false
+                                result.fold(
+                                    onSuccess = {
+                                        promoBannerConfig = promoBannerConfig.copy(
+                                            enabled = true,
+                                            imageUrl = "",
+                                            storagePath = "",
+                                            isDefault = true,
+                                            fileName = ""
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "Promo banner reset to default poster!",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        val msg = err.localizedMessage ?: "Failed to reset promo poster."
+                                        promoBannerError = msg
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+                item(key = "push_test_alert_button_entry") {
+                    Surface(
+                        onClick = {
+                            AdminAlertNotifier.triggerSoundVibrationAndWake(context)
+                            AdminAlertNotifier.notifyFcmAlert(
+                                context = context,
+                                data = mapOf(
+                                    "title" to "🔔 Test Alert • Sound & Vibration",
+                                    "body" to "This is a test urgent lock-screen alert matching renewal & booking push notifications.",
+                                    "trackId" to "TEST/99999",
+                                    "amount" to "999",
+                                    "customerName" to "Test Customer",
+                                    "paymentMethod" to "PhonePe UPI"
+                                )
+                            )
+                            Toast.makeText(context, "Test Alert triggered! Check sound, vibration & lock screen.", Toast.LENGTH_LONG).show()
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        tonalElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 60.dp)
+                            .testTag("test_alert_sound_button")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiary,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(42.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🔔 Test Alert Sound & Vibration",
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Test ringtone, vibration & lock-screen pop-up",
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "Test Alert",
+                                tint = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
+                    }
+                }
+            } else if (activeSection == "logs") {
                 item(key = "logs_search_bar") {
                     OutlinedTextField(
                         value = searchQuery,
@@ -1424,311 +1748,35 @@ fun DashboardScreen(
                     }
                 )
             } else {
-            // Summary Cards Grid (2x2 Mobile-Fit)
+            // Compact Payments Action Row (Create Extra Bill + Add UTR)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SummaryCard(
-                            title = "Today Collection",
-                            value = "₹${String.format(Locale.US, "%,.0f", todayTotal)}",
-                            icon = Icons.Default.Today,
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SummaryCard(
-                            title = "This Month",
-                            value = "₹${String.format(Locale.US, "%,.0f", monthTotal)}",
-                            icon = Icons.Default.DateRange,
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SummaryCard(
-                            title = "Pending UTR",
-                            value = "$pendingCount",
-                            icon = Icons.Default.PendingActions,
-                            containerColor = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                        SummaryCard(
-                            title = "Verified Txns",
-                            value = "$successfulCount",
-                            icon = Icons.Default.CheckCircle,
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Button(
-                            onClick = { showCustomBillDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1.35f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("create_extra_bill_button")
-                        ) {
-                            Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Create Extra Bill", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = { showAddDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("add_payment_button")
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Add UTR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
-                    }
-                }
-            }
-
-            // Standalone Payment Gateway & Mode Manager Button
-            item(key = "payment_gateway_manager_entry") {
-                PaymentGatewayManagerButton(
-                    config = paymentGatewaysConfig,
-                    isSynced = paymentGatewaysSynced,
-                    onClick = { showGatewayManager = true }
-                )
-            }
-
-            // Dedicated ₹10 Payment Gateway Live Test Card
-            item(key = "gateway_live_test_card") {
-                GatewayLiveTestCard(
-                    config = paymentGatewaysConfig,
-                    isSynced = paymentGatewaysSynced,
-                    selectedGateway = selectedTestGateway,
-                    onSelectGateway = { selectedTestGateway = it },
-                    onStartLiveTest = { gw ->
-                        val randTrack = (10000..99999).random()
-                        val randInv = System.currentTimeMillis().toString().takeLast(6)
-                        val randTxn = "OCTST${System.currentTimeMillis()}${(100..999).random()}"
-                        activeGatewayTestRequest = GatewayTestLaunchRequest(
-                            gatewayKey = gw,
-                            txnid = randTxn,
-                            trackId = "TEST/$randTrack",
-                            invoiceNo = "OCF-INV-$randInv"
-                        )
-                    }
-                )
-            }
-
-            // Standalone Bilingual Alert / Plan Offer Pop-Up Creator Button
-            item(key = "bilingual_notice_creator_entry") {
-                val activeCount = remember(notices) { notices.count { it.active } }
-                BilingualNoticeCreatorButton(
-                    activeNoticesCount = activeCount,
-                    onClick = { showNoticeCreator = true }
-                )
-            }
-
-            // Standalone Customer Document Vault & All-Payment Sync Button
-            item(key = "customer_document_vault_entry") {
-                val nonTicketTxns = remember(transactions) { transactions.count { !it.isTicket } }
-                val totalKycDocs = remember(customerDocuments, customerEntries) {
-                    customerDocuments.size + customerEntries.count { it.kycDocumentUrl.isNotBlank() }
-                }
-                CustomerDocumentVaultButton(
-                    documentCount = totalKycDocs,
-                    syncedPaymentCount = nonTicketTxns,
-                    onClick = { showDocumentVault = true }
-                )
-            }
-
-            // Promo Poster Banner Manager Card (app_config/promo_banners + Storage promo_banners/)
-            item(key = "promo_poster_banner_manager_entry") {
-                PromoPosterBannerManagerCard(
-                    config = promoBannerConfig,
-                    isSynced = promoBannerSynced,
-                    isUploading = isUploadingPromoBanner,
-                    uploadProgress = promoBannerUploadProgress,
-                    isUpdatingVisibility = isUpdatingPromoBannerVisibility,
-                    isResetting = isResettingPromoBanner,
-                    errorMessage = promoBannerError,
-                    onDismissError = { promoBannerError = null },
-                    onPickImage = { uri ->
-                        promoBannerError = null
-                        isUploadingPromoBanner = true
-                        promoBannerUploadProgress = 0
-                        val previousPath = promoBannerConfig.storagePath
-                        val keepEnabled = promoBannerConfig.enabled
-                        scope.launch {
-                            val result = repository.uploadPromoBanner(
-                                context = context,
-                                sourceUri = uri,
-                                currentEnabled = keepEnabled,
-                                previousStoragePath = previousPath,
-                                onProgress = { pct -> promoBannerUploadProgress = pct }
-                            )
-                            isUploadingPromoBanner = false
-                            result.fold(
-                                onSuccess = { updated ->
-                                    promoBannerConfig = updated
-                                    Toast.makeText(
-                                        context,
-                                        "Promo poster uploaded & synced live to Web & App!",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                },
-                                onFailure = { err ->
-                                    val msg = err.localizedMessage ?: "Failed to upload promo poster."
-                                    promoBannerError = msg
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            )
-                        }
-                    },
-                    onToggleVisibility = { newEnabled ->
-                        promoBannerError = null
-                        val prev = promoBannerConfig
-                        promoBannerConfig = prev.copy(enabled = newEnabled)
-                        isUpdatingPromoBannerVisibility = true
-                        scope.launch {
-                            val result = repository.updatePromoBannerVisibility(newEnabled)
-                            isUpdatingPromoBannerVisibility = false
-                            result.fold(
-                                onSuccess = {
-                                    Toast.makeText(
-                                        context,
-                                        if (newEnabled) {
-                                            "Promo banner turned ON across Web & App"
-                                        } else {
-                                            "Promo banner hidden across Web & App"
-                                        },
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                },
-                                onFailure = { err ->
-                                    promoBannerConfig = prev
-                                    val msg = err.localizedMessage ?: "Failed to update visibility."
-                                    promoBannerError = msg
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            )
-                        }
-                    },
-                    onResetToDefault = {
-                        promoBannerError = null
-                        isResettingPromoBanner = true
-                        val previousPath = promoBannerConfig.storagePath
-                        scope.launch {
-                            val result = repository.resetPromoBannerToDefault(previousPath)
-                            isResettingPromoBanner = false
-                            result.fold(
-                                onSuccess = {
-                                    promoBannerConfig = promoBannerConfig.copy(
-                                        enabled = true,
-                                        imageUrl = "",
-                                        storagePath = "",
-                                        isDefault = true,
-                                        fileName = ""
-                                    )
-                                    Toast.makeText(
-                                        context,
-                                        "Promo banner reset to default poster!",
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                },
-                                onFailure = { err ->
-                                    val msg = err.localizedMessage ?: "Failed to reset promo poster."
-                                    promoBannerError = msg
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            )
-                        }
-                    }
-                )
-            }
-
-            // Standalone Test Alert Sound & Vibration Button
-            item(key = "test_alert_button_entry") {
-                Surface(
-                    onClick = {
-                        AdminAlertNotifier.triggerSoundVibrationAndWake(context)
-                        AdminAlertNotifier.notifyFcmAlert(
-                            context = context,
-                            data = mapOf(
-                                "title" to "🔔 Test Alert • Sound & Vibration",
-                                "body" to "This is a test urgent lock-screen alert matching renewal & booking push notifications.",
-                                "trackId" to "TEST/99999",
-                                "amount" to "999",
-                                "customerName" to "Test Customer",
-                                "paymentMethod" to "PhonePe UPI"
-                            )
-                        )
-                        Toast.makeText(context, "Test Alert triggered! Check sound, vibration & lock screen.", Toast.LENGTH_LONG).show()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    tonalElevation = 2.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 64.dp)
-                        .testTag("test_alert_sound_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
+                    Button(
+                        onClick = { showCustomBillDialog = true },
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .weight(1.35f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("create_extra_bill_button")
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiary,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onTertiary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "🔔 Test Alert Sound & Vibration",
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Test ringtone, heavy vibration & lock-screen pop-up instantly",
-                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Test Alert",
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
+                        Text("Create Extra Bill", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showAddDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("add_payment_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add UTR", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
@@ -1740,7 +1788,7 @@ fun DashboardScreen(
                     onValueChange = { searchQuery = it },
                     placeholder = {
                         Text(
-                            "Search Name, Mobile, UTR, User ID...",
+                            "Search Name, Mobile, Invoice, UTR, User ID...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1982,7 +2030,11 @@ fun DashboardScreen(
     if (previewInvoiceItem != null) {
         InvoicePreviewDialog(
             item = previewInvoiceItem!!,
-            onDismiss = { previewInvoiceItem = null }
+            onDismiss = { previewInvoiceItem = null },
+            onHome = {
+                previewInvoiceItem = null
+                activeSection = "home"
+            }
         )
     }
 
@@ -2162,7 +2214,7 @@ fun DashboardScreen(
                             val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
                             downloadStatusText = if (totalBytes > 0) {
                                 val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
-                                "$mbRead / $mbTotal MB"
+                                "$mbRead MB / $mbTotal MB"
                             } else {
                                 "$mbRead MB"
                             }
@@ -2174,6 +2226,24 @@ fun DashboardScreen(
                             downloadProgress = 100
                             downloadedApkFile = apkFile
                             updateErrorText = null
+                            if (apkFile.length() > 5_000_000L) {
+                                val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
+                                autoInstall.fold(
+                                    onSuccess = { launched ->
+                                        needsInstallPermissionHint = !launched
+                                        if (!launched) {
+                                            Toast.makeText(
+                                                context,
+                                                "Allow 'Install unknown apps', then return and tap Install Now.",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    },
+                                    onFailure = { err ->
+                                        updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                                    }
+                                )
+                            }
                         },
                         onFailure = { err ->
                             updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
