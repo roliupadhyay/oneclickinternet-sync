@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -105,7 +107,7 @@ fun LazyListScope.allCustomersAndEntriesItems(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(filters) { tab ->
+            items(filters, key = { it }) { tab ->
                 val isSelected = entryFilter == tab
                 FilterChip(
                     selected = isSelected,
@@ -426,7 +428,7 @@ private fun UnifiedCustomerEntryCard(
                                     .testTag("view_doc_btn_${entry.id}")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                     contentDescription = "View Document",
                                     modifier = Modifier.size(15.dp)
                                 )
@@ -499,7 +501,7 @@ private fun UnifiedCustomerEntryCard(
                         .testTag("whatsapp_btn_${entry.id}")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Chat,
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
                         contentDescription = "WhatsApp",
                         modifier = Modifier.size(16.dp)
                     )

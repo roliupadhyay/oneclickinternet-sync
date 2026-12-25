@@ -41,8 +41,14 @@ import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToLong
 import kotlin.math.sin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 object InvoicePdfHelper {
+    private val pdfIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // Strictly Standard A4 Size: 595 x 842 points (210mm x 297mm at 72 DPI)
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842
@@ -85,15 +91,17 @@ object InvoicePdfHelper {
     const val COMPANY_FOOTER_LINE2 = "Web: www.oneclickinternetbroadbandservices.com"
     const val COMPANY_URL = "https://oneclickinternetbroadbandservices.com"
 
+    private val indianLocale: Locale = Locale.Builder().setLanguage("en").setRegion("IN").build()
+
     fun formatInr(amount: Double): String {
-        val formatter = NumberFormat.getNumberInstance(Locale("en", "IN"))
+        val formatter = NumberFormat.getNumberInstance(indianLocale)
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         return "₹${formatter.format(amount)}"
     }
 
     fun formatPlainAmount(amount: Double): String {
-        val formatter = NumberFormat.getNumberInstance(Locale("en", "IN"))
+        val formatter = NumberFormat.getNumberInstance(indianLocale)
         formatter.minimumFractionDigits = 2
         formatter.maximumFractionDigits = 2
         return formatter.format(amount)
@@ -241,9 +249,14 @@ object InvoicePdfHelper {
         return parts.joinToString(" ").trim()
     }
 
+    suspend fun generateInvoicePdfAsync(context: Context, item: TransactionItem): Result<File> =
+        withContext(Dispatchers.IO) {
+            generateInvoicePdf(context.applicationContext, item)
+        }
+
     fun generateInvoicePdf(context: Context, item: TransactionItem): Result<File> {
+        val document = PdfDocument()
         return try {
-            val document = PdfDocument()
             val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, 1).create()
             val page = document.startPage(pageInfo)
             drawCorporateA4Invoice(context, page.canvas, item)
@@ -253,10 +266,13 @@ object InvoicePdfHelper {
             val safeInv = item.displayInvoiceNo.replace(Regex("[^A-Za-z0-9_-]"), "_")
             val file = File(dir, "OneClick_Invoice_${safeInv}.pdf")
             FileOutputStream(file).use { out -> document.writeTo(out) }
-            document.close()
             Result.success(file)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            try {
+                document.close()
+            } catch (_: Exception) {}
         }
     }
 
@@ -1387,13 +1403,29 @@ object InvoicePdfHelper {
         }
     }
 
+    suspend fun generateSummaryPdfAsync(
+        context: Context,
+        transactions: List<TransactionItem>,
+        filterLabel: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        generateSummaryPdf(context.applicationContext, transactions, filterLabel)
+    }
+
+    suspend fun downloadPdfToDeviceAsync(
+        context: Context,
+        pdfFile: File,
+        displayName: String = pdfFile.name
+    ): Result<String> = withContext(Dispatchers.IO) {
+        downloadPdfToDevice(context.applicationContext, pdfFile, displayName)
+    }
+
     fun generateSummaryPdf(
         context: Context,
         transactions: List<TransactionItem>,
         filterLabel: String
     ): Result<File> {
+        val document = PdfDocument()
         return try {
-            val document = PdfDocument()
             val rowsPerPage = 24
             val chunks = if (transactions.isEmpty()) listOf(emptyList()) else transactions.chunked(rowsPerPage)
 
@@ -1478,10 +1510,13 @@ object InvoicePdfHelper {
             val dir = File(context.cacheDir, "invoices").apply { mkdirs() }
             val file = File(dir, "OneClick_Summary_${filterLabel.replace(" ", "_")}.pdf")
             FileOutputStream(file).use { out -> document.writeTo(out) }
-            document.close()
             Result.success(file)
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            try {
+                document.close()
+            } catch (_: Exception) {}
         }
     }
 
@@ -1514,60 +1549,73 @@ object InvoicePdfHelper {
     }
 
     fun printInvoicePdf(context: Context, item: TransactionItem) {
-        val pdfResult = generateInvoicePdf(context, item)
-        pdfResult.onFailure {
-            Toast.makeText(context, "Print failed: ${it.message}", Toast.LENGTH_SHORT).show()
-            return
+        pdfIoScope.launch {
+            printInvoicePdfAsync(context, item)
         }
-        val file = pdfResult.getOrNull() ?: return
-        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
-        if (printManager == null) {
-            Toast.makeText(context, "Print service unavailable on this device", Toast.LENGTH_SHORT).show()
-            return
-        }
-        val jobName = "OneClick_Invoice_${item.displayInvoiceNo}"
-        val adapter = object : PrintDocumentAdapter() {
-            override fun onLayout(
-                oldAttributes: PrintAttributes?,
-                newAttributes: PrintAttributes?,
-                cancellationSignal: CancellationSignal?,
-                callback: LayoutResultCallback,
-                extras: Bundle?
-            ) {
-                if (cancellationSignal?.isCanceled == true) {
-                    callback.onLayoutCancelled()
-                    return
-                }
-                val info = PrintDocumentInfo.Builder("${jobName}.pdf")
-                    .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
-                    .setPageCount(1)
-                    .build()
-                callback.onLayoutFinished(info, true)
-            }
+    }
 
-            override fun onWrite(
-                pages: Array<out PageRange>?,
-                destination: ParcelFileDescriptor,
-                cancellationSignal: CancellationSignal?,
-                callback: WriteResultCallback
-            ) {
-                try {
-                    FileInputStream(file).use { input ->
-                        FileOutputStream(destination.fileDescriptor).use { output ->
-                            input.copyTo(output)
+    suspend fun printInvoicePdfAsync(context: Context, item: TransactionItem) {
+        val pdfResult = generateInvoicePdfAsync(context, item)
+        withContext(Dispatchers.Main.immediate) {
+            val file = pdfResult.getOrElse {
+                Toast.makeText(context, "Print failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                return@withContext
+            }
+            val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            if (printManager == null) {
+                Toast.makeText(context, "Print service unavailable on this device", Toast.LENGTH_SHORT).show()
+                return@withContext
+            }
+            val jobName = "OneClick_Invoice_${item.displayInvoiceNo}"
+            val adapter = object : PrintDocumentAdapter() {
+                override fun onLayout(
+                    oldAttributes: PrintAttributes?,
+                    newAttributes: PrintAttributes?,
+                    cancellationSignal: CancellationSignal?,
+                    callback: LayoutResultCallback,
+                    extras: Bundle?
+                ) {
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onLayoutCancelled()
+                        return
+                    }
+                    val info = PrintDocumentInfo.Builder("${jobName}.pdf")
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                        .setPageCount(1)
+                        .build()
+                    callback.onLayoutFinished(info, true)
+                }
+
+                override fun onWrite(
+                    pages: Array<out PageRange>?,
+                    destination: ParcelFileDescriptor,
+                    cancellationSignal: CancellationSignal?,
+                    callback: WriteResultCallback
+                ) {
+                    pdfIoScope.launch {
+                        try {
+                            FileInputStream(file).use { input ->
+                                FileOutputStream(destination.fileDescriptor).use { output ->
+                                    input.copyTo(output)
+                                }
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                            }
+                        } catch (e: Exception) {
+                            withContext(Dispatchers.Main.immediate) {
+                                callback.onWriteFailed(e.message)
+                            }
                         }
                     }
-                    callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
-                } catch (e: Exception) {
-                    callback.onWriteFailed(e.message)
                 }
             }
+            val printAttrs = PrintAttributes.Builder()
+                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                .build()
+            printManager.print(jobName, adapter, printAttrs)
         }
-        val printAttrs = PrintAttributes.Builder()
-            .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
-            .build()
-        printManager.print(jobName, adapter, printAttrs)
     }
 
     /**
@@ -1575,62 +1623,88 @@ object InvoicePdfHelper {
      * so users and operators can send it straight to WhatsApp, Email, or any app.
      */
     fun shareInvoicePdf(context: Context, item: TransactionItem) {
-        val pdfResult = generateInvoicePdf(context, item)
-        pdfResult.onFailure {
-            Toast.makeText(context, "Could not generate PDF: ${it.message}", Toast.LENGTH_SHORT).show()
-            return
+        pdfIoScope.launch {
+            shareInvoicePdfAsync(context, item)
         }
-        val file = pdfResult.getOrNull() ?: return
-        try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val caption = buildInvoiceShareCaption(item)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/pdf"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
-                putExtra(Intent.EXTRA_TEXT, caption)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    suspend fun shareInvoicePdfAsync(context: Context, item: TransactionItem) {
+        val prepared = withContext(Dispatchers.IO) {
+            generateInvoicePdf(context.applicationContext, item).mapCatching { file ->
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val caption = buildInvoiceShareCaption(item)
+                uri to caption
             }
-            context.startActivity(Intent.createChooser(shareIntent, "Share Invoice PDF"))
-        } catch (e: Exception) {
-            Toast.makeText(context, "Share error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+        withContext(Dispatchers.Main.immediate) {
+            prepared.fold(
+                onSuccess = { (uri, caption) ->
+                    try {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
+                            putExtra(Intent.EXTRA_TEXT, caption)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Invoice PDF"))
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Share error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onFailure = {
+                    Toast.makeText(context, "Could not generate PDF: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            )
         }
     }
 
     fun shareInvoiceOnWhatsApp(context: Context, item: TransactionItem) {
-        val pdfResult = generateInvoicePdf(context, item)
-        pdfResult.onFailure {
-            Toast.makeText(context, "Could not generate PDF: ${it.message}", Toast.LENGTH_SHORT).show()
-            return
+        pdfIoScope.launch {
+            shareInvoiceOnWhatsAppAsync(context, item)
         }
-        val file = pdfResult.getOrNull() ?: return
-        try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val caption = buildInvoiceShareCaption(item)
+    }
 
-            val waIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/pdf"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
-                putExtra(Intent.EXTRA_TEXT, caption)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                setPackage("com.whatsapp")
+    suspend fun shareInvoiceOnWhatsAppAsync(context: Context, item: TransactionItem) {
+        val prepared = withContext(Dispatchers.IO) {
+            generateInvoicePdf(context.applicationContext, item).mapCatching { file ->
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val caption = buildInvoiceShareCaption(item)
+                uri to caption
             }
-
-            try {
-                context.startActivity(waIntent)
-            } catch (_: Exception) {
-                val chooser = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/pdf"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
-                    putExtra(Intent.EXTRA_TEXT, caption)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            prepared.fold(
+                onSuccess = { (uri, caption) ->
+                    try {
+                        val waIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
+                            putExtra(Intent.EXTRA_TEXT, caption)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            setPackage("com.whatsapp")
+                        }
+                        try {
+                            context.startActivity(waIntent)
+                        } catch (_: Exception) {
+                            val chooser = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
+                                putExtra(Intent.EXTRA_TEXT, caption)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(chooser, "Share Invoice PDF"))
+                        }
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "Share error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onFailure = {
+                    Toast.makeText(context, "Could not generate PDF: ${it.message}", Toast.LENGTH_SHORT).show()
                 }
-                context.startActivity(Intent.createChooser(chooser, "Share Invoice PDF"))
-            }
-        } catch (e: Exception) {
-            Toast.makeText(context, "Share error: ${e.message}", Toast.LENGTH_SHORT).show()
+            )
         }
     }
 
@@ -1640,49 +1714,62 @@ object InvoicePdfHelper {
     }
 
     fun sendWhatsAppReceipt(context: Context, item: TransactionItem) {
-        val digits = item.mobileNumber.filter { it.isDigit() }
-        val waNumber = when {
-            digits.length == 10 -> "91$digits"
-            digits.length > 10 && digits.startsWith("91") -> digits.takeLast(12)
-            digits.length > 10 -> "91${digits.takeLast(10)}"
-            else -> ""
+        pdfIoScope.launch {
+            sendWhatsAppReceiptAsync(context, item)
         }
-        val invoiceUrl = buildInvoiceLink(item.displayInvoiceNo)
-        val message = buildString {
-            appendLine("🧾 *ONECLICK INTERNET BROADBAND SERVICES*")
-            appendLine("Official Payment Receipt (${item.status.uppercase(Locale.ROOT)})")
-            appendLine("Customer: ${item.customerName.ifBlank { "Subscriber" }} (${item.userId.ifBlank { "-" }})")
-            appendLine("Invoice No: ${item.displayInvoiceNo}")
-            appendLine("Track ID: ${item.displayTrackId}")
-            appendLine("Plan: ${planPrimaryTitle(item)}")
-            appendLine("Amount: ${formatInr(item.amount)} (No Extra GST)")
-            appendLine("Gateway: ${item.displayGatewayMode}")
-            appendLine("Bank UTR: ${item.displayRefId}")
-            appendLine("View / Download A4 Invoice:")
-            append(invoiceUrl)
+    }
+
+    suspend fun sendWhatsAppReceiptAsync(context: Context, item: TransactionItem) {
+        val waUri = withContext(Dispatchers.IO) {
+            val digits = item.mobileNumber.filter { it.isDigit() }
+            val waNumber = when {
+                digits.length == 10 -> "91$digits"
+                digits.length > 10 && digits.startsWith("91") -> digits.takeLast(12)
+                digits.length > 10 -> "91${digits.takeLast(10)}"
+                else -> ""
+            }
+            if (waNumber.isBlank()) return@withContext null
+            val invoiceUrl = buildInvoiceLink(item.displayInvoiceNo)
+            val message = buildString {
+                appendLine("🧾 *ONECLICK INTERNET BROADBAND SERVICES*")
+                appendLine("Official Payment Receipt (${item.status.uppercase(Locale.ROOT)})")
+                appendLine("Customer: ${item.customerName.ifBlank { "Subscriber" }} (${item.userId.ifBlank { "-" }})")
+                appendLine("Invoice No: ${item.displayInvoiceNo}")
+                appendLine("Track ID: ${item.displayTrackId}")
+                appendLine("Plan: ${planPrimaryTitle(item)}")
+                appendLine("Amount: ${formatInr(item.amount)} (No Extra GST)")
+                appendLine("Gateway: ${item.displayGatewayMode}")
+                appendLine("Bank UTR: ${item.displayRefId}")
+                appendLine("View / Download A4 Invoice:")
+                append(invoiceUrl)
+            }
+            Uri.parse("https://wa.me/$waNumber?text=${Uri.encode(message)}")
         }
 
-        if (waNumber.isNotBlank()) {
-            val waUri = Uri.parse("https://wa.me/$waNumber?text=${Uri.encode(message)}")
-            val waPkgIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
-                setPackage("com.whatsapp")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            try {
-                context.startActivity(waPkgIntent)
-                return
-            } catch (_: Exception) {
+        if (waUri != null) {
+            val launched = withContext(Dispatchers.Main.immediate) {
+                val waPkgIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                    setPackage("com.whatsapp")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
                 try {
-                    val genericWaIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    context.startActivity(genericWaIntent)
-                    return
+                    context.startActivity(waPkgIntent)
+                    true
                 } catch (_: Exception) {
+                    try {
+                        val genericWaIntent = Intent(Intent.ACTION_VIEW, waUri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(genericWaIntent)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
             }
+            if (launched) return
         }
-        shareInvoiceOnWhatsApp(context, item)
+        shareInvoiceOnWhatsAppAsync(context, item)
     }
 
     private fun buildInvoiceShareCaption(item: TransactionItem): String = buildString {

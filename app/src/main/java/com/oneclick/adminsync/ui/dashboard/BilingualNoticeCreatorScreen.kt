@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -372,7 +373,7 @@ fun BilingualNoticeCreatorScreen(
                         testTag = "notice_creator_home_button"
                     )
                 },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )
@@ -644,7 +645,7 @@ fun BilingualNoticeCreatorScreen(
                                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = broadcastAreaExpanded) },
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
-                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true)
+                                            .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable, enabled = true)
                                             .fillMaxWidth()
                                             .testTag("broadcast_area_dropdown")
                                     )
@@ -1217,7 +1218,7 @@ fun BilingualNoticeCreatorScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                     } else {
-                                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = "🚀 Send to Single Customer",

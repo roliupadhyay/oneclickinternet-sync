@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -99,7 +100,7 @@ fun LazyListScope.customerRequestsAndActivityItems(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(filters) { tab ->
+            items(filters, key = { it }) { tab ->
                 val isSelected = requestFilter == tab
                 FilterChip(
                     selected = isSelected,
@@ -704,7 +705,7 @@ private fun CustomerActivityCard(activity: CustomerActivityItem) {
     }
 
     val icon = when {
-        activity.activityType.contains("login", ignoreCase = true) -> Icons.Default.Login
+        activity.activityType.contains("login", ignoreCase = true) -> Icons.AutoMirrored.Filled.Login
         activity.activityType.contains("book", ignoreCase = true) -> Icons.Default.PersonAdd
         activity.activityType.contains("renew", ignoreCase = true) -> Icons.Default.Autorenew
         activity.activityType.contains("pay", ignoreCase = true) -> Icons.Default.Payment

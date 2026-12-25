@@ -110,7 +110,7 @@ fun PaymentGatewayManagerScreen(
                         testTag = "gateway_manager_home_button"
                     )
                 },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface,
                     titleContentColor = MaterialTheme.colorScheme.onSurface
                 )

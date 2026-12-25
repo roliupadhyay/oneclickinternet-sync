@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -382,7 +383,10 @@ fun CustomerDocumentVaultScreen(
             if (quickSuggestions.isNotEmpty()) {
                 item(key = "vault_quick_chips") {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(quickSuggestions) { (cName, cUid, cMobile) ->
+                        items(
+                            quickSuggestions,
+                            key = { (cName, cUid, cMobile) -> "qs_${cUid}_${cMobile}_$cName" }
+                        ) { (cName, cUid, cMobile) ->
                             val chipLabel = listOfNotNull(
                                 cUid.takeIf { it.isNotBlank() && !it.equals("New Booking", true) },
                                 cMobile.takeIf { it.isNotBlank() }
@@ -585,7 +589,7 @@ fun CustomerDocumentVaultScreen(
                     }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(VaultPaymentGateway.entries) { gw ->
+                        items(VaultPaymentGateway.entries, key = { it.name }) { gw ->
                             FilterChip(
                                 selected = selectedGateway == gw,
                                 onClick = { selectedGateway = gw },
@@ -1000,7 +1004,7 @@ private fun VaultSyncedPaymentCard(
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("vault_whatsapp_receipt_${item.id}")
                 ) {
-                    Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("📲 WhatsApp Receipt", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }

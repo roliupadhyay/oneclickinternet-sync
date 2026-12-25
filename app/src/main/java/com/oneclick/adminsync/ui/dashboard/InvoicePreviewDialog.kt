@@ -12,14 +12,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +66,8 @@ fun InvoicePreviewDialog(
     onHome: () -> Unit = onDismiss
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isPdfBusy by remember { mutableStateOf(false) }
     val shortDateStr = remember(item) { InvoicePdfHelper.formatShortDate(item) }
     val startDate = remember(item) { InvoicePdfHelper.resolveServiceStartDate(item) }
     val endDate = remember(item) { InvoicePdfHelper.resolveServiceEndDate(item) }
@@ -520,22 +527,30 @@ fun InvoicePreviewDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
+                                enabled = !isPdfBusy,
                                 onClick = {
-                                    InvoicePdfHelper.generateInvoicePdf(context, item).fold(
-                                        onSuccess = { file ->
-                                            InvoicePdfHelper.downloadPdfToDevice(context, file).fold(
-                                                onSuccess = { msg ->
-                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    isPdfBusy = true
+                                    scope.launch {
+                                        try {
+                                            InvoicePdfHelper.generateInvoicePdfAsync(context, item).fold(
+                                                onSuccess = { file ->
+                                                    InvoicePdfHelper.downloadPdfToDeviceAsync(context, file).fold(
+                                                        onSuccess = { msg ->
+                                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                        },
+                                                        onFailure = { err ->
+                                                            Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    )
                                                 },
                                                 onFailure = { err ->
-                                                    Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                    Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
                                                 }
                                             )
-                                        },
-                                        onFailure = { err ->
-                                            Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        } finally {
+                                            isPdfBusy = false
                                         }
-                                    )
+                                    }
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -554,7 +569,17 @@ fun InvoicePreviewDialog(
                             }
 
                             OutlinedButton(
-                                onClick = { InvoicePdfHelper.shareInvoicePdf(context, item) },
+                                enabled = !isPdfBusy,
+                                onClick = {
+                                    isPdfBusy = true
+                                    scope.launch {
+                                        try {
+                                            InvoicePdfHelper.shareInvoicePdfAsync(context, item)
+                                        } finally {
+                                            isPdfBusy = false
+                                        }
+                                    }
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, CorporateRoyalBlue.copy(alpha = 0.55f)),
                                 colors = ButtonDefaults.outlinedButtonColors(
@@ -578,7 +603,17 @@ fun InvoicePreviewDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Button(
-                                onClick = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) },
+                                enabled = !isPdfBusy,
+                                onClick = {
+                                    isPdfBusy = true
+                                    scope.launch {
+                                        try {
+                                            InvoicePdfHelper.sendWhatsAppReceiptAsync(context, item)
+                                        } finally {
+                                            isPdfBusy = false
+                                        }
+                                    }
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = WhatsAppGreen,
@@ -590,13 +625,23 @@ fun InvoicePreviewDialog(
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("invoice_whatsapp_receipt_button")
                             ) {
-                                Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(5.dp))
                                 Text("📲 WhatsApp Receipt", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                             }
 
                             OutlinedButton(
-                                onClick = { InvoicePdfHelper.printInvoicePdf(context, item) },
+                                enabled = !isPdfBusy,
+                                onClick = {
+                                    isPdfBusy = true
+                                    scope.launch {
+                                        try {
+                                            InvoicePdfHelper.printInvoicePdfAsync(context, item)
+                                        } finally {
+                                            isPdfBusy = false
+                                        }
+                                    }
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 border = BorderStroke(1.dp, InvBorder),
                                 colors = ButtonDefaults.outlinedButtonColors(

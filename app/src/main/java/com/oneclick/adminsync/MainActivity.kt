@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -22,10 +23,10 @@ import com.oneclick.adminsync.notifications.AdminAlertKeepAliveWorker
 import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import com.oneclick.adminsync.notifications.AdminAlertMonitorService
 import com.oneclick.adminsync.notifications.AdminAlertNotifier
-import com.oneclick.adminsync.ui.dashboard.DashboardScreen
-import com.oneclick.adminsync.ui.login.LoginScreen
 import com.oneclick.adminsync.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
   private var requestedTabState = mutableStateOf<String?>(null)
@@ -99,18 +100,22 @@ class MainActivity : ComponentActivity() {
     setContent {
       MyApplicationTheme {
         LaunchedEffect(Unit) {
-          try {
-            AdminAlertNotifier.ensureChannel(this@MainActivity)
-            AdminAlertMessagingService.subscribeToAdminAlerts(this@MainActivity)
-            AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this@MainActivity)
-            AdminAlertMonitorService.start(this@MainActivity)
-          } catch (t: Throwable) {
-            Log.e("StartupSafe", "Init warning", t)
+          withContext(Dispatchers.IO) {
+            try {
+              val appCtx = applicationContext
+              AdminAlertNotifier.ensureChannel(appCtx)
+              AdminAlertMessagingService.subscribeToAdminAlerts(appCtx)
+              AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(appCtx)
+              AdminAlertMonitorService.start(appCtx)
+            } catch (t: Throwable) {
+              Log.e("StartupSafe", "Init warning", t)
+            }
           }
         }
 
         val err = startupErrorState.value
         if (err != null) {
+          BackHandler { startupErrorState.value = null }
           Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.errorContainer
@@ -172,7 +177,7 @@ class MainActivity : ComponentActivity() {
               }
             )
           } else {
-            DashboardScreen(
+            HomeDashboard(
               initialTab = openTab,
               onTabHandled = { requestedTabState.value = null },
               onLogout = {

@@ -358,7 +358,7 @@ fun AssignTechnicianDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(quickList) { preset ->
+                    items(quickList, key = { "${it.name}_${it.phone}" }) { preset ->
                         val isSelected = techName.equals(preset.name, ignoreCase = true)
                         FilterChip(
                             selected = isSelected,

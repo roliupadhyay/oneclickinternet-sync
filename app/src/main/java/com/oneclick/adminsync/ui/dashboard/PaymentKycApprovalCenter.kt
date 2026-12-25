@@ -20,7 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -73,6 +73,48 @@ data class ApprovalTabSpec(
     val count: Int,
     val accent: Color
 )
+
+class CustomerLookupIndex(customerEntries: List<UnifiedCustomerEntry>) {
+    private val customerByUid = HashMap<String, UnifiedCustomerEntry>(customerEntries.size)
+    private val customerById = HashMap<String, UnifiedCustomerEntry>(customerEntries.size)
+    private val customerByMob = HashMap<String, UnifiedCustomerEntry>(customerEntries.size)
+    private val anyByUid = HashMap<String, UnifiedCustomerEntry>(customerEntries.size)
+    private val anyByMob = HashMap<String, UnifiedCustomerEntry>(customerEntries.size)
+
+    init {
+        customerEntries.forEach { c ->
+            val uid = c.userId.trim().lowercase(Locale.ROOT)
+            val cid = c.id.trim().lowercase(Locale.ROOT)
+            val mob10 = c.mobile.filter { it.isDigit() }.takeLast(10)
+            if (c.collection == "customers") {
+                if (uid.isNotBlank()) customerByUid.putIfAbsent(uid, c)
+                if (cid.isNotBlank()) customerById.putIfAbsent(cid, c)
+                if (mob10.length >= 8) customerByMob.putIfAbsent(mob10, c)
+            }
+            if (uid.isNotBlank()) anyByUid.putIfAbsent(uid, c)
+            if (mob10.length >= 8) anyByMob.putIfAbsent(mob10, c)
+        }
+    }
+
+    fun findFor(txn: TransactionItem): UnifiedCustomerEntry? {
+        val txnUid = txn.userId.trim().lowercase(Locale.ROOT)
+        val txnMob10 = txn.mobileNumber.filter { it.isDigit() }.takeLast(10)
+        if (txnUid.isNotBlank()) {
+            customerByUid[txnUid]?.let { return it }
+            customerById[txnUid]?.let { return it }
+        }
+        if (txnMob10.length >= 8) {
+            customerByMob[txnMob10]?.let { return it }
+        }
+        if (txnUid.isNotBlank()) {
+            anyByUid[txnUid]?.let { return it }
+        }
+        if (txnMob10.length >= 8) {
+            anyByMob[txnMob10]?.let { return it }
+        }
+        return null
+    }
+}
 
 fun findMatchingCustomerForTransaction(
     txn: TransactionItem,
@@ -188,6 +230,7 @@ fun PaymentKycApprovalCenterHomeCard(
     onWhatsAppReceipt: ((TransactionItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val customerLookup = remember(customerEntries) { CustomerLookupIndex(customerEntries) }
     val previewEntries = remember(transactions, selectedTab) {
         transactions
             .filter { classifyTransactionTab(it) == selectedTab }
@@ -295,8 +338,8 @@ fun PaymentKycApprovalCenterHomeCard(
                 }
             } else {
                 previewEntries.forEach { item ->
-                    val matchedCustomer = remember(item, customerEntries) {
-                        findMatchingCustomerForTransaction(item, customerEntries)
+                    val matchedCustomer = remember(item, customerLookup) {
+                        customerLookup.findFor(item)
                     }
                     PaymentKycApprovalItemCard(
                         item = item,
@@ -541,7 +584,7 @@ fun PaymentKycApprovalItemCard(
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("whatsapp_receipt_${item.id}")
                     ) {
-                        Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("📲 WhatsApp Receipt", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                     }

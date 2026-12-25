@@ -29,7 +29,10 @@ import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.oneclick.adminsync.AdminSyncApplication
@@ -39,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -54,6 +58,7 @@ import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 data class RealtimeCollectionUpdate<T>(
@@ -71,54 +76,122 @@ class OneClickRepository(context: Context) {
     }
 
     private val receiptAlertScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val firestoreIoExecutor: Executor = Dispatchers.IO.asExecutor()
 
     private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
 
+    companion object {
+        const val REALTIME_QUERY_LIMIT = 60L
+    }
+
+    private fun attachDescLimitedListener(
+        collection: String,
+        orderFields: List<String>,
+        limitCount: Long = REALTIME_QUERY_LIMIT,
+        onSnapshot: (QuerySnapshot) -> Unit
+    ): () -> Unit {
+        val lock = Any()
+        var activeReg: ListenerRegistration? = null
+        var disposed = false
+        var verifiedNonEmptyCollection = false
+
+        fun attachStage(stageIndex: Int) {
+            synchronized(lock) {
+                if (disposed) return
+                activeReg?.remove()
+                val baseRef = db.collection(collection)
+                val query: Query = if (stageIndex < orderFields.size) {
+                    baseRef.orderBy(orderFields[stageIndex], Query.Direction.DESCENDING).limit(limitCount)
+                } else {
+                    baseRef.limit(limitCount)
+                }
+                activeReg = query.addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                    if (error != null) {
+                        Log.w("OneClickRepo", "Listener stage $stageIndex failed for $collection: ${error.message}")
+                        if (stageIndex < orderFields.size) {
+                            attachStage(stageIndex + 1)
+                        }
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null) return@addSnapshotListener
+                    if (snapshot.isEmpty && stageIndex < orderFields.size && !verifiedNonEmptyCollection) {
+                        verifiedNonEmptyCollection = true
+                        baseRef.limit(1).get().addOnSuccessListener(firestoreIoExecutor) { probe ->
+                            if (!probe.isEmpty) {
+                                attachStage(stageIndex + 1)
+                            } else {
+                                onSnapshot(snapshot)
+                            }
+                        }.addOnFailureListener(firestoreIoExecutor) {
+                            onSnapshot(snapshot)
+                        }
+                        return@addSnapshotListener
+                    }
+                    onSnapshot(snapshot)
+                }
+            }
+        }
+
+        attachStage(0)
+        return {
+            synchronized(lock) {
+                disposed = true
+                activeReg?.remove()
+                activeReg = null
+            }
+        }
+    }
+
     fun observeAllTransactions(): Flow<List<TransactionItem>> = callbackFlow {
+        val stateLock = Any()
         val listMap = mutableMapOf<String, MutableMap<String, TransactionItem>>()
         collections.forEach { col -> listMap[col] = mutableMapOf() }
 
-        val listeners = collections.map { col ->
-            db.collection(col).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    Log.e("OneClickRepo", "Error listening to $col", error)
-                    return@addSnapshotListener
-                }
+        val cleanups = collections.map { col ->
+            val orderFields = when (col) {
+                "payments" -> listOf("createdAt", "timestamp", "updatedAt")
+                else -> listOf("createdAt", "timestamp")
+            }
+            attachDescLimitedListener(
+                collection = col,
+                orderFields = orderFields,
+                limitCount = REALTIME_QUERY_LIMIT
+            ) { snapshot ->
                 val colMap = mutableMapOf<String, TransactionItem>()
-                snapshot?.documents?.forEach { doc ->
+                snapshot.documents.forEach { doc ->
                     val item = mapDocumentToTransaction(doc, col)
                     if (item != null) {
                         colMap[doc.id] = item
                     }
                 }
-                listMap[col] = colMap
-
-                val combined = mutableListOf<TransactionItem>()
-                collections.forEach { c ->
-                    combined.addAll(listMap[c]?.values ?: emptyList())
+                val combined = synchronized(stateLock) {
+                    listMap[col] = colMap
+                    val merged = mutableListOf<TransactionItem>()
+                    collections.forEach { c ->
+                        merged.addAll(listMap[c]?.values ?: emptyList())
+                    }
+                    merged.sortWith(
+                        compareByDescending<TransactionItem> { it.timestamp.seconds }
+                            .thenByDescending { it.timestamp.nanoseconds }
+                    )
+                    merged
                 }
-                combined.sortWith(
-                    compareByDescending<TransactionItem> { it.timestamp.seconds }
-                        .thenByDescending { it.timestamp.nanoseconds }
-                )
                 trySend(combined)
             }
         }
 
         awaitClose {
-            listeners.forEach { it.remove() }
+            cleanups.forEach { it() }
         }
     }
 
     fun observeServiceRequests(): Flow<RealtimeCollectionUpdate<ServiceRequestItem>> = callbackFlow {
         var initialized = false
-        val listener = db.collection("service_requests").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (error != null) {
-                Log.e("OneClickRepo", "Error listening to service_requests", error)
-                return@addSnapshotListener
-            }
-            if (snapshot == null) return@addSnapshotListener
-
+        val cleanup = attachDescLimitedListener(
+            collection = "service_requests",
+            orderFields = listOf("createdAt", "timestamp", "requestedAt"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
             val newlyAdded = mutableListOf<ServiceRequestItem>()
             if (initialized) {
                 snapshot.documentChanges.forEach { change ->
@@ -139,20 +212,16 @@ class OneClickRepository(context: Context) {
             trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
         }
 
-        awaitClose {
-            listener.remove()
-        }
+        awaitClose { cleanup() }
     }
 
     fun observeCustomerActivities(): Flow<RealtimeCollectionUpdate<CustomerActivityItem>> = callbackFlow {
         var initialized = false
-        val listener = db.collection("customer_activities").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (error != null) {
-                Log.e("OneClickRepo", "Error listening to customer_activities", error)
-                return@addSnapshotListener
-            }
-            if (snapshot == null) return@addSnapshotListener
-
+        val cleanup = attachDescLimitedListener(
+            collection = "customer_activities",
+            orderFields = listOf("timestamp", "createdAt"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
             val newlyAdded = mutableListOf<CustomerActivityItem>()
             if (initialized) {
                 snapshot.documentChanges.forEach { change ->
@@ -173,12 +242,11 @@ class OneClickRepository(context: Context) {
             trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
         }
 
-        awaitClose {
-            listener.remove()
-        }
+        awaitClose { cleanup() }
     }
 
     fun observeUnifiedCustomerEntries(): Flow<RealtimeCollectionUpdate<UnifiedCustomerEntry>> = callbackFlow {
+        val stateLock = Any()
         val entryCollections = listOf("bookings", "customers", "partial_leads")
         val listMap = mutableMapOf<String, MutableMap<String, UnifiedCustomerEntry>>()
         val initializedMap = mutableMapOf<String, Boolean>()
@@ -187,44 +255,49 @@ class OneClickRepository(context: Context) {
             initializedMap[col] = false
         }
 
-        val listeners = entryCollections.map { col ->
-            db.collection(col).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-                if (error != null) {
-                    Log.e("OneClickRepo", "Error listening to $col", error)
-                    return@addSnapshotListener
-                }
-                if (snapshot == null) return@addSnapshotListener
-
-                val newlyAdded = mutableListOf<UnifiedCustomerEntry>()
-                if (initializedMap[col] == true) {
-                    snapshot.documentChanges.forEach { change ->
-                        if (change.type == DocumentChange.Type.ADDED) {
-                            mapDocumentToUnifiedEntry(change.document, col)?.let { newlyAdded.add(it) }
-                        }
-                    }
-                }
-
+        val cleanups = entryCollections.map { col ->
+            val orderFields = when (col) {
+                "customers" -> listOf("createdAt", "timestamp", "kycUpdatedAt", "updatedAt")
+                else -> listOf("createdAt", "timestamp")
+            }
+            attachDescLimitedListener(
+                collection = col,
+                orderFields = orderFields,
+                limitCount = REALTIME_QUERY_LIMIT
+            ) { snapshot ->
                 val colMap = mutableMapOf<String, UnifiedCustomerEntry>()
                 snapshot.documents.forEach { doc ->
                     mapDocumentToUnifiedEntry(doc, col)?.let { colMap[doc.id] = it }
                 }
-                listMap[col] = colMap
-                initializedMap[col] = true
 
-                val combined = mutableListOf<UnifiedCustomerEntry>()
-                entryCollections.forEach { c ->
-                    combined.addAll(listMap[c]?.values ?: emptyList())
+                val (combined, newlyAdded) = synchronized(stateLock) {
+                    val addedList = mutableListOf<UnifiedCustomerEntry>()
+                    if (initializedMap[col] == true) {
+                        snapshot.documentChanges.forEach { change ->
+                            if (change.type == DocumentChange.Type.ADDED) {
+                                mapDocumentToUnifiedEntry(change.document, col)?.let { addedList.add(it) }
+                            }
+                        }
+                    }
+                    listMap[col] = colMap
+                    initializedMap[col] = true
+
+                    val merged = mutableListOf<UnifiedCustomerEntry>()
+                    entryCollections.forEach { c ->
+                        merged.addAll(listMap[c]?.values ?: emptyList())
+                    }
+                    merged.sortWith(
+                        compareByDescending<UnifiedCustomerEntry> { it.timestamp.seconds }
+                            .thenByDescending { it.timestamp.nanoseconds }
+                    )
+                    merged to addedList
                 }
-                combined.sortWith(
-                    compareByDescending<UnifiedCustomerEntry> { it.timestamp.seconds }
-                        .thenByDescending { it.timestamp.nanoseconds }
-                )
                 trySend(RealtimeCollectionUpdate(items = combined, newlyAdded = newlyAdded))
             }
         }
 
         awaitClose {
-            listeners.forEach { it.remove() }
+            cleanups.forEach { it() }
         }
     }
 
@@ -297,8 +370,8 @@ class OneClickRepository(context: Context) {
         )
     }
 
-    suspend fun markServiceRequestCompleted(requestId: String): Result<Unit> {
-        return try {
+    suspend fun markServiceRequestCompleted(requestId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             db.collection("service_requests").document(requestId)
                 .set(
                     mapOf(
@@ -680,7 +753,7 @@ class OneClickRepository(context: Context) {
 
     fun observePaymentGatewaysConfig(): Flow<PaymentGatewaysConfig> = callbackFlow {
         val listener = db.collection("app_config").document("payment_gateways")
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.e("OneClickRepo", "Error listening to app_config/payment_gateways", error)
                     return@addSnapshotListener
@@ -728,8 +801,8 @@ class OneClickRepository(context: Context) {
         key: PaymentGatewayKey,
         enabled: Boolean,
         easebuzzUpiEnabled: Boolean = true
-    ): Result<Unit> {
-        return try {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val payload = hashMapOf<String, Any>(
                 "gateways" to hashMapOf(
                     key.docKey to hashMapOf(
@@ -776,8 +849,8 @@ class OneClickRepository(context: Context) {
         mode: PaymentModeKey,
         enabled: Boolean,
         gatewayMasterEnabled: Boolean
-    ): Result<Unit> {
-        return try {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val payload = hashMapOf<String, Any>(
                 "gateways" to hashMapOf(
                     key.docKey to hashMapOf(
@@ -812,8 +885,8 @@ class OneClickRepository(context: Context) {
         key: PaymentGatewayKey,
         modes: GatewayModesState,
         gatewayMasterEnabled: Boolean
-    ): Result<Unit> {
-        return try {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val modesMap = modes.toMap()
             val payload = hashMapOf<String, Any>(
                 "gateways" to hashMapOf(
@@ -841,8 +914,8 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> {
-        return try {
+    suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val updates = if (item.collection == "bookings") {
                 val base = mutableMapOf<String, Any>(
                     "paymentStatus" to newStatus,
@@ -892,8 +965,8 @@ class OneClickRepository(context: Context) {
         newStatus: String,
         paymentMethod: String = "",
         utrId: String = ""
-    ): Result<Unit> {
-        return try {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val cleanStatus = newStatus.trim()
             val cleanUtr = utrId.trim()
             val updates = mutableMapOf<String, Any>(
@@ -958,12 +1031,12 @@ class OneClickRepository(context: Context) {
     suspend fun updateTransactionUtrOnly(
         item: TransactionItem,
         newUtr: String
-    ): Result<Unit> {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanUtr = newUtr.trim()
         if (cleanUtr.isBlank()) {
-            return Result.failure(IllegalArgumentException("Bank UTR Number cannot be empty."))
+            return@withContext Result.failure(IllegalArgumentException("Bank UTR Number cannot be empty."))
         }
-        return try {
+        try {
             val updates = hashMapOf<String, Any>(
                 "utrId" to cleanUtr,
                 "utr" to cleanUtr,
@@ -999,7 +1072,7 @@ class OneClickRepository(context: Context) {
         latestGateway: String = "",
         latestUtr: String = "",
         latestTrackId: String = ""
-    ): Result<Unit> {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanUid = userId.trim()
         val cleanMob = mobileNumber.filter { it.isDigit() }.takeLast(10)
         val cleanName = customerName.trim().ifBlank { "Customer" }
@@ -1014,6 +1087,7 @@ class OneClickRepository(context: Context) {
             "status" to accountLabel,
             "accountStatus" to accountLabel,
             "kycUpdatedAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
             "kycUpdatedBy" to "oneclicknet"
         )
         if (cleanUid.isNotBlank()) payload["userId"] = cleanUid
@@ -1023,7 +1097,7 @@ class OneClickRepository(context: Context) {
         }
         if (cleanName.isNotBlank()) payload["customerName"] = cleanName
 
-        return try {
+        try {
             val targetDocId = when {
                 knownCustomerDocId.isNotBlank() -> knownCustomerDocId
                 else -> {
@@ -1089,16 +1163,16 @@ class OneClickRepository(context: Context) {
         mobileNumber: String,
         technicianName: String,
         technicianPhone: String
-    ): Result<Unit> {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         if (collection != "bookings" && collection != "tickets") {
-            return Result.failure(IllegalArgumentException("Technician assignment is supported for bookings and tickets only."))
+            return@withContext Result.failure(IllegalArgumentException("Technician assignment is supported for bookings and tickets only."))
         }
         val cleanName = technicianName.trim()
         val cleanPhone = technicianPhone.trim()
         if (cleanName.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter or select a technician name."))
+            return@withContext Result.failure(IllegalArgumentException("Please enter or select a technician name."))
         }
-        return try {
+        try {
             val itemLabel = if (collection == "bookings") "new connection booking" else "support ticket"
             val phonePart = if (cleanPhone.isNotBlank()) " ($cleanPhone)" else ""
             val notifTitle = "👷 Technician Assigned"
@@ -1157,25 +1231,25 @@ class OneClickRepository(context: Context) {
         collection: String,
         docId: String,
         enteredOtp: String
-    ): Result<String> {
+    ): Result<String> = withContext(Dispatchers.IO) {
         if (collection != "bookings" && collection != "tickets") {
-            return Result.failure(IllegalArgumentException("OTP verification applies only to bookings and support tickets."))
+            return@withContext Result.failure(IllegalArgumentException("OTP verification applies only to bookings and support tickets."))
         }
         val cleanEntered = enteredOtp.trim()
         if (cleanEntered.length != 4 || !cleanEntered.all { it.isDigit() }) {
-            return Result.failure(IllegalArgumentException("Please enter the exact 4-digit customer OTP."))
+            return@withContext Result.failure(IllegalArgumentException("Please enter the exact 4-digit customer OTP."))
         }
 
-        return try {
+        try {
             val docRef = db.collection(collection).document(docId)
             val snapshot = docRef.get().await()
             if (!snapshot.exists()) {
-                return Result.failure(IllegalStateException("Record not found in Firestore."))
+                return@withContext Result.failure(IllegalStateException("Record not found in Firestore."))
             }
 
             val alreadyLocked = snapshot.getBoolean("otpLocked") == true || snapshot.getBoolean("otpVerified") == true
             if (alreadyLocked) {
-                return Result.failure(IllegalStateException("This OTP has already been verified and locked."))
+                return@withContext Result.failure(IllegalStateException("This OTP has already been verified and locked."))
             }
 
             val data = snapshot.data ?: emptyMap()
@@ -1187,10 +1261,10 @@ class OneClickRepository(context: Context) {
             }
 
             if (serverOtp.isBlank()) {
-                return Result.failure(IllegalStateException("No completionOtp found on this record in Firestore."))
+                return@withContext Result.failure(IllegalStateException("No completionOtp found on this record in Firestore."))
             }
             if (cleanEntered != serverOtp) {
-                return Result.failure(IllegalArgumentException("Incorrect 4-digit OTP. Ask the customer for the exact code."))
+                return@withContext Result.failure(IllegalArgumentException("Incorrect 4-digit OTP. Ask the customer for the exact code."))
             }
 
             val targetStatus = if (collection == "bookings") "Installed & Active" else "Resolved"
@@ -1326,8 +1400,8 @@ class OneClickRepository(context: Context) {
         return com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
     }
 
-    suspend fun addTransaction(item: TransactionItem): Result<TransactionItem> {
-        return try {
+    suspend fun addTransaction(item: TransactionItem): Result<TransactionItem> = withContext(Dispatchers.IO) {
+        try {
             val refId = item.utrId.trim().ifBlank {
                 "${item.paymentMethod.uppercase().replace(" ", "")}-${System.currentTimeMillis().toString().takeLast(6)}"
             }
@@ -1338,7 +1412,7 @@ class OneClickRepository(context: Context) {
             if (existingMatch != null) {
                 val (existingId, existingInv) = existingMatch
                 val reusedInv = existingInv.ifBlank { generateUniqueInvoiceNo(excludeDocId = existingId) }
-                return Result.success(
+                return@withContext Result.success(
                     item.copy(
                         id = existingId,
                         invoiceNo = reusedInv,
@@ -1539,13 +1613,11 @@ class OneClickRepository(context: Context) {
     }
 
     fun observeNotices(): Flow<List<BilingualNotice>> = callbackFlow {
-        val listener = db.collection("notices").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (error != null) {
-                Log.e("OneClickRepo", "Error listening to notices", error)
-                return@addSnapshotListener
-            }
-            if (snapshot == null) return@addSnapshotListener
-
+        val cleanup = attachDescLimitedListener(
+            collection = "notices",
+            orderFields = listOf("createdAt", "timestamp"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
                 val createdTs = extractTimestamp(data)
@@ -1583,7 +1655,7 @@ class OneClickRepository(context: Context) {
         }
 
         awaitClose {
-            listener.remove()
+            cleanup()
         }
     }
 
@@ -1667,7 +1739,7 @@ class OneClickRepository(context: Context) {
         messageMr: String,
         attachmentUri: Uri? = null,
         onUploadProgress: (Int) -> Unit = {}
-    ): Result<PublishNoticeResult> {
+    ): Result<PublishNoticeResult> = withContext(Dispatchers.IO) {
         val cleanUserId = targetUserId.trim()
         val cleanTitleEn = titleEn.trim()
         val cleanTitleMr = titleMr.trim()
@@ -1675,10 +1747,10 @@ class OneClickRepository(context: Context) {
         val cleanMsgMr = messageMr.trim()
 
         if (cleanTitleEn.isBlank() && cleanTitleMr.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter a notification title."))
+            return@withContext Result.failure(IllegalArgumentException("Please enter a notification title."))
         }
         if (cleanMsgEn.isBlank() && cleanMsgMr.isBlank() && attachmentUri == null) {
-            return Result.failure(IllegalArgumentException("Please enter a message or attach a file."))
+            return@withContext Result.failure(IllegalArgumentException("Please enter a message or attach a file."))
         }
 
         val fcmTopic = if (cleanUserId.isNotBlank()) "customer_${cleanUserId.uppercase(Locale.ROOT)}" else "all_customers"
@@ -1686,7 +1758,7 @@ class OneClickRepository(context: Context) {
         val combinedBody = listOf(cleanMsgEn, cleanMsgMr).filter { it.isNotBlank() }.joinToString(" — ")
         val effectiveArea = if (cleanUserId.isNotBlank()) area.ifBlank { NoticeConstants.KALYAN_EAST_AREAS.first() } else area
 
-        return try {
+        try {
             val uploadedAttachment = if (attachmentUri != null) {
                 uploadNoticeAttachment(attachmentUri, onUploadProgress)
             } else {
@@ -1861,8 +1933,8 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun deleteNotice(noticeId: String): Result<Unit> {
-        return try {
+    suspend fun deleteNotice(noticeId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val docRef = db.collection("notices").document(noticeId)
             val storagePath = try {
                 docRef.get().await().getString("attachmentStoragePath").orEmpty()
@@ -1881,10 +1953,10 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun deleteNoticesByIds(noticeIds: List<String>): Result<Int> {
+    suspend fun deleteNoticesByIds(noticeIds: List<String>): Result<Int> = withContext(Dispatchers.IO) {
         val uniqueIds = noticeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
-        if (uniqueIds.isEmpty()) return Result.success(0)
-        return try {
+        if (uniqueIds.isEmpty()) return@withContext Result.success(0)
+        try {
             val storagePaths = mutableListOf<String>()
             uniqueIds.forEach { id ->
                 try {
@@ -1915,8 +1987,8 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun deleteAllNotices(): Result<Int> {
-        return try {
+    suspend fun deleteAllNotices(): Result<Int> = withContext(Dispatchers.IO) {
+        try {
             val snapshot = db.collection("notices").get().await()
             val ids = snapshot.documents.map { it.id }
             val storagePaths = snapshot.documents.mapNotNull { doc ->
@@ -1942,13 +2014,11 @@ class OneClickRepository(context: Context) {
     }
 
     fun observeCustomerDocuments(): Flow<List<CustomerDocumentItem>> = callbackFlow {
-        val listener = db.collection("customer_documents").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (error != null) {
-                Log.e("OneClickRepo", "Error listening to customer_documents", error)
-                return@addSnapshotListener
-            }
-            if (snapshot == null) return@addSnapshotListener
-
+        val cleanup = attachDescLimitedListener(
+            collection = "customer_documents",
+            orderFields = listOf("timestamp", "createdAt"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
                 val url = extractString(
@@ -1994,7 +2064,7 @@ class OneClickRepository(context: Context) {
             trySend(items)
         }
 
-        awaitClose { listener.remove() }
+        awaitClose { cleanup() }
     }
 
     suspend fun uploadCustomerDocument(
@@ -2004,20 +2074,18 @@ class OneClickRepository(context: Context) {
         mobileNumber: String,
         documentType: String,
         sourceUri: Uri
-    ): Result<CustomerDocumentItem> {
+    ): Result<CustomerDocumentItem> = withContext(Dispatchers.IO) {
         val cleanUserId = userId.trim()
         val cleanMobile = mobileNumber.filter { it.isDigit() || it == '+' }.trim()
         val cleanName = customerName.trim().ifBlank { cleanUserId.ifBlank { "Customer" } }
         val cleanDocType = documentType.trim().ifBlank { "KYC Document" }
 
         if (cleanUserId.isBlank() && cleanMobile.isBlank()) {
-            return Result.failure(IllegalArgumentException("Please enter either a Customer User ID or Mobile Number."))
+            return@withContext Result.failure(IllegalArgumentException("Please enter either a Customer User ID or Mobile Number."))
         }
 
-        return try {
-            val encodedPayload = withContext(Dispatchers.IO) {
-                encodeUriToFirestoreDataUrl(context, sourceUri)
-            }
+        try {
+            val encodedPayload = encodeUriToFirestoreDataUrl(context, sourceUri)
 
             val payload = hashMapOf<String, Any>(
                 "userId" to cleanUserId,
@@ -2098,8 +2166,8 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun deleteCustomerDocument(docId: String): Result<Unit> {
-        return try {
+    suspend fun deleteCustomerDocument(docId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             db.collection("customer_documents").document(docId).delete().await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -2217,13 +2285,11 @@ class OneClickRepository(context: Context) {
     }
 
     fun observeCustomerLogs(): Flow<List<CustomerLogItem>> = callbackFlow {
-        val listener = db.collection("customer_logs").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
-            if (error != null) {
-                Log.e("OneClickRepo", "Error listening to customer_logs", error)
-                return@addSnapshotListener
-            }
-            if (snapshot == null) return@addSnapshotListener
-
+        val cleanup = attachDescLimitedListener(
+            collection = "customer_logs",
+            orderFields = listOf("timestamp", "createdAt"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
                 val rawSource = extractString(
@@ -2295,7 +2361,7 @@ class OneClickRepository(context: Context) {
             trySend(items)
         }
 
-        awaitClose { listener.remove() }
+        awaitClose { cleanup() }
     }
 
     // =========================================================================
@@ -2308,7 +2374,7 @@ class OneClickRepository(context: Context) {
 
     fun observePromoBannerConfig(): Flow<PromoBannerConfig> = callbackFlow {
         val listener = db.collection("app_config").document("promo_banners")
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.e("OneClickRepo", "Error listening to app_config/promo_banners", error)
                     return@addSnapshotListener
@@ -2349,11 +2415,9 @@ class OneClickRepository(context: Context) {
         currentEnabled: Boolean,
         previousStoragePath: String,
         onProgress: (Int) -> Unit = {}
-    ): Result<PromoBannerConfig> {
-        return try {
-            val prepared = withContext(Dispatchers.IO) {
-                preparePromoBannerImageBytes(context, sourceUri)
-            }
+    ): Result<PromoBannerConfig> = withContext(Dispatchers.IO) {
+        try {
+            val prepared = preparePromoBannerImageBytes(context, sourceUri)
             val timestampMs = System.currentTimeMillis()
             val storagePath = "promo_banners/promo_poster_${timestampMs}.${prepared.extension}"
             val bannerRef = storage.reference.child(storagePath)
@@ -2429,8 +2493,8 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun updatePromoBannerVisibility(enabled: Boolean): Result<Unit> {
-        return try {
+    suspend fun updatePromoBannerVisibility(enabled: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val payload = hashMapOf<String, Any>(
                 "enabled" to enabled,
                 "active" to enabled,
@@ -2452,8 +2516,8 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    suspend fun resetPromoBannerToDefault(previousStoragePath: String): Result<Unit> {
-        return try {
+    suspend fun resetPromoBannerToDefault(previousStoragePath: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val payload = hashMapOf<String, Any>(
                 "enabled" to true,
                 "active" to true,
@@ -2594,8 +2658,8 @@ class OneClickRepository(context: Context) {
         txnid: String,
         trackId: String,
         invoiceNo: String
-    ): Result<Unit> {
-        return try {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
             val gwLabel = gatewayKey.displayName
             val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
             val paymentPayload = hashMapOf<String, Any>(
@@ -2874,7 +2938,7 @@ class OneClickRepository(context: Context) {
 
     fun observePaymentTransactionDoc(txnid: String): Flow<TransactionItem?> = callbackFlow {
         val listener = db.collection("payments").document(txnid)
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, err ->
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snap, err ->
                 if (err != null) return@addSnapshotListener
                 if (snap != null && snap.exists()) {
                     trySend(mapDocumentToTransaction(snap, "payments"))
@@ -2918,8 +2982,8 @@ class OneClickRepository(context: Context) {
         status: String,
         utr: String,
         note: String = ""
-    ): Result<TransactionItem> {
-        return try {
+    ): Result<TransactionItem> = withContext(Dispatchers.IO) {
+        try {
             val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
             val finalUtr = utr.trim().ifBlank { txnid }
             val existingMatch = findExistingPaymentByUtrOrTxn(
