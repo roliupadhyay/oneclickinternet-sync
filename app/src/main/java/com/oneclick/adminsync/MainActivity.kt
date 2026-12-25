@@ -25,6 +25,7 @@ import com.oneclick.adminsync.ui.theme.MyApplicationTheme
 
 class MainActivity : ComponentActivity() {
   private var requestedTabState = mutableStateOf<String?>(null)
+  private var autoStartUpdateState = mutableStateOf(false)
   private var startupErrorState = mutableStateOf<String?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
     try {
       requestedTabState.value = intent?.getStringExtra("open_tab")
+      autoStartUpdateState.value = intent?.getBooleanExtra("autoStartUpdate", false) == true
     } catch (_: Exception) {}
 
     setContent {
@@ -111,6 +113,7 @@ class MainActivity : ComponentActivity() {
             mutableStateOf(prefs.getBoolean("is_logged_in", false))
           }
           val openTab by requestedTabState
+          val autoUpdate by autoStartUpdateState
 
           if (!isLoggedIn) {
             LoginScreen(
@@ -125,7 +128,8 @@ class MainActivity : ComponentActivity() {
               onLogout = {
                 prefs.edit().putBoolean("is_logged_in", false).remove("operator_id").apply()
                 isLoggedIn = false
-              }
+              },
+              autoStartUpdate = autoUpdate
             )
           }
         }
@@ -140,6 +144,9 @@ class MainActivity : ComponentActivity() {
       val tab = intent.getStringExtra("open_tab")
       if (!tab.isNullOrBlank()) {
         requestedTabState.value = tab
+      }
+      if (intent.getBooleanExtra("autoStartUpdate", false)) {
+        autoStartUpdateState.value = true
       }
     } catch (_: Exception) {}
   }

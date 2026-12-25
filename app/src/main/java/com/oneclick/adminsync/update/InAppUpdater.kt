@@ -155,14 +155,23 @@ object InAppUpdater {
             val json = JSONObject(body)
             val fields = json.optJSONObject("fields") ?: return null
 
-            val remoteIndex = fields.optJSONObject("buildIndex")
-                ?.optString("integerValue")?.toIntOrNull() ?: return null
-            val versionLabel = fields.optJSONObject("versionLabel")
-                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "v$remoteIndex"
+            val remoteIndex = fields.optJSONObject("versionCode")
+                ?.optString("integerValue")?.toIntOrNull()
+                ?: fields.optJSONObject("buildIndex")
+                    ?.optString("integerValue")?.toIntOrNull() ?: return null
+
+            val versionLabel = fields.optJSONObject("versionName")
+                ?.optString("stringValue")?.takeIf { it.isNotBlank() }
+                ?: fields.optJSONObject("versionLabel")
+                    ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "v$remoteIndex"
+
             val fileName = fields.optJSONObject("fileName")
-                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "AdminSync-$versionLabel.apk"
-            val apkUrl = fields.optJSONObject("apkUrl")
-                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: return null
+                ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "OneClickAdmin_Sync-$versionLabel.apk"
+
+            val apkUrl = fields.optJSONObject("downloadUrl")
+                ?.optString("stringValue")?.takeIf { it.isNotBlank() }
+                ?: fields.optJSONObject("apkUrl")
+                    ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: return null
 
             AppUpdateInfo(
                 buildIndex = remoteIndex,

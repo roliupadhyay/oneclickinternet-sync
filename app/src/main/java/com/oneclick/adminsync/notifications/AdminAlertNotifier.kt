@@ -257,10 +257,15 @@ object AdminAlertNotifier {
         val customTitle = data["title"].orEmpty().trim()
         val customBody = data["body"].orEmpty().trim()
         val docId = data["docId"].orEmpty().trim()
+        val downloadUrl = data["downloadUrl"].orEmpty().trim()
+        val versionName = data["versionName"].orEmpty().trim()
+        val versionCode = data["versionCode"].orEmpty().trim()
         val typeUpper = data["type"].orEmpty().uppercase(Locale.ROOT)
         val trackUpper = trackId.uppercase(Locale.ROOT)
+        val isAppUpdate = typeUpper == "APP_UPDATE" || downloadUrl.isNotBlank()
 
         val dedupSeed = when {
+            isAppUpdate -> "app_update_${versionCode}_${versionName}"
             trackId.isNotBlank() -> "track_$trackId"
             invoiceNo.isNotBlank() -> "inv_$invoiceNo"
             docId.isNotBlank() -> "fcm_$docId"
@@ -269,6 +274,12 @@ object AdminAlertNotifier {
         if (!shouldEmitAlert(dedupSeed)) return
 
         val (title, body, openTab) = when {
+            isAppUpdate -> {
+                val t = customTitle.ifBlank { "🚀 New Update Available${if (versionName.isNotBlank()) " ($versionName)" else ""}" }
+                val b = customBody.ifBlank { "Tap 'Download Now' to install OneClickAdmin_Sync update instantly." }
+                Triple(t, b, "payments")
+            }
+
             trackUpper.startsWith("RENEW/") || typeUpper.contains("RENEW") -> {
                 val t = customTitle.ifBlank {
                     "💰 ${trackId.ifBlank { "RENEW" }} • ₹${amount.ifBlank { "0" }} Paid (${paymentMethod.ifBlank { "Online" }})"
@@ -367,7 +378,11 @@ object AdminAlertNotifier {
             notificationId = dedupSeed.hashCode(),
             title = title,
             body = body,
-            openTab = openTab
+            openTab = openTab,
+            isAppUpdate = isAppUpdate,
+            downloadUrl = downloadUrl,
+            versionName = versionName,
+            versionCode = versionCode
         )
     }
 
@@ -436,7 +451,11 @@ object AdminAlertNotifier {
         notificationId: Int,
         title: String,
         body: String,
-        openTab: String = "requests"
+        openTab: String = "requests",
+        isAppUpdate: Boolean = false,
+        downloadUrl: String = "",
+        versionName: String = "",
+        versionCode: String = ""
     ) {
         ensureChannel(context)
 
@@ -455,6 +474,12 @@ object AdminAlertNotifier {
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra("open_tab", openTab)
+                if (isAppUpdate) {
+                    putExtra("autoStartUpdate", true)
+                    if (downloadUrl.isNotBlank()) putExtra("downloadUrl", downloadUrl)
+                    if (versionName.isNotBlank()) putExtra("versionName", versionName)
+                    if (versionCode.isNotBlank()) putExtra("versionCode", versionCode)
+                }
             }
             val pendingIntent = PendingIntent.getActivity(
                 context,
@@ -463,9 +488,23 @@ object AdminAlertNotifier {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val actionIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra("autoStartUpdate", true)
+                if (downloadUrl.isNotBlank()) putExtra("downloadUrl", downloadUrl)
+                if (versionName.isNotBlank()) putExtra("versionName", versionName)
+                if (versionCode.isNotBlank()) putExtra("versionCode", versionCode)
+            }
+            val actionPendingIntent = PendingIntent.getActivity(
+                context,
+                notificationId + 1000,
+                actionIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentTitle(title)
                 .setContentText(body)
@@ -479,9 +518,16 @@ object AdminAlertNotifier {
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent)
                 .setFullScreenIntent(pendingIntent, true)
-                .build()
 
-            NotificationManagerCompat.from(context).notify(notificationId, notification)
+            if (isAppUpdate) {
+                builder.addAction(
+                    android.R.drawable.stat_sys_download_done,
+                    "⬇️ Download Now",
+                    actionPendingIntent
+                )
+            }
+
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
         } catch (e: SecurityException) {
             Log.w("AdminAlertNotifier", "Notification permission denied: ${e.message}")
         } catch (e: Exception) {

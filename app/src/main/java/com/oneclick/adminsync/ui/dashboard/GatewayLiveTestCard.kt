@@ -110,7 +110,7 @@ fun GatewayLiveTestCard(
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "Real ₹10.00 checkout • OPERATOR_TEST • 7208749934",
+                            text = "Real ₹10.00 checkout • roshandemo • 7208749934",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -231,7 +231,7 @@ fun GatewayLiveTestCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "trackId: TEST/XXXXX • OCF-TEST-XXXXXX",
+                        text = "trackId: TEST/XXXXX • OCF-INV-XXXXXX",
                         fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

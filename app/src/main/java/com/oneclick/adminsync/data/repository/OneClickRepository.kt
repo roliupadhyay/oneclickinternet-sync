@@ -2194,15 +2194,16 @@ class OneClickRepository(context: Context) {
                 "trackingId" to trackId,
                 "invoiceNo" to invoiceNo,
                 "receiptNo" to invoiceNo,
-                "customerName" to "Operator Test",
+                "customerName" to "ROSHAN UPADHYAY",
                 "mobileNumber" to "7208749934",
                 "mobile" to "7208749934",
-                "userId" to "OPERATOR_TEST",
-                "email" to "support@oneclickinternetbroadbandservices.com",
+                "userId" to "roshandemo",
+                "email" to "roshan@oneclickinternetbroadbandservices.com",
                 "customerAddress" to "Kalyan East, Maharashtra - 421306",
-                "planType" to "OneClick Gateway Test ₹10",
-                "planName" to "OneClick Gateway Test ₹10",
-                "speedOrValidity" to "Gateway Test ₹10",
+                "planType" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                "planName" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                "speedOrValidity" to "50 Mbps - 180 Days",
+                "validityDays" to 180,
                 "amount" to 10.0,
                 "paymentMethod" to gwLabel,
                 "paymentMode" to gwLabel,
@@ -2212,8 +2213,8 @@ class OneClickRepository(context: Context) {
                 "utr" to "",
                 "utrId" to "",
                 "isTest" to true,
-                "category" to "Gateway Test ₹10",
-                "billCategory" to "Gateway Test ₹10",
+                "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                "billCategory" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
                 "operatorId" to "oneclicknet",
@@ -2226,7 +2227,7 @@ class OneClickRepository(context: Context) {
 
             val logPayload = hashMapOf<String, Any>(
                 "isTest" to true,
-                "category" to "Gateway Test ₹10",
+                "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
                 "gateway" to gwLabel,
@@ -2238,10 +2239,10 @@ class OneClickRepository(context: Context) {
                 "invoiceNo" to invoiceNo,
                 "txnid" to txnid,
                 "amount" to 10.0,
-                "userId" to "OPERATOR_TEST",
-                "customerName" to "Operator Test",
+                "userId" to "roshandemo",
+                "customerName" to "ROSHAN UPADHYAY",
                 "mobileNumber" to "7208749934",
-                "email" to "support@oneclickinternetbroadbandservices.com",
+                "email" to "roshan@oneclickinternetbroadbandservices.com",
                 "action" to "gateway_test_initiated",
                 "intent" to "Gateway Test ₹10",
                 "fieldName" to "$gwLabel Live Test ₹10",
@@ -2273,13 +2274,13 @@ class OneClickRepository(context: Context) {
                     val reqJson = JSONObject().apply {
                         put("txnid", txnid)
                         put("amount", 10)
-                        put("productinfo", "OneClick Gateway Test ₹10")
-                        put("firstname", "Operator Test")
-                        put("email", "support@oneclickinternetbroadbandservices.com")
+                        put("productinfo", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
+                        put("firstname", "ROSHAN UPADHYAY")
+                        put("email", "roshan@oneclickinternetbroadbandservices.com")
                         put("phone", "7208749934")
                         put("surl", "$baseUrl/api/payu/callback")
                         put("furl", "$baseUrl/api/payu/callback")
-                        put("udf1", "OPERATOR_TEST")
+                        put("udf1", "roshandemo")
                         put("udf2", "7208749934")
                         put("udf3", "gateway_test")
                         put("udf4", "1")
@@ -2318,13 +2319,13 @@ class OneClickRepository(context: Context) {
                         put("amount", "10.00")
                         put("amountPaise", 1000)
                         put("currency", "INR")
-                        put("buyerEmail", "support@oneclickinternetbroadbandservices.com")
+                        put("buyerEmail", "roshan@oneclickinternetbroadbandservices.com")
                         put("buyerPhoneNumber", "7208749934")
-                        put("buyerFirstName", "Operator")
-                        put("buyerLastName", "Test")
-                        put("productDescription", "OneClick Gateway Test ₹10")
+                        put("buyerFirstName", "ROSHAN")
+                        put("buyerLastName", "UPADHYAY")
+                        put("productDescription", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
                         put("returnUrl", "$baseUrl/api/zaakpay/callback")
-                        put("udf1", "OPERATOR_TEST")
+                        put("udf1", "roshandemo")
                         put("udf2", "7208749934")
                         put("udf3", "gateway_test")
                         put("udf4", "1")
@@ -2357,10 +2358,10 @@ class OneClickRepository(context: Context) {
                     }
                 }
 
-                PaymentGatewayKey.PAYTM -> {
+                 PaymentGatewayKey.PAYTM -> {
                     val authJson = JSONObject().apply {
                         put("mobile", "7208749934")
-                        put("userId", "OPERATOR_TEST")
+                        put("userId", "roshandemo")
                     }
                     val authReq = Request.Builder()
                         .url("$baseUrl/api/auth/customer-session")
@@ -2382,14 +2383,14 @@ class OneClickRepository(context: Context) {
 
                     val sessJson = JSONObject().apply {
                         put("paymentType", "gateway_test")
-                        put("planId", "gateway-test-10")
-                        put("planName", "OneClick Gateway Test ₹10")
-                        put("speedMbps", 0)
-                        put("months", 1)
-                        put("planValidity", "Gateway Test ₹10")
+                        put("planId", "fiber-50mbps-180d")
+                        put("planName", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
+                        put("speedMbps", 50)
+                        put("months", 6)
+                        put("planValidity", "50 Mbps - 180 Days")
                         put("amount", 10)
-                        put("customerUserId", "OPERATOR_TEST")
-                        put("customerName", "Operator Test")
+                        put("customerUserId", "roshandemo")
+                        put("customerName", "ROSHAN UPADHYAY")
                         put("customerMobile", "7208749934")
                         put("trackId", trackId)
                         put("txnid", txnid)
@@ -2425,11 +2426,11 @@ class OneClickRepository(context: Context) {
                     val reqJson = JSONObject().apply {
                         put("txnid", txnid)
                         put("amount", "10.00")
-                        put("productinfo", "OneClick Gateway Test ₹10")
-                        put("firstname", "Operator Test")
-                        put("email", "support@oneclickinternetbroadbandservices.com")
+                        put("productinfo", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
+                        put("firstname", "ROSHAN UPADHYAY")
+                        put("email", "roshan@oneclickinternetbroadbandservices.com")
                         put("phone", "7208749934")
-                        put("udf1", "OPERATOR_TEST")
+                        put("udf1", "roshandemo")
                         put("udf5", trackId)
                     }
                     val req = Request.Builder()
@@ -2523,8 +2524,8 @@ class OneClickRepository(context: Context) {
                 "receiptNo" to invoiceNo,
                 "trackId" to trackId,
                 "isTest" to true,
-                "category" to "Gateway Test ₹10",
-                "billCategory" to "Gateway Test ₹10",
+                "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                "billCategory" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
                 "description" to (note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }),
@@ -2541,7 +2542,7 @@ class OneClickRepository(context: Context) {
             }
             val logPayload = hashMapOf<String, Any>(
                 "isTest" to true,
-                "category" to "Gateway Test ₹10",
+                "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
                 "gateway" to gatewayDisplay,
@@ -2553,10 +2554,10 @@ class OneClickRepository(context: Context) {
                 "invoiceNo" to invoiceNo,
                 "txnid" to txnid,
                 "amount" to 10.0,
-                "userId" to "OPERATOR_TEST",
-                "customerName" to "Operator Test",
+                "userId" to "roshandemo",
+                "customerName" to "ROSHAN UPADHYAY",
                 "mobileNumber" to "7208749934",
-                "email" to "support@oneclickinternetbroadbandservices.com",
+                "email" to "roshan@oneclickinternetbroadbandservices.com",
                 "action" to actionName,
                 "intent" to "Gateway Test ₹10",
                 "fieldName" to "$gatewayDisplay Live Test ₹10",
@@ -2571,14 +2572,14 @@ class OneClickRepository(context: Context) {
                 TransactionItem(
                     id = txnid,
                     collection = "payments",
-                    customerName = "Operator Test",
+                    customerName = "ROSHAN UPADHYAY",
                     mobileNumber = "7208749934",
-                    userId = "OPERATOR_TEST",
+                    userId = "roshandemo",
                     customerAddress = "Kalyan East, Maharashtra - 421306",
-                    planType = "OneClick Gateway Test ₹10",
+                    planType = "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                     description = note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" },
-                    speedOrValidity = "Gateway Test ₹10",
-                    validityDays = 0,
+                    speedOrValidity = "50 Mbps - 180 Days",
+                    validityDays = 180,
                     amount = 10.0,
                     paymentMethod = gatewayDisplay,
                     utrId = finalUtr,
@@ -2587,7 +2588,7 @@ class OneClickRepository(context: Context) {
                     status = status,
                     paymentStatus = status,
                     operatorId = "oneclicknet",
-                    billCategory = "Gateway Test ₹10",
+                    billCategory = "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                     isCustomBill = false,
                     isTest = true,
                     gateway = gatewayDisplay,

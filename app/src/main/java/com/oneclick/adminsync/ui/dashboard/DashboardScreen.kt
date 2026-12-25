@@ -93,7 +93,8 @@ fun classifyTransactionTab(item: TransactionItem): String {
 fun DashboardScreen(
     initialTab: String? = null,
     onTabHandled: () -> Unit = {},
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    autoStartUpdate: Boolean = false
 ) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
@@ -212,6 +213,83 @@ fun DashboardScreen(
         ) {
             prefs.edit().putBoolean("battery_opt_prompted", true).apply()
             BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+        }
+
+        // Real-time Firestore snapshot listener for app_config/admin_sync_update
+        try {
+            val db = com.google.firebase.firestore.FirebaseFirestore.getInstance()
+            db.collection("app_config").document("admin_sync_update").addSnapshotListener { snap, _ ->
+                val data = snap?.data ?: return@addSnapshotListener
+                val remoteCode = (data["versionCode"] as? Number)?.toInt()
+                    ?: (data["buildIndex"] as? Number)?.toInt()
+                    ?: data["versionCode"]?.toString()?.toIntOrNull()
+                    ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
+
+                if (remoteCode > BuildConfig.VERSION_CODE) {
+                    val versionName = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: "v$remoteCode"
+                    val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
+
+                    val info = AppUpdateInfo(
+                        buildIndex = remoteCode,
+                        versionLabel = versionName,
+                        fileName = "OneClickAdmin_Sync-$versionName.apk",
+                        apkUrl = apkUrl
+                    )
+                    val isDifferentVersion = availableUpdate?.buildIndex != info.buildIndex
+                    availableUpdate = info
+                    isUpToDate = false
+                    updateErrorText = null
+                    if (isDifferentVersion) {
+                        downloadedApkFile = null
+                        downloadProgress = 0
+                        needsInstallPermissionHint = false
+                    }
+                    showUpdateDialog = true
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    LaunchedEffect(autoStartUpdate, availableUpdate) {
+        if (autoStartUpdate && availableUpdate != null && !isDownloadingUpdate && downloadedApkFile == null) {
+            showUpdateDialog = true
+            isDownloadingUpdate = true
+            updateErrorText = null
+            downloadedApkFile = null
+            needsInstallPermissionHint = false
+            downloadProgress = 0
+            downloadStatusText = "Starting..."
+            scope.launch {
+                val result = InAppUpdater.downloadUpdateApk(
+                    context = context,
+                    updateInfo = availableUpdate!!,
+                    onProgress = { pct, bytesRead, totalBytes ->
+                        downloadProgress = pct
+                        val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
+                        downloadStatusText = if (totalBytes > 0) {
+                            val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                            "$mbRead / $mbTotal MB"
+                        } else {
+                            "$mbRead MB"
+                        }
+                    }
+                )
+                isDownloadingUpdate = false
+                result.fold(
+                    onSuccess = { apkFile ->
+                        downloadProgress = 100
+                        downloadedApkFile = apkFile
+                        updateErrorText = null
+                    },
+                    onFailure = { err ->
+                        updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
+                    }
+                )
+            }
         }
     }
 
@@ -1447,7 +1525,7 @@ fun DashboardScreen(
                             gatewayKey = gw,
                             txnid = randTxn,
                             trackId = "TEST/$randTrack",
-                            invoiceNo = "OCF-TEST-$randInv"
+                            invoiceNo = "OCF-INV-$randInv"
                         )
                     }
                 )

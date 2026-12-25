@@ -45,7 +45,8 @@ data class TransactionItem(
         get() = isTest ||
             billCategory.contains("test", ignoreCase = true) ||
             invoiceNo.startsWith("OCF-TEST-", ignoreCase = true) ||
-            trackId.startsWith("TEST/", ignoreCase = true)
+            trackId.startsWith("TEST/", ignoreCase = true) ||
+            trackId.startsWith("RENEW/", ignoreCase = true)
 
     val isMobileAppSource: Boolean
         get() {

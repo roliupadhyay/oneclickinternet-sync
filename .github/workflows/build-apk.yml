@@ -124,9 +124,9 @@ jobs:
 
       - name: Sync Latest Version to Firestore (app_config/admin_sync_update)
         run: |
-          LATEST_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.version_name }}/OneClickAdmin_Sync-latest.apk"
+          LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${{ steps.version.outputs.version_name }}/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk"
           curl -sSfL -X PATCH \
-            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl" \
+            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl&updateMask.fieldPaths=updatedAt" \
             -H "Content-Type: application/json" \
             -d "{
               \"fields\": {
@@ -134,22 +134,28 @@ jobs:
                 \"versionCode\": { \"integerValue\": \"${{ steps.version.outputs.next_index }}\" },
                 \"versionLabel\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
                 \"versionName\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
-                \"fileName\": { \"stringValue\": \"OneClickAdmin_Sync-latest.apk\" },
+                \"fileName\": { \"stringValue\": \"OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk\" },
                 \"downloadUrl\": { \"stringValue\": \"${LATEST_URL}\" },
-                \"apkUrl\": { \"stringValue\": \"${LATEST_URL}\" }
+                \"apkUrl\": { \"stringValue\": \"${LATEST_URL}\" },
+                \"updatedAt\": { \"timestampValue\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\" }
               }
             }" || true
 
       - name: Send Admin Push Notification (OneClickAdmin_Sync Update Ready)
         env:
           NEXT_INDEX: ${{ steps.version.outputs.next_index }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
+          LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${VERSION_NAME}/OneClickAdmin_Sync-${VERSION_NAME}.apk"
           PAYLOAD=$(jq -n \
             --arg topic "admin_alerts" \
-            --arg title "⚡ OneClickAdmin_Sync Update Ready (v${NEXT_INDEX})" \
-            --arg body "Tap now to download and install the latest OneClickAdmin_Sync version." \
+            --arg title "🚀 New Update Available (${VERSION_NAME})" \
+            --arg body "Tap 'Download Now' to install OneClickAdmin_Sync ${VERSION_NAME} instantly without losing data." \
             --arg type "app_update" \
-            '{topic: $topic, title: $title, body: $body, type: $type}')
+            --arg versionCode "${NEXT_INDEX}" \
+            --arg versionName "${VERSION_NAME}" \
+            --arg downloadUrl "${LATEST_URL}" \
+            '{topic: $topic, title: $title, body: $body, type: $type, versionCode: $versionCode, versionName: $versionName, downloadUrl: $downloadUrl}')
 
           echo "Sending push payload: ${PAYLOAD}"
 
