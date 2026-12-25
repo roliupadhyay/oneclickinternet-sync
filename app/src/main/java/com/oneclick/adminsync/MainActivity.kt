@@ -13,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.oneclick.adminsync.notifications.AdminAlertKeepAliveWorker
 import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import com.oneclick.adminsync.notifications.AdminAlertMonitorService
@@ -20,7 +22,6 @@ import com.oneclick.adminsync.notifications.AdminAlertNotifier
 import com.oneclick.adminsync.ui.dashboard.DashboardScreen
 import com.oneclick.adminsync.ui.login.LoginScreen
 import com.oneclick.adminsync.ui.theme.MyApplicationTheme
-import com.google.firebase.FirebaseApp
 
 class MainActivity : ComponentActivity() {
   private var requestedTabState = mutableStateOf<String?>(null)
@@ -48,13 +49,18 @@ class MainActivity : ComponentActivity() {
       requestedTabState.value = intent?.getStringExtra("open_tab")
     } catch (_: Exception) {}
 
-    // Render UI FIRST before any Firebase or background initialization
+    // Render Compose UI IMMEDIATELY before any Firebase or background initialization
     setContent {
       MyApplicationTheme {
         LaunchedEffect(Unit) {
           try {
             if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
-              FirebaseApp.initializeApp(this@MainActivity)
+              val options = FirebaseOptions.Builder()
+                .setProjectId("oneclick-internet")
+                .setApplicationId("1:103948271625:android:oneclickadminsync")
+                .setApiKey("AIzaSyDummyKeyReplaceWithRealFromConsole")
+                .build()
+              FirebaseApp.initializeApp(this@MainActivity, options)
             }
             AdminAlertNotifier.ensureChannel(this@MainActivity)
             AdminAlertMessagingService.subscribeToAdminAlerts(this@MainActivity)
@@ -62,6 +68,7 @@ class MainActivity : ComponentActivity() {
             AdminAlertMonitorService.start(this@MainActivity)
           } catch (t: Throwable) {
             Log.e("StartupSafe", "Init warning", t)
+            // Non-fatal init notice so app never exits silently
           }
         }
 
