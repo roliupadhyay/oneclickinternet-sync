@@ -163,7 +163,10 @@ fun LazyListScope.customerLogsItems(
             else -> true
         }
         matchesSearch && matchesChip
-    }
+    }.sortedWith(
+        compareByDescending<CustomerLogItem> { it.timestamp.seconds }
+            .thenByDescending { it.timestamp.nanoseconds }
+    )
 
     // Feed Header with Live Indicator
     item(key = "logs_feed_header") {

@@ -87,7 +87,10 @@ class OneClickRepository(context: Context) {
                 collections.forEach { c ->
                     combined.addAll(listMap[c]?.values ?: emptyList())
                 }
-                combined.sortByDescending { it.timestamp.seconds }
+                combined.sortWith(
+                    compareByDescending<TransactionItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
                 trySend(combined)
             }
         }
@@ -117,7 +120,10 @@ class OneClickRepository(context: Context) {
 
             val items = snapshot.documents
                 .mapNotNull { mapDocumentToServiceRequest(it) }
-                .sortedByDescending { it.timestamp.seconds }
+                .sortedWith(
+                    compareByDescending<ServiceRequestItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
 
             initialized = true
             trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
@@ -148,7 +154,10 @@ class OneClickRepository(context: Context) {
 
             val items = snapshot.documents
                 .mapNotNull { mapDocumentToCustomerActivity(it) }
-                .sortedByDescending { it.timestamp.seconds }
+                .sortedWith(
+                    compareByDescending<CustomerActivityItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
 
             initialized = true
             trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
@@ -196,7 +205,10 @@ class OneClickRepository(context: Context) {
                 entryCollections.forEach { c ->
                     combined.addAll(listMap[c]?.values ?: emptyList())
                 }
-                combined.sortByDescending { it.timestamp.seconds }
+                combined.sortWith(
+                    compareByDescending<UnifiedCustomerEntry> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
                 trySend(RealtimeCollectionUpdate(items = combined, newlyAdded = newlyAdded))
             }
         }

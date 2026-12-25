@@ -154,7 +154,10 @@ fun LazyListScope.allCustomersAndEntriesItems(
             else -> true
         }
         matchesSearch && matchesFilter
-    }
+    }.sortedWith(
+        compareByDescending<UnifiedCustomerEntry> { it.timestamp.seconds }
+            .thenByDescending { it.timestamp.nanoseconds }
+    )
 
     item(key = "cust_header") {
         Row(

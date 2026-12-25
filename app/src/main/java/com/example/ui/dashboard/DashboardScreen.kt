@@ -469,7 +469,10 @@ fun DashboardScreen(
             }
 
             matchesSearch && matchesTab && matchesMode
-        }
+        }.sortedWith(
+            compareByDescending<TransactionItem> { it.timestamp.seconds }
+                .thenByDescending { it.timestamp.nanoseconds }
+        )
     }
 
     if (showGatewayManager) {

@@ -145,7 +145,10 @@ fun LazyListScope.customerRequestsAndActivityItems(
             else -> true
         }
         matchesSearch && matchesFilter
-    }
+    }.sortedWith(
+        compareByDescending<ServiceRequestItem> { it.timestamp.seconds }
+            .thenByDescending { it.timestamp.nanoseconds }
+    )
 
     val filteredTickets = tickets.filter { t ->
         val matchesSearch = searchQuery.isBlank() ||
@@ -163,7 +166,10 @@ fun LazyListScope.customerRequestsAndActivityItems(
             else -> false
         }
         matchesSearch && matchesFilter
-    }
+    }.sortedWith(
+        compareByDescending<TransactionItem> { it.timestamp.seconds }
+            .thenByDescending { it.timestamp.nanoseconds }
+    )
 
     val filteredActivities = activities.filter { act ->
         val matchesSearch = searchQuery.isBlank() ||
@@ -175,7 +181,10 @@ fun LazyListScope.customerRequestsAndActivityItems(
 
         val matchesFilter = requestFilter == "All" || requestFilter == "Activity"
         matchesSearch && matchesFilter
-    }
+    }.sortedWith(
+        compareByDescending<CustomerActivityItem> { it.timestamp.seconds }
+            .thenByDescending { it.timestamp.nanoseconds }
+    )
 
     if (requestFilter == "All" || requestFilter == "Tickets" || requestFilter == "Pending" || requestFilter == "Completed") {
         item(key = "tickets_header") {
