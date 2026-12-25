@@ -1650,24 +1650,6 @@ class OneClickRepository(context: Context) {
         false to lastReason
     }
 
-    suspend fun hideNotice(noticeId: String): Result<Unit> {
-        return try {
-            db.collection("notices").document(noticeId).set(
-                mapOf(
-                    "active" to false,
-                    "hiddenAt" to FieldValue.serverTimestamp(),
-                    "hiddenBy" to "oneclicknet"
-                ),
-                SetOptions.merge()
-            ).await()
-            Result.success(Unit)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
     private suspend fun cleanupNoticeStorageFile(storagePath: String) {
         if (storagePath.isBlank() || !storagePath.startsWith("pushed_files/")) return
         try {
@@ -2752,8 +2734,9 @@ class OneClickRepository(context: Context) {
             } catch (_: Exception) {
                 ""
             }
+            val matchedInv = existingMatch?.second
             val finalInvoiceNo = when {
-                !existingMatch?.second.isNullOrBlank() -> existingMatch!!.second
+                !matchedInv.isNullOrBlank() -> matchedInv
                 existingSelfInv.matches(Regex("^OCF-INV-\\d{8}-\\d{6}$")) -> existingSelfInv
                 else -> generateUniqueInvoiceNo(preferred = invoiceNo, excludeDocId = targetDocId)
             }
