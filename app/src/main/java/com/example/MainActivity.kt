@@ -38,19 +38,7 @@ class MainActivity : ComponentActivity() {
     }
 
     try {
-      if (FirebaseApp.getApps(this).isEmpty()) {
-        FirebaseApp.initializeApp(this)
-      }
-    } catch (e: Exception) {
-      e.printStackTrace()
-    }
-
-    try {
       enableEdgeToEdge()
-      AdminAlertNotifier.ensureChannel(this)
-      AdminAlertMessagingService.subscribeToAdminAlerts(this)
-      AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this)
-      AdminAlertMonitorService.start(this)
     } catch (e: Exception) {
       e.printStackTrace()
     }
@@ -61,6 +49,21 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       MyApplicationTheme {
+        // Initialize Firebase and background monitoring safely after UI inflation
+        LaunchedEffect(Unit) {
+          try {
+            if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
+              FirebaseApp.initializeApp(this@MainActivity)
+            }
+            AdminAlertNotifier.ensureChannel(this@MainActivity)
+            AdminAlertMessagingService.subscribeToAdminAlerts(this@MainActivity)
+            AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this@MainActivity)
+            AdminAlertMonitorService.start(this@MainActivity)
+          } catch (e: Exception) {
+            e.printStackTrace()
+          }
+        }
+
         val err = startupErrorState.value
         if (err != null) {
           Surface(
