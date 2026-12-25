@@ -40,6 +40,23 @@ class MainActivity : ComponentActivity() {
     }
 
     try {
+      if (FirebaseApp.getApps(this).isEmpty()) {
+        val options = FirebaseOptions.Builder()
+          .setProjectId("oneclick-internet")
+          .setApplicationId("1:946474977733:android:0f6cf3d4aecf026309e3ac")
+          .setApiKey("AIzaSyBLP5SuFyQnwM1q1WTQUP5mXtouZsjRgvU")
+          .build()
+        FirebaseApp.initializeApp(this, options)
+      }
+    } catch (e: Exception) {
+      try {
+        if (FirebaseApp.getApps(this).isEmpty()) {
+          FirebaseApp.initializeApp(this)
+        }
+      } catch (_: Exception) {}
+    }
+
+    try {
       enableEdgeToEdge()
     } catch (e: Exception) {
       e.printStackTrace()
@@ -49,26 +66,16 @@ class MainActivity : ComponentActivity() {
       requestedTabState.value = intent?.getStringExtra("open_tab")
     } catch (_: Exception) {}
 
-    // Render Compose UI IMMEDIATELY before any Firebase or background initialization
     setContent {
       MyApplicationTheme {
         LaunchedEffect(Unit) {
           try {
-            if (FirebaseApp.getApps(this@MainActivity).isEmpty()) {
-              val options = FirebaseOptions.Builder()
-                .setProjectId("oneclick-internet")
-                .setApplicationId("1:103948271625:android:oneclickadminsync")
-                .setApiKey("AIzaSyDummyKeyReplaceWithRealFromConsole")
-                .build()
-              FirebaseApp.initializeApp(this@MainActivity, options)
-            }
             AdminAlertNotifier.ensureChannel(this@MainActivity)
             AdminAlertMessagingService.subscribeToAdminAlerts(this@MainActivity)
             AdminAlertKeepAliveWorker.schedulePeriodicKeepAlive(this@MainActivity)
             AdminAlertMonitorService.start(this@MainActivity)
           } catch (t: Throwable) {
             Log.e("StartupSafe", "Init warning", t)
-            // Non-fatal init notice so app never exits silently
           }
         }
 
