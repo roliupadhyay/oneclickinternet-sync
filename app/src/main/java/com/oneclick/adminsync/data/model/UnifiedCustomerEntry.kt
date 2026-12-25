@@ -28,7 +28,9 @@ data class UnifiedCustomerEntry(
     val technicianPhone: String = "",
     val hasCompletionOtp: Boolean = false,
     val otpVerified: Boolean = false,
-    val otpLocked: Boolean = false
+    val otpLocked: Boolean = false,
+    val kycStatus: String = "KYC Pending",
+    val accountStatus: String = ""
 ) {
     val isFiberApp: Boolean
         get() {
@@ -65,6 +67,12 @@ data class UnifiedCustomerEntry(
 
     val isTechnicianAssigned: Boolean
         get() = technicianStatus.equals("Technician Assigned", ignoreCase = true) || technicianName.isNotBlank()
+
+    val isKycVerified: Boolean
+        get() {
+            val k = kycStatus.trim().lowercase()
+            return k == "kyc verified" || k == "verified" || k == "approved" || k == "active"
+        }
 
     val safeDocumentUrl: String
         get() = sanitizeHttpUrl(kycDocumentUrl)

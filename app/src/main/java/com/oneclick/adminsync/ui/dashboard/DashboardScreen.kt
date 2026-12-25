@@ -80,6 +80,7 @@ import java.util.*
 fun classifyTransactionTab(item: TransactionItem): String {
     val s = item.paymentStatus.ifBlank { item.status }.trim().lowercase(Locale.ROOT)
     return when {
+        s.contains("refund") || s.contains("revers") -> "Refunded"
         item.isPaid || s == "paid" || s == "success" || s == "completed" || s == "verified" || s == "installed & active" || s == "active" -> "Paid"
         s == "failed" || s == "cancelled" || s.contains("fail") -> "Failed"
         s == "unpaid" -> "Unpaid"
@@ -141,6 +142,9 @@ fun DashboardScreen(
     var newAlertMessage by remember { mutableStateOf<String?>(null) }
     var markAsPaidTarget by remember { mutableStateOf<TransactionItem?>(null) }
     var markAsUnpaidTarget by remember { mutableStateOf<TransactionItem?>(null) }
+    var editUtrTarget by remember { mutableStateOf<TransactionItem?>(null) }
+    var isSavingUtr by remember { mutableStateOf(false) }
+    var busyApprovalIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var assignTechTarget by remember { mutableStateOf<TechnicianDispatchTarget?>(null) }
     var isAssigningTech by remember { mutableStateOf(false) }
@@ -555,6 +559,73 @@ fun DashboardScreen(
     val inProcessCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "In Process" } }
     val failedCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "Failed" } }
     val unpaidCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "Unpaid" } }
+    val refundedCount = remember(transactions) { transactions.count { classifyTransactionTab(it) == "Refunded" } }
+
+    fun handleQuickStatusUpdate(item: TransactionItem, newStatus: String) {
+        if (item.id in busyApprovalIds) return
+        busyApprovalIds = busyApprovalIds + item.id
+        scope.launch {
+            val res = repository.updateTransactionPaymentStatus(
+                item = item,
+                newStatus = newStatus,
+                paymentMethod = item.paymentMethod,
+                utrId = item.utrId
+            )
+            busyApprovalIds = busyApprovalIds - item.id
+            res.fold(
+                onSuccess = {
+                    Toast.makeText(
+                        context,
+                        "${item.customerName}: Marked $newStatus (synced live)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onFailure = { err ->
+                    Toast.makeText(
+                        context,
+                        "Status update failed: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
+        }
+    }
+
+    fun handleToggleCustomerKyc(
+        item: TransactionItem,
+        matchedCustomer: UnifiedCustomerEntry?,
+        verify: Boolean
+    ) {
+        if (item.id in busyApprovalIds) return
+        busyApprovalIds = busyApprovalIds + item.id
+        scope.launch {
+            val res = repository.updateCustomerKycStatus(
+                userId = item.userId.ifBlank { matchedCustomer?.userId.orEmpty() },
+                mobileNumber = item.mobileNumber.ifBlank { matchedCustomer?.mobile.orEmpty() },
+                customerName = item.customerName.ifBlank { matchedCustomer?.name.orEmpty() },
+                verified = verify,
+                knownCustomerDocId = if (matchedCustomer?.collection == "customers") matchedCustomer.id else ""
+            )
+            busyApprovalIds = busyApprovalIds - item.id
+            res.fold(
+                onSuccess = {
+                    val label = if (verify) "KYC Verified & Active" else "KYC Pending"
+                    Toast.makeText(
+                        context,
+                        "${item.customerName}: $label (synced live)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                },
+                onFailure = { err ->
+                    Toast.makeText(
+                        context,
+                        "KYC update failed: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            )
+        }
+    }
 
     val filteredTransactions = remember(transactions, searchQuery, selectedFilter, selectedMode) {
         transactions.filter { item ->
@@ -1329,6 +1400,25 @@ fun DashboardScreen(
             }
 
             if (activeSection == "home") {
+                item(key = "payment_kyc_approval_center_top") {
+                    PaymentKycApprovalCenterHomeCard(
+                        transactions = transactions,
+                        customerEntries = customerEntries,
+                        selectedTab = selectedFilter,
+                        paidCount = paidCount,
+                        inProcessCount = inProcessCount,
+                        failedCount = failedCount,
+                        unpaidCount = unpaidCount,
+                        refundedCount = refundedCount,
+                        busyIds = busyApprovalIds,
+                        onSelectTab = { selectedFilter = it },
+                        onViewAll = { activeSection = "payments" },
+                        onQuickStatusUpdate = { item, status -> handleQuickStatusUpdate(item, status) },
+                        onEditUtr = { item -> editUtrTarget = item },
+                        onToggleKyc = { item, cust, verify -> handleToggleCustomerKyc(item, cust, verify) },
+                        onOpenInvoice = { item -> previewInvoiceItem = item }
+                    )
+                }
                 item(key = "compact_home_dashboard") {
                     val activeNoticesCount = remember(notices) { notices.count { it.active } }
                     val totalKycDocs = remember(customerDocuments, customerEntries) {
@@ -1809,62 +1899,17 @@ fun DashboardScreen(
                 )
             }
 
-            // 4 Clean, Separate, Zero-Confusion Status Tabs
-            item {
-                val statusTabs = listOf(
-                    Triple("Paid", "✅ Paid", paidCount),
-                    Triple("In Process", "⏳ In Process", inProcessCount),
-                    Triple("Failed", "❌ Failed", failedCount),
-                    Triple("Unpaid", "📋 Unpaid", unpaidCount)
+            // Prominent 5-Tab Live Highlighted Status Strip
+            item(key = "five_tab_approval_strip") {
+                PaymentApprovalStatusStrip(
+                    selectedTab = selectedFilter,
+                    paidCount = paidCount,
+                    inProcessCount = inProcessCount,
+                    failedCount = failedCount,
+                    unpaidCount = unpaidCount,
+                    refundedCount = refundedCount,
+                    onSelectTab = { selectedFilter = it }
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    statusTabs.forEach { (tabKey, tabLabel, count) ->
-                        val isSelected = selectedFilter == tabKey
-                        Surface(
-                            onClick = { selectedFilter = tabKey },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected)
-                                MaterialTheme.colorScheme.primary
-                            else
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("tab_status_$tabKey")
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = tabLabel,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (isSelected)
-                                        MaterialTheme.colorScheme.onPrimary
-                                    else
-                                        MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(modifier = Modifier.height(1.dp))
-                                Text(
-                                    text = "$count",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isSelected)
-                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.95f)
-                                    else
-                                        MaterialTheme.colorScheme.primary
-                                )
-                            }
-                        }
-                    }
-                }
             }
 
             // Payment Mode Selection Chips
@@ -1959,37 +2004,19 @@ fun DashboardScreen(
                 }
             } else {
                 items(filteredTransactions, key = { "${it.collection}_${it.id}" }) { item ->
-                    TransactionCard(
+                    val matchedCustomer = remember(item, customerEntries) {
+                        findMatchingCustomerForTransaction(item, customerEntries)
+                    }
+                    PaymentKycApprovalItemCard(
                         item = item,
+                        matchedCustomer = matchedCustomer,
+                        isBusy = item.id in busyApprovalIds,
                         onOpenInvoice = { previewInvoiceItem = item },
-                        onMarkAsPaid = { markAsPaidTarget = item },
-                        onMarkAsUnpaid = { markAsUnpaidTarget = item },
-                        onAssignTechnician = {
-                            assignTechError = null
-                            assignTechTarget = TechnicianDispatchTarget(
-                                collection = item.collection,
-                                docId = item.id,
-                                customerName = item.customerName,
-                                userId = item.userId,
-                                mobileNumber = item.mobileNumber,
-                                planOrIssue = item.planType,
-                                currentTechName = item.technicianName,
-                                currentTechPhone = item.technicianPhone
-                            )
-                        },
-                        onOpenOtpVerify = {
-                            otpVerifyError = null
-                            otpVerifyTarget = TechnicianDispatchTarget(
-                                collection = item.collection,
-                                docId = item.id,
-                                customerName = item.customerName,
-                                userId = item.userId,
-                                mobileNumber = item.mobileNumber,
-                                planOrIssue = item.planType
-                            )
-                        }
+                        onQuickStatusUpdate = { status -> handleQuickStatusUpdate(item, status) },
+                        onEditUtr = { editUtrTarget = item },
+                        onToggleKyc = { verify -> handleToggleCustomerKyc(item, matchedCustomer, verify) }
                     )
-            }
+                }
             }
             }
         }
@@ -2034,6 +2061,39 @@ fun DashboardScreen(
             onHome = {
                 previewInvoiceItem = null
                 activeSection = "home"
+            }
+        )
+    }
+
+    if (editUtrTarget != null) {
+        val target = editUtrTarget!!
+        EditUtrConfirmDialog(
+            item = target,
+            isSaving = isSavingUtr,
+            onDismiss = { if (!isSavingUtr) editUtrTarget = null },
+            onSaveUtr = { newUtr ->
+                isSavingUtr = true
+                scope.launch {
+                    val res = repository.updateTransactionUtrOnly(target, newUtr)
+                    isSavingUtr = false
+                    res.fold(
+                        onSuccess = {
+                            editUtrTarget = null
+                            Toast.makeText(
+                                context,
+                                "Bank UTR updated & synced: $newUtr",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                "Failed to save UTR: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
             }
         )
     }

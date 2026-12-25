@@ -246,6 +246,16 @@ class OneClickRepository(context: Context) {
         val otpVerified = (data["otpVerified"] as? Boolean) == true
         val otpLocked = (data["otpLocked"] as? Boolean) == true
 
+        val rawKycVerifiedBool = (data["kycVerified"] as? Boolean) == true
+        val rawKycStatus = extractString(data, "kycStatus", "kyc_status", "verificationStatus", "kycState")
+        val resolvedKycStatus = when {
+            rawKycStatus.contains("verif", ignoreCase = true) || rawKycStatus.contains("approv", ignoreCase = true) -> "KYC Verified"
+            rawKycStatus.contains("pend", ignoreCase = true) -> "KYC Pending"
+            rawKycVerifiedBool -> "KYC Verified"
+            else -> "KYC Pending"
+        }
+        val resolvedAccountStatus = extractString(data, "accountStatus", "status")
+
         return UnifiedCustomerEntry(
             id = doc.id,
             collection = col,
@@ -271,7 +281,9 @@ class OneClickRepository(context: Context) {
             technicianPhone = extractString(data, "technicianPhone", "assignedTechnicianPhone", "techPhone"),
             hasCompletionOtp = otpStr.length == 4 && !otpVerified && !otpLocked,
             otpVerified = otpVerified,
-            otpLocked = otpLocked
+            otpLocked = otpLocked,
+            kycStatus = resolvedKycStatus,
+            accountStatus = resolvedAccountStatus
         )
     }
 
@@ -845,19 +857,25 @@ class OneClickRepository(context: Context) {
         utrId: String = ""
     ): Result<Unit> {
         return try {
+            val cleanStatus = newStatus.trim()
+            val cleanUtr = utrId.trim()
             val updates = mutableMapOf<String, Any>(
-                "status" to newStatus,
-                "paymentStatus" to newStatus
+                "status" to cleanStatus,
+                "paymentStatus" to cleanStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to System.currentTimeMillis()
             )
             if (paymentMethod.isNotBlank()) {
-                updates["paymentMethod"] = paymentMethod
+                updates["paymentMethod"] = paymentMethod.trim()
             }
-            if (utrId.isNotBlank()) {
-                updates["utrId"] = utrId
+            if (cleanUtr.isNotBlank()) {
+                updates["utrId"] = cleanUtr
+                updates["utr"] = cleanUtr
+                updates["bankUtr"] = cleanUtr
             }
-            if (newStatus.equals("Paid", ignoreCase = true) && item.invoiceNo.isBlank()) {
+            if (cleanStatus.equals("Paid", ignoreCase = true) && item.invoiceNo.isBlank()) {
                 val existing = findExistingPaymentByUtrOrTxn(
-                    utr = utrId.ifBlank { item.utrId },
+                    utr = cleanUtr.ifBlank { item.utrId },
                     txnid = item.id,
                     excludeDocId = item.id
                 )
@@ -868,6 +886,108 @@ class OneClickRepository(context: Context) {
             db.collection(item.collection).document(item.id)
                 .update(updates)
                 .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTransactionUtrOnly(
+        item: TransactionItem,
+        newUtr: String
+    ): Result<Unit> {
+        val cleanUtr = newUtr.trim()
+        if (cleanUtr.isBlank()) {
+            return Result.failure(IllegalArgumentException("Bank UTR Number cannot be empty."))
+        }
+        return try {
+            val updates = hashMapOf<String, Any>(
+                "utrId" to cleanUtr,
+                "utr" to cleanUtr,
+                "bankUtr" to cleanUtr,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to System.currentTimeMillis()
+            )
+            db.collection(item.collection).document(item.id)
+                .update(updates)
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Toggles a customer's KYC status in `(default)` Firestore DB (`customers` collection)
+     * between `KYC Verified` (with `status = "Active"`) and `KYC Pending`.
+     */
+    suspend fun updateCustomerKycStatus(
+        userId: String,
+        mobileNumber: String,
+        customerName: String,
+        verified: Boolean,
+        knownCustomerDocId: String = ""
+    ): Result<Unit> {
+        val cleanUid = userId.trim()
+        val cleanMob = mobileNumber.filter { it.isDigit() }.takeLast(10)
+        val cleanName = customerName.trim().ifBlank { "Customer" }
+
+        val kycLabel = if (verified) "KYC Verified" else "KYC Pending"
+        val accountLabel = if (verified) "Active" else "Pending"
+
+        val payload = hashMapOf<String, Any>(
+            "kycStatus" to kycLabel,
+            "kyc_status" to kycLabel,
+            "kycVerified" to verified,
+            "status" to accountLabel,
+            "accountStatus" to accountLabel,
+            "kycUpdatedAt" to FieldValue.serverTimestamp(),
+            "kycUpdatedBy" to "oneclicknet"
+        )
+        if (cleanUid.isNotBlank()) payload["userId"] = cleanUid
+        if (cleanMob.isNotBlank()) {
+            payload["mobileNumber"] = cleanMob
+            payload["mobile"] = cleanMob
+        }
+        if (cleanName.isNotBlank()) payload["customerName"] = cleanName
+
+        return try {
+            val targetDocId = when {
+                knownCustomerDocId.isNotBlank() -> knownCustomerDocId
+                else -> {
+                    var matchedId = ""
+                    if (cleanUid.isNotBlank()) {
+                        val direct = db.collection("customers").document(cleanUid).get().await()
+                        if (direct.exists()) {
+                            matchedId = direct.id
+                        } else {
+                            val q = db.collection("customers").whereEqualTo("userId", cleanUid).limit(1).get().await()
+                            matchedId = q.documents.firstOrNull()?.id.orEmpty()
+                        }
+                    }
+                    if (matchedId.isBlank() && cleanMob.length >= 8) {
+                        val qMob = db.collection("customers").whereEqualTo("mobileNumber", cleanMob).limit(1).get().await()
+                        matchedId = qMob.documents.firstOrNull()?.id.orEmpty()
+                        if (matchedId.isBlank()) {
+                            val qMobAlt = db.collection("customers").whereEqualTo("mobile", cleanMob).limit(1).get().await()
+                            matchedId = qMobAlt.documents.firstOrNull()?.id.orEmpty()
+                        }
+                    }
+                    matchedId.ifBlank {
+                        cleanUid.ifBlank { cleanMob.ifBlank { "cust_${System.currentTimeMillis()}" } }
+                    }
+                }
+            }
+
+            db.collection("customers")
+                .document(targetDocId)
+                .set(payload, SetOptions.merge())
+                .await()
+
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
