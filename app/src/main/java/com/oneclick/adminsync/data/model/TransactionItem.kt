@@ -3,6 +3,8 @@ package com.oneclick.adminsync.data.model
 import com.google.firebase.Timestamp
 import java.util.Locale
 
+const val TEST_PAYMENT_TTL_MS: Long = 12L * 60L * 60L * 1000L // 12 hours in milliseconds
+
 data class TransactionItem(
     val id: String = "",
     val collection: String = "payments", // "payments", "bookings", "renewals"
@@ -38,7 +40,9 @@ data class TransactionItem(
     val pinCode: String = "",
     val discountAmount: Double = 0.0,
     val serviceStartDate: String = "",
-    val serviceEndDate: String = ""
+    val serviceEndDate: String = "",
+    val expiresAtMs: Long = 0L,
+    val createdAtMs: Long = 0L
 ) {
     val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && collection != "iptv_activations" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"
@@ -48,9 +52,38 @@ data class TransactionItem(
 
     val isTestPayment: Boolean
         get() = isTest ||
+            userId.equals("roshandemo", ignoreCase = true) ||
             billCategory.contains("test", ignoreCase = true) ||
             invoiceNo.startsWith("OCF-TEST-", ignoreCase = true) ||
             trackId.startsWith("TEST/", ignoreCase = true)
+
+    val resolvedCreatedAtMs: Long
+        get() = when {
+            createdAtMs > 0L -> createdAtMs
+            else -> timestamp.seconds * 1000L + timestamp.nanoseconds / 1_000_000L
+        }
+
+    fun isExpiredTestPayment(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isTestPayment) return false
+        if (expiresAtMs > 0L && nowMs >= expiresAtMs) return true
+        val created = resolvedCreatedAtMs
+        return created > 0L && (nowMs - created) >= TEST_PAYMENT_TTL_MS
+    }
+
+    fun remainingTestTtlBadgeLabel(nowMs: Long = System.currentTimeMillis()): String {
+        if (!isTestPayment) return ""
+        val targetExpiry = if (expiresAtMs > 0L) expiresAtMs else resolvedCreatedAtMs + TEST_PAYMENT_TTL_MS
+        val remainingMs = (targetExpiry - nowMs).coerceAtLeast(0L)
+        if (remainingMs <= 0L) return "⏱ Expiring now"
+        val totalMinutes = (remainingMs / 60_000L).toInt()
+        val hours = totalMinutes / 60
+        val mins = totalMinutes % 60
+        return when {
+            hours >= 11 -> "⏱ Auto-deletes in 12h"
+            hours > 0 -> "⏱ Auto-deletes in ${hours}h ${mins}m"
+            else -> "⏱ Auto-deletes in ${mins.coerceAtLeast(1)}m"
+        }
+    }
 
     val isMobileAppSource: Boolean
         get() {

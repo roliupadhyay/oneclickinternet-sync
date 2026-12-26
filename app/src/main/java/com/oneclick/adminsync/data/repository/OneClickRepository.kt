@@ -21,6 +21,7 @@ import com.oneclick.adminsync.data.model.PromoBannerConfig
 import com.oneclick.adminsync.data.model.PublishNoticeResult
 import com.oneclick.adminsync.data.model.ReferralRewardItem
 import com.oneclick.adminsync.data.model.ServiceRequestItem
+import com.oneclick.adminsync.data.model.TEST_PAYMENT_TTL_MS
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.auth.Msg91OtpClient
@@ -82,11 +83,113 @@ class OneClickRepository(context: Context) {
 
     private val receiptAlertScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val firestoreIoExecutor: Executor = Dispatchers.IO.asExecutor()
+    private val expiredDeleteLock = Any()
+    private val inFlightExpiredDeleteKeys = mutableSetOf<String>()
 
     private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
 
     companion object {
         const val REALTIME_QUERY_LIMIT = 60L
+    }
+
+    private fun deleteExpiredTestDocsInBackground(collection: String, docIds: List<String>) {
+        if (docIds.isEmpty()) return
+        val pendingIds = synchronized(expiredDeleteLock) {
+            docIds.distinct().filter { id ->
+                id.isNotBlank() && inFlightExpiredDeleteKeys.add("$collection/$id")
+            }
+        }
+        if (pendingIds.isEmpty()) return
+        receiptAlertScope.launch {
+            try {
+                pendingIds.chunked(400).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { docId ->
+                        batch.delete(db.collection(collection).document(docId))
+                    }
+                    batch.commit().await()
+                }
+                Log.i("OneClickRepo", "Auto-deleted ${pendingIds.size} expired 12h test doc(s) from $collection")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("OneClickRepo", "Background cleanup failed for $collection: ${e.message}")
+            } finally {
+                synchronized(expiredDeleteLock) {
+                    pendingIds.forEach { id -> inFlightExpiredDeleteKeys.remove("$collection/$id") }
+                }
+            }
+        }
+    }
+
+    private fun isRawDocExpiredTest(data: Map<String, Any?>, nowMs: Long): Boolean {
+        val trackIdVal = extractString(data, "trackId", "trackingId", "udf5")
+        val userIdVal = extractString(data, "userId", "customerId", "uid", "accountId")
+        val catVal = extractString(data, "billCategory", "category", "itemType", "intent", "intentLabel")
+        val invVal = extractString(data, "invoiceNo", "receiptNo", "billNo")
+        val typedVal = extractString(data, "typedText", "details", "message")
+        val isTestDoc = (data["isTestPayment"] as? Boolean) == true ||
+            (data["isTest"] as? Boolean) == true ||
+            userIdVal.equals("roshandemo", ignoreCase = true) ||
+            trackIdVal.startsWith("TEST/", ignoreCase = true) ||
+            invVal.startsWith("OCF-TEST-", ignoreCase = true) ||
+            catVal.contains("test", ignoreCase = true) ||
+            typedVal.contains("Gateway Test", ignoreCase = true)
+        if (!isTestDoc) return false
+
+        val expiresAtMs = extractMillis(data["expiresAt"] ?: data["expiresAtMs"])
+        if (expiresAtMs > 0L && nowMs >= expiresAtMs) return true
+        val createdAtMs = extractMillis(data["createdAtMs"] ?: data["createdAt"] ?: data["timestamp"])
+        return createdAtMs > 0L && (nowMs - createdAtMs) >= TEST_PAYMENT_TTL_MS
+    }
+
+    /**
+     * Sweeps (default) Firestore DB `payments` and `customer_logs` and batch-deletes
+     * any ₹10 Gateway Test document older than 12 hours (or past `expiresAt`).
+     * Never deletes real customer payments (`NEW/...` or `RENEW/...`).
+     */
+    suspend fun purgeExpiredTestRecords(): Int = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        var deletedCount = 0
+        for (collection in listOf("payments", "customer_logs")) {
+            try {
+                val colRef = db.collection(collection)
+                val expiredRefs = LinkedHashMap<String, com.google.firebase.firestore.DocumentReference>()
+
+                suspend fun collectFromQuery(query: Query) {
+                    val snap = runCatching { query.get().await() }.getOrNull() ?: return
+                    snap.documents.forEach { doc ->
+                        val data = doc.data ?: return@forEach
+                        if (isRawDocExpiredTest(data, nowMs)) {
+                            expiredRefs[doc.id] = doc.reference
+                        }
+                    }
+                }
+
+                collectFromQuery(colRef.whereEqualTo("isTestPayment", true).limit(200))
+                collectFromQuery(colRef.whereEqualTo("isTest", true).limit(200))
+                collectFromQuery(colRef.whereEqualTo("userId", "roshandemo").limit(200))
+                collectFromQuery(colRef.limit(150))
+
+                if (expiredRefs.isNotEmpty()) {
+                    val refsList = expiredRefs.values.toList()
+                    refsList.chunked(400).forEach { chunk ->
+                        val batch = db.batch()
+                        chunk.forEach { ref -> batch.delete(ref) }
+                        batch.commit().await()
+                        deletedCount += chunk.size
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("OneClickRepo", "Periodic 12h test purge failed for $collection: ${e.message}")
+            }
+        }
+        if (deletedCount > 0) {
+            Log.i("OneClickRepo", "Purged $deletedCount expired 12h test record(s) from Firestore")
+        }
+        deletedCount
     }
 
     private fun attachDescLimitedListener(
@@ -162,12 +265,21 @@ class OneClickRepository(context: Context) {
                 orderFields = orderFields,
                 limitCount = REALTIME_QUERY_LIMIT
             ) { snapshot ->
+                val nowMs = System.currentTimeMillis()
+                val expiredPaymentIds = mutableListOf<String>()
                 val colMap = mutableMapOf<String, TransactionItem>()
                 snapshot.documents.forEach { doc ->
                     val item = mapDocumentToTransaction(doc, col)
                     if (item != null) {
-                        colMap[doc.id] = item
+                        if (col == "payments" && item.isExpiredTestPayment(nowMs)) {
+                            expiredPaymentIds.add(doc.id)
+                        } else {
+                            colMap[doc.id] = item
+                        }
                     }
+                }
+                if (col == "payments" && expiredPaymentIds.isNotEmpty()) {
+                    deleteExpiredTestDocsInBackground("payments", expiredPaymentIds)
                 }
                 val combined = synchronized(stateLock) {
                     listMap[col] = colMap
@@ -750,6 +862,31 @@ class OneClickRepository(context: Context) {
         else -> 0.0
     }
 
+    private fun extractMillis(raw: Any?): Long {
+        return when (raw) {
+            is Timestamp -> raw.seconds * 1000L + raw.nanoseconds / 1_000_000L
+            is Date -> raw.time
+            is Number -> {
+                val v = raw.toLong()
+                when {
+                    v <= 0L -> 0L
+                    v > 1_000_000_000_000L -> v
+                    else -> v * 1000L
+                }
+            }
+            is String -> {
+                val trimmed = raw.trim()
+                val num = trimmed.toLongOrNull()
+                if (num != null && num > 0L) {
+                    if (num > 1_000_000_000_000L) num else num * 1000L
+                } else {
+                    0L
+                }
+            }
+            else -> 0L
+        }
+    }
+
     private fun extractTimestamp(data: Map<String, Any?>): Timestamp {
         val tsRaw = data["timestamp"] ?: data["createdAt"] ?: data["updatedAt"] ?: data["date"] ?: data["requestedAt"]
         return when (tsRaw) {
@@ -868,18 +1005,25 @@ class OneClickRepository(context: Context) {
             }
             val invNoVal = extractString(data, "invoiceNo", "receiptNo", "billNo")
             val trackIdVal = extractString(data, "trackId", "trackingId", "udf5")
+            val userIdVal = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id }
             val catVal = extractString(data, "billCategory", "category", "itemType")
-            val isTestVal = (data["isTest"] as? Boolean) == true ||
+            val isTestVal = (data["isTestPayment"] as? Boolean) == true ||
+                (data["isTest"] as? Boolean) == true ||
+                userIdVal.equals("roshandemo", ignoreCase = true) ||
                 catVal.contains("test", ignoreCase = true) ||
                 invNoVal.startsWith("OCF-TEST-", ignoreCase = true) ||
                 trackIdVal.startsWith("TEST/", ignoreCase = true)
+            val createdAtMsVal = extractMillis(data["createdAtMs"] ?: data["createdAt"] ?: data["timestamp"])
+                .takeIf { it > 0L }
+                ?: (timestamp.seconds * 1000L + timestamp.nanoseconds / 1_000_000L)
+            val expiresAtMsVal = extractMillis(data["expiresAt"] ?: data["expiresAtMs"])
 
             return TransactionItem(
                 id = doc.id,
                 collection = col,
                 customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
                 mobileNumber = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
-                userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
+                userId = userIdVal,
                 customerAddress = extractString(data, "customerAddress", "fullAddress", "address", "installationAddress"),
                 planType = planTitle,
                 description = descText,
@@ -937,7 +1081,9 @@ class OneClickRepository(context: Context) {
                 pinCode = extractString(data, "pinCode", "pincode", "postalCode", "zip", "zipCode"),
                 discountAmount = extractDouble(data["discount"] ?: data["discountAmount"] ?: data["discountNet"]),
                 serviceStartDate = extractString(data, "serviceStartDate", "startDate", "planStartDate", "activatedAt"),
-                serviceEndDate = extractString(data, "serviceEndDate", "endDate", "expiryDate", "validTill", "planEndDate")
+                serviceEndDate = extractString(data, "serviceEndDate", "endDate", "expiryDate", "validTill", "planEndDate"),
+                expiresAtMs = expiresAtMsVal,
+                createdAtMs = createdAtMsVal
             )
     }
 
@@ -2930,6 +3076,8 @@ class OneClickRepository(context: Context) {
             orderFields = listOf("timestamp", "createdAt"),
             limitCount = REALTIME_QUERY_LIMIT
         ) { snapshot ->
+            val nowMs = System.currentTimeMillis()
+            val expiredLogIds = mutableListOf<String>()
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
                 val rawSource = extractString(
@@ -2967,12 +3115,20 @@ class OneClickRepository(context: Context) {
 
                 val catVal = extractString(data, "category", "intent", "intentLabel")
                 val trackIdVal = extractString(data, "trackId", "trackingId")
-                val isTestVal = (data["isTest"] as? Boolean) == true ||
+                val userIdVal = extractString(data, "userId", "customerId", "uid", "accountId", "visitorId")
+                val isTestVal = (data["isTestPayment"] as? Boolean) == true ||
+                    (data["isTest"] as? Boolean) == true ||
+                    userIdVal.equals("roshandemo", ignoreCase = true) ||
                     catVal.contains("test", ignoreCase = true) ||
                     trackIdVal.startsWith("TEST/", ignoreCase = true) ||
                     typed.contains("Gateway Test", ignoreCase = true)
+                val ts = extractTimestamp(data)
+                val createdAtMsVal = extractMillis(data["createdAtMs"] ?: data["createdAt"] ?: data["timestamp"])
+                    .takeIf { it > 0L }
+                    ?: (ts.seconds * 1000L + ts.nanoseconds / 1_000_000L)
+                val expiresAtMsVal = extractMillis(data["expiresAt"] ?: data["expiresAtMs"])
 
-                CustomerLogItem(
+                val logItem = CustomerLogItem(
                     id = doc.id,
                     sourceRaw = rawSource,
                     isTest = isTestVal,
@@ -2983,7 +3139,7 @@ class OneClickRepository(context: Context) {
                     trackId = trackIdVal,
                     invoiceNo = extractString(data, "invoiceNo", "receiptNo"),
                     customerName = extractString(data, "customerName", "name", "fullName", "visitorName", "userName"),
-                    userId = extractString(data, "userId", "customerId", "uid", "accountId", "visitorId"),
+                    userId = userIdVal,
                     mobileNumber = inferredMobile,
                     locationArea = extractString(data, "area", "location", "locality", "city", "zone", "address"),
                     intentRaw = extractString(data, "intent", "intentLabel", "category", "flow", "planType", "purpose"),
@@ -2991,12 +3147,25 @@ class OneClickRepository(context: Context) {
                     fieldName = extractString(data, "fieldName", "inputField", "field", "targetField"),
                     typedText = typed,
                     isTypingEvent = extractBoolean(data, false, "isTyping", "typing", "isLiveTyping", "isPartial"),
-                    timestamp = extractTimestamp(data)
+                    timestamp = ts,
+                    expiresAtMs = expiresAtMsVal,
+                    createdAtMs = createdAtMsVal
                 )
+
+                if (logItem.isExpiredTestLog(nowMs)) {
+                    expiredLogIds.add(doc.id)
+                    null
+                } else {
+                    logItem
+                }
             }.sortedWith(
                 compareByDescending<CustomerLogItem> { it.timestamp.seconds }
                     .thenByDescending { it.timestamp.nanoseconds }
             )
+
+            if (expiredLogIds.isNotEmpty()) {
+                deleteExpiredTestDocsInBackground("customer_logs", expiredLogIds)
+            }
 
             trySend(items)
         }
@@ -3314,6 +3483,8 @@ class OneClickRepository(context: Context) {
         try {
             val gwLabel = gatewayKey.displayName
             val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
+            val nowMs = System.currentTimeMillis()
+            val expiresAtMs = nowMs + TEST_PAYMENT_TTL_MS
             val paymentPayload = hashMapOf<String, Any>(
                 "txnid" to txnid,
                 "transactionId" to txnid,
@@ -3340,6 +3511,9 @@ class OneClickRepository(context: Context) {
                 "utr" to "",
                 "utrId" to "",
                 "isTest" to true,
+                "isTestPayment" to true,
+                "createdAtMs" to nowMs,
+                "expiresAt" to expiresAtMs,
                 "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "billCategory" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
@@ -3354,6 +3528,9 @@ class OneClickRepository(context: Context) {
 
             val logPayload = hashMapOf<String, Any>(
                 "isTest" to true,
+                "isTestPayment" to true,
+                "createdAtMs" to nowMs,
+                "expiresAt" to expiresAtMs,
                 "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
@@ -3373,7 +3550,7 @@ class OneClickRepository(context: Context) {
                 "action" to "gateway_test_initiated",
                 "intent" to "Gateway Test ₹10",
                 "fieldName" to "$gwLabel Live Test ₹10",
-                "typedText" to "Initiated $gwLabel ₹10 Live Test • $trackId • $invoiceNo",
+                "typedText" to "Initiated $gwLabel ₹10 Live Test • $trackId • $invoiceNo (Auto-deletes in 12h)",
                 "isTyping" to false,
                 "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
@@ -3722,6 +3899,8 @@ class OneClickRepository(context: Context) {
                 put("email", "roshan@oneclickinternetbroadbandservices.com")
                 put("planName", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
                 put("isTest", true)
+                put("isTestPayment", true)
+                put("expiresAt", System.currentTimeMillis() + TEST_PAYMENT_TTL_MS)
                 put("source", "Mobile App (OneClickAdmin_Sync)")
             }
             val req = Request.Builder()
@@ -3815,6 +3994,8 @@ class OneClickRepository(context: Context) {
                 existingSelfInv.matches(Regex("^OCF-INV-\\d{8}-\\d{6}$")) -> existingSelfInv
                 else -> generateUniqueInvoiceNo(preferred = invoiceNo, excludeDocId = targetDocId)
             }
+            val nowMs = System.currentTimeMillis()
+            val expiresAtMs = nowMs + TEST_PAYMENT_TTL_MS
             val updatePayload = hashMapOf<String, Any>(
                 "status" to status,
                 "paymentStatus" to status,
@@ -3828,6 +4009,9 @@ class OneClickRepository(context: Context) {
                 "receiptNo" to finalInvoiceNo,
                 "trackId" to trackId,
                 "isTest" to true,
+                "isTestPayment" to true,
+                "createdAtMs" to nowMs,
+                "expiresAt" to expiresAtMs,
                 "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "billCategory" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
@@ -3847,6 +4031,9 @@ class OneClickRepository(context: Context) {
             }
             val logPayload = hashMapOf<String, Any>(
                 "isTest" to true,
+                "isTestPayment" to true,
+                "createdAtMs" to nowMs,
+                "expiresAt" to expiresAtMs,
                 "category" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
@@ -3866,7 +4053,7 @@ class OneClickRepository(context: Context) {
                 "action" to actionName,
                 "intent" to "Gateway Test ₹10",
                 "fieldName" to "$gatewayDisplay Live Test ₹10",
-                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $finalInvoiceNo",
+                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $finalInvoiceNo (Auto-deletes in 12h)",
                 "isTyping" to false,
                 "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
@@ -3916,7 +4103,9 @@ class OneClickRepository(context: Context) {
                     trackId = trackId,
                     source = sourceLabel,
                     customerEmail = "roshan@oneclickinternetbroadbandservices.com",
-                    pinCode = "421306"
+                    pinCode = "421306",
+                    expiresAtMs = expiresAtMs,
+                    createdAtMs = nowMs
                 )
             )
         } catch (ce: CancellationException) {

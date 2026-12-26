@@ -499,6 +499,19 @@ fun PaymentKycApprovalItemCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
+                    Surface(
+                        color = Color(0xFF451A03).copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier.testTag("approval_test_ttl_badge_${item.id}")
+                    ) {
+                        Text(
+                            text = "⏱ Auto-deletes in 12h",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFCD34D),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                 }
                 Text(
                     text = item.planType.ifBlank { item.displayServiceType },

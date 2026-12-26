@@ -71,7 +71,9 @@ import com.oneclick.adminsync.update.AppUpdateInfo
 import com.oneclick.adminsync.update.InAppUpdater
 import com.oneclick.adminsync.update.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -584,7 +586,8 @@ fun DashboardScreen(
         // 8. Real-time Live Visitor & Customer Logs (customer_logs)
         launch {
             repository.observeCustomerLogs().collect { logs ->
-                customerLogs = logs
+                val nowMs = System.currentTimeMillis()
+                customerLogs = logs.filterNot { it.isExpiredTestLog(nowMs) }
             }
         }
 
@@ -609,6 +612,26 @@ fun DashboardScreen(
                         Toast.LENGTH_LONG
                     ).show()
                 }
+            }
+        }
+
+        // 11. Periodic 12-Hour Auto-Cleanup for Expired ₹10 Gateway Test Payments & Logs
+        launch {
+            var tickCount = 0
+            while (isActive) {
+                val nowMs = System.currentTimeMillis()
+                transactions = transactions.filterNot { it.collection == "payments" && it.isExpiredTestPayment(nowMs) }
+                customerLogs = customerLogs.filterNot { it.isExpiredTestLog(nowMs) }
+                if (tickCount % 5 == 0) {
+                    val deletedCount = repository.purgeExpiredTestRecords()
+                    if (deletedCount > 0) {
+                        val afterMs = System.currentTimeMillis()
+                        transactions = transactions.filterNot { it.collection == "payments" && it.isExpiredTestPayment(afterMs) }
+                        customerLogs = customerLogs.filterNot { it.isExpiredTestLog(afterMs) }
+                    }
+                }
+                tickCount++
+                delay(60_000L)
             }
         }
     }

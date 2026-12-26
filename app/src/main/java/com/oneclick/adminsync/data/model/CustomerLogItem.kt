@@ -31,7 +31,9 @@ data class CustomerLogItem(
     val fieldName: String = "",
     val typedText: String = "",
     val isTypingEvent: Boolean = false,
-    val timestamp: Timestamp = Timestamp.now()
+    val timestamp: Timestamp = Timestamp.now(),
+    val expiresAtMs: Long = 0L,
+    val createdAtMs: Long = 0L
 ) {
     val isFiberApp: Boolean
         get() {
@@ -42,10 +44,24 @@ data class CustomerLogItem(
 
     val isTestPaymentLog: Boolean
         get() = isTest ||
+            userId.equals("roshandemo", ignoreCase = true) ||
             category.contains("test", ignoreCase = true) ||
             intentRaw.contains("test", ignoreCase = true) ||
             trackId.startsWith("TEST/", ignoreCase = true) ||
             typedText.contains("Gateway Test", ignoreCase = true)
+
+    val resolvedCreatedAtMs: Long
+        get() = when {
+            createdAtMs > 0L -> createdAtMs
+            else -> timestamp.seconds * 1000L + timestamp.nanoseconds / 1_000_000L
+        }
+
+    fun isExpiredTestLog(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isTestPaymentLog) return false
+        if (expiresAtMs > 0L && nowMs >= expiresAtMs) return true
+        val created = resolvedCreatedAtMs
+        return created > 0L && (nowMs - created) >= TEST_PAYMENT_TTL_MS
+    }
 
     val sourceBadge: String
         get() = if (isFiberApp) "📱 Mobile App" else "🌐 Website"

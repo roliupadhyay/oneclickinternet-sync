@@ -274,6 +274,20 @@ fun TransactionCard(
                                     maxLines = 1
                                 )
                             }
+                            Surface(
+                                color = Color(0xFF451A03).copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(6.dp),
+                                modifier = Modifier.testTag("txn_test_ttl_badge_${item.id}")
+                            ) {
+                                Text(
+                                    text = "⏱ Auto-deletes in 12h",
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFFFCD34D),
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                     if (item.trackId.isNotBlank()) {

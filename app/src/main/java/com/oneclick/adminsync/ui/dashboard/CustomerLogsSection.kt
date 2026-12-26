@@ -322,6 +322,20 @@ private fun CustomerLogCard(log: CustomerLogItem) {
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    if (log.isTestPaymentLog) {
+                        Surface(
+                            color = Color(0xFF451A03).copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "⏱ 12h Auto-Delete",
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                fontSize = 9.5.sp,
+                                color = Color(0xFFFCD34D),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
 
