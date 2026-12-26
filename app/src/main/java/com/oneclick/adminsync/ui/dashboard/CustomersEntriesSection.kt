@@ -36,6 +36,7 @@ fun LazyListScope.allCustomersAndEntriesItems(
     searchQuery: String,
     entryFilter: String,
     onFilterChange: (String) -> Unit,
+    onOpenProfile: (UnifiedCustomerEntry) -> Unit = {},
     onAssignTechnician: (UnifiedCustomerEntry) -> Unit = {},
     onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit = {}
 ) {
@@ -224,6 +225,7 @@ fun LazyListScope.allCustomersAndEntriesItems(
         items(filtered, key = { "entry_${it.collection}_${it.id}" }) { entry ->
             UnifiedCustomerEntryCard(
                 entry = entry,
+                onOpenProfile = { onOpenProfile(entry) },
                 onAssignTechnician = { onAssignTechnician(entry) },
                 onOpenOtpVerify = { onOpenOtpVerify(entry) }
             )
@@ -264,6 +266,7 @@ private fun dialPhone(context: Context, digits: String) {
 @Composable
 private fun UnifiedCustomerEntryCard(
     entry: UnifiedCustomerEntry,
+    onOpenProfile: () -> Unit,
     onAssignTechnician: () -> Unit,
     onOpenOtpVerify: () -> Unit
 ) {
@@ -282,6 +285,7 @@ private fun UnifiedCustomerEntryCard(
     val statusFg = if (entry.isPaid) Color(0xFF34D399) else Color(0xFFFBBF24)
 
     Card(
+        onClick = onOpenProfile,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("customer_entry_card_${entry.collection}_${entry.id}"),
@@ -450,11 +454,30 @@ private fun UnifiedCustomerEntryCard(
                 }
             }
 
-            Text(
-                text = "Received: $dateStr",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.outline
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Received: $dateStr",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                TextButton(
+                    onClick = onOpenProfile,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("open_profile_btn_${entry.id}")
+                ) {
+                    Text(
+                        text = "View Profile →",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
 
             // 1-Tap Action Buttons: Call, WhatsApp, Open Google Maps
             Row(

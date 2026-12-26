@@ -1,0 +1,1146 @@
+package com.oneclick.adminsync.ui.dashboard
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.oneclick.adminsync.data.model.CustomerDocumentItem
+import com.oneclick.adminsync.data.model.TransactionItem
+import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
+import com.oneclick.adminsync.data.repository.OneClickRepository
+import com.oneclick.adminsync.pdf.InvoicePdfHelper
+import com.oneclick.adminsync.ui.components.TopLeftBackButton
+import com.oneclick.adminsync.ui.components.TopRightHomeButton
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CustomerProfileScreen(
+    entry: UnifiedCustomerEntry,
+    allDocuments: List<CustomerDocumentItem>,
+    allTransactions: List<TransactionItem>,
+    repository: OneClickRepository,
+    onBack: () -> Unit,
+    onHome: () -> Unit,
+    onDeleted: (UnifiedCustomerEntry) -> Unit,
+    onOpenInvoice: (TransactionItem) -> Unit,
+    onAssignTechnician: (UnifiedCustomerEntry) -> Unit,
+    onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
+
+    var previewSource by remember { mutableStateOf<PreviewFileSource?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var isDeletingCustomer by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+
+    var isTogglingKyc by remember { mutableStateOf(false) }
+    var showUploadTypeSheet by remember { mutableStateOf(false) }
+    var selectedDocType by remember { mutableStateOf("Aadhaar Card") }
+    var isUploadingDoc by remember { mutableStateOf(false) }
+    var docUploadStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var deletingDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val entryUidLower = remember(entry.userId) { entry.userId.trim().lowercase(Locale.ROOT) }
+    val entryMobile10 = remember(entry.mobile) { entry.safePhoneDigits.takeLast(10) }
+
+    // Match all uploaded KYC / PDF documents belonging to this customer
+    val matchedDocs = remember(allDocuments, entryUidLower, entryMobile10) {
+        allDocuments.filter { doc ->
+            val docUid = doc.userId.trim().lowercase(Locale.ROOT)
+            val docMob10 = doc.mobileNumber.filter { it.isDigit() }.takeLast(10)
+            (entryUidLower.isNotBlank() && docUid.isNotBlank() && docUid == entryUidLower) ||
+                (entryMobile10.length >= 10 && docMob10.length >= 10 && docMob10 == entryMobile10)
+        }
+    }
+
+    // Match all payments / bookings / renewals / UTR history belonging to this customer
+    val matchedTransactions = remember(allTransactions, entryUidLower, entryMobile10, entry.id) {
+        allTransactions.filter { txn ->
+            val txnUid = txn.userId.trim().lowercase(Locale.ROOT)
+            val txnMob10 = txn.mobileNumber.filter { it.isDigit() }.takeLast(10)
+            txn.id == entry.id ||
+                (entryUidLower.isNotBlank() && txnUid.isNotBlank() && txnUid == entryUidLower) ||
+                (entryMobile10.length >= 10 && txnMob10.length >= 10 && txnMob10 == entryMobile10)
+        }.sortedWith(
+            compareByDescending<TransactionItem> { it.timestamp.seconds }
+                .thenByDescending { it.timestamp.nanoseconds }
+        )
+    }
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isUploadingDoc = true
+        docUploadStatus = null
+        scope.launch {
+            val res = repository.uploadCustomerDocument(
+                context = context,
+                userId = entry.userId.ifBlank { entry.id },
+                customerName = entry.name,
+                mobileNumber = entry.mobile,
+                documentType = selectedDocType,
+                sourceUri = uri
+            )
+            isUploadingDoc = false
+            res.fold(
+                onSuccess = { uploaded ->
+                    docUploadStatus = true to "Uploaded ${uploaded.fileName.ifBlank { selectedDocType }} live!"
+                    Toast.makeText(context, "Document uploaded & synced to customer profile!", Toast.LENGTH_LONG).show()
+                },
+                onFailure = { err ->
+                    docUploadStatus = false to (err.message ?: "Upload failed")
+                    Toast.makeText(context, "Upload failed: ${err.message}", Toast.LENGTH_LONG).show()
+                }
+            )
+        }
+    }
+
+    BackHandler(enabled = !isDeletingCustomer && previewSource == null) { onBack() }
+
+    Scaffold(
+        topBar = {
+            CenterAlignedTopAppBar(
+                navigationIcon = {
+                    TopLeftBackButton(
+                        onClick = { if (!isDeletingCustomer) onBack() },
+                        modifier = Modifier.padding(start = 6.dp),
+                        testTag = "customer_profile_back_button"
+                    )
+                },
+                title = {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "Customer Profile",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = entry.userId.ifBlank { entry.collectionLabel },
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                },
+                actions = {
+                    TopRightHomeButton(
+                        onClick = { if (!isDeletingCustomer) onHome() },
+                        modifier = Modifier.padding(end = 6.dp),
+                        testTag = "customer_profile_home_button"
+                    )
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface
+                )
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.background),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 36.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Hero Header Card with Name, Badges, KYC Status, and Contact Actions
+            item(key = "profile_hero") {
+                val isKycVerified = entry.isKycVerified
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    tonalElevation = 1.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = entry.name.trim().take(1).uppercase(Locale.ROOT).ifBlank { "C" },
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = if (entry.isFiberApp) Color(0xFF431407) else Color(0xFF1E3A8A),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.sourceShortBadge,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (entry.isFiberApp) Color(0xFFFB923C) else Color(0xFF93C5FD),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.collectionLabel.uppercase(Locale.ROOT),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // KYC Status & 1-Tap Verify/Pending Switch
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isKycVerified) Color(0xFF10B981).copy(alpha = 0.12f)
+                            else Color(0xFFF59E0B).copy(alpha = 0.14f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isKycVerified) Color(0xFF10B981).copy(alpha = 0.45f)
+                                else Color(0xFFF59E0B).copy(alpha = 0.45f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isKycVerified) Icons.Default.VerifiedUser else Icons.Default.HourglassTop,
+                                        contentDescription = null,
+                                        tint = if (isKycVerified) Color(0xFF059669) else Color(0xFFD97706),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = if (isKycVerified) "KYC Verified ✓" else "KYC Pending",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (isKycVerified) Color(0xFF059669) else Color(0xFFB45309)
+                                        )
+                                        Text(
+                                            text = entry.kycDocumentType.ifBlank { "No document label set" },
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                FilledTonalButton(
+                                    enabled = !isTogglingKyc,
+                                    onClick = {
+                                        isTogglingKyc = true
+                                        scope.launch {
+                                            val res = repository.updateCustomerKycStatus(
+                                                userId = entry.userId,
+                                                mobileNumber = entry.mobile,
+                                                customerName = entry.name,
+                                                verified = !isKycVerified,
+                                                knownCustomerDocId = if (entry.collection == "customers") entry.id else ""
+                                            )
+                                            isTogglingKyc = false
+                                            res.fold(
+                                                onSuccess = {
+                                                    val next = if (!isKycVerified) "KYC Verified" else "KYC Pending"
+                                                    Toast.makeText(context, "${entry.name}: $next synced live!", Toast.LENGTH_SHORT).show()
+                                                },
+                                                onFailure = { err ->
+                                                    Toast.makeText(context, "KYC update failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                                }
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("profile_toggle_kyc_button")
+                                ) {
+                                    Text(
+                                        text = if (isTogglingKyc) "..." else if (isKycVerified) "Mark Pending" else "Verify KYC",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        // Quick Contact Buttons: Call, WhatsApp, Maps
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { profileDialPhone(context, entry.safePhoneDigits) },
+                                enabled = entry.safePhoneDigits.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("profile_call_button")
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = "Call", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Call", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            Button(
+                                onClick = { profileOpenUri(context, entry.whatsAppUrl, "WhatsApp number unavailable") },
+                                enabled = entry.whatsAppUrl.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF16A34A),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .weight(1.15f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("profile_whatsapp_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "WhatsApp", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("WhatsApp", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { profileOpenUri(context, entry.mapsUrl, "Maps location unavailable") },
+                                enabled = entry.mapsUrl.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("profile_maps_button")
+                            ) {
+                                Icon(Icons.Default.Map, contentDescription = "Maps", modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Maps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Full Customer Details Card
+            item(key = "profile_details") {
+                val createdStr = try {
+                    dateFormat.format(entry.timestamp.toDate())
+                } catch (_: Exception) {
+                    "Recently"
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Customer Details",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        ProfileInfoRow(Icons.Default.Badge, "User ID", entry.userId.ifBlank { entry.id })
+                        ProfileInfoRow(Icons.Default.Phone, "Mobile", entry.mobile.ifBlank { "Not provided" })
+                        ProfileInfoRow(Icons.Default.Email, "Email", entry.email.ifBlank { "Not provided" })
+                        ProfileInfoRow(
+                            Icons.Default.Home,
+                            "Full Address",
+                            buildString {
+                                if (entry.fullAddress.isNotBlank()) append(entry.fullAddress)
+                                if (entry.area.isNotBlank()) {
+                                    if (isNotEmpty() && !entry.fullAddress.contains(entry.area, ignoreCase = true)) {
+                                        append(" (").append(entry.area).append(")")
+                                    } else if (isEmpty()) {
+                                        append(entry.area)
+                                    }
+                                }
+                                if (isEmpty()) append("Not provided")
+                            }
+                        )
+                        ProfileInfoRow(Icons.Default.LocationOn, "Maps Pin", entry.mapsPinDisplay)
+                        ProfileInfoRow(
+                            Icons.Default.Wifi,
+                            "Plan / Amt",
+                            listOfNotNull(
+                                entry.planType.takeIf { it.isNotBlank() },
+                                if (entry.amount > 0.0) "₹${String.format(Locale.US, "%,.0f", entry.amount)}" else null
+                            ).joinToString(" • ").ifBlank { "Not assigned" }
+                        )
+                        ProfileInfoRow(Icons.Default.Paid, "Payment Status", entry.paymentStatus.ifBlank { "Pending" })
+                        if (entry.accountStatus.isNotBlank()) {
+                            ProfileInfoRow(Icons.Default.ToggleOn, "Account Status", entry.accountStatus)
+                        }
+                        ProfileInfoRow(Icons.Default.CalendarToday, "Added / Updated", createdStr)
+                        ProfileInfoRow(Icons.Default.Storage, "Firestore Doc", "${entry.collection}/${entry.id}")
+                    }
+                }
+            }
+
+            // Booking Technician Controls (when applicable)
+            if (entry.collection == "bookings") {
+                item(key = "profile_technician") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Installation & Technician",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            TechnicianStatusStrip(
+                                technicianName = entry.technicianName,
+                                technicianPhone = entry.technicianPhone,
+                                technicianStatus = entry.technicianStatus,
+                                otpVerified = entry.otpVerified,
+                                isCompleted = entry.isInstalledOrActive,
+                                isBooking = true
+                            )
+                            BookingTicketActionButtons(
+                                isBooking = true,
+                                isCompleted = entry.isInstalledOrActive,
+                                isTechnicianAssigned = entry.isTechnicianAssigned,
+                                docId = "profile_${entry.id}",
+                                onAssignTechnician = { onAssignTechnician(entry) },
+                                onOpenOtpVerify = { onOpenOtpVerify(entry) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3. Uploaded PDF / Image Documents Section (Preview + Save As + Upload New PDF)
+            item(key = "profile_documents_section") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Uploaded PDFs & KYC Docs",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                val totalCount = matchedDocs.size + if (entry.safeDocumentUrl.isNotBlank()) 1 else 0
+                                Text(
+                                    text = "$totalCount document(s) • Tap to Preview & Save As",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                enabled = !isUploadingDoc,
+                                onClick = { showUploadTypeSheet = !showUploadTypeSheet },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("profile_upload_new_pdf_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isUploadingDoc) "Uploading..." else "Upload New PDF",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (showUploadTypeSheet) {
+                            val docTypes = listOf("Aadhaar Card", "PAN Card", "Address Proof", "CAF / Form", "Invoice PDF", "Other")
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Select document type, then pick PDF or image:",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(docTypes, key = { it }) { dt ->
+                                        FilterChip(
+                                            selected = selectedDocType == dt,
+                                            onClick = { selectedDocType = dt },
+                                            label = { Text(dt, fontSize = 11.sp, maxLines = 1) }
+                                        )
+                                    }
+                                }
+                                FilledTonalButton(
+                                    enabled = !isUploadingDoc,
+                                    onClick = {
+                                        showUploadTypeSheet = false
+                                        documentPickerLauncher.launch(arrayOf("application/pdf", "image/*"))
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("profile_pick_pdf_file_button")
+                                ) {
+                                    Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Choose PDF / Image for $selectedDocType", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+
+                        if (docUploadStatus != null) {
+                            val (ok, msg) = docUploadStatus!!
+                            Surface(
+                                color = if (ok) Color(0xFF10B981).copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = msg,
+                                    modifier = Modifier.padding(10.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (ok) Color(0xFF059669) else MaterialTheme.colorScheme.onErrorContainer,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        // Primary KYC attachment stored directly on customer/booking doc
+                        if (entry.safeDocumentUrl.isNotBlank()) {
+                            ProfileDocRowCard(
+                                title = entry.kycDocumentType.ifBlank { "Primary KYC Document" },
+                                subtitle = "Attached on ${entry.collectionLabel} record",
+                                isPdf = entry.safeDocumentUrl.contains(".pdf", ignoreCase = true) ||
+                                    entry.kycDocumentType.contains("pdf", ignoreCase = true),
+                                isDeleting = false,
+                                canDelete = false,
+                                onPreview = {
+                                    previewSource = PreviewFileSource.RemoteOrDataUrl(
+                                        url = entry.safeDocumentUrl,
+                                        title = entry.kycDocumentType.ifBlank { "KYC Document" },
+                                        subtitle = "${entry.name} • ${entry.userId.ifBlank { entry.mobile }}",
+                                        suggestedFileName = "${entry.name.replace(" ", "_")}_KYC",
+                                        isPdfHint = entry.safeDocumentUrl.contains(".pdf", ignoreCase = true)
+                                    )
+                                },
+                                onDelete = {}
+                            )
+                        }
+
+                        // Documents from customer_documents collection
+                        matchedDocs.forEach { doc ->
+                            val isDeleting = doc.id in deletingDocIds
+                            ProfileDocRowCard(
+                                title = doc.documentType.ifBlank { doc.fileName.ifBlank { "Customer Document" } },
+                                subtitle = listOfNotNull(
+                                    doc.fileName.takeIf { it.isNotBlank() },
+                                    try { dateFormat.format(doc.timestamp.toDate()) } catch (_: Exception) { null }
+                                ).joinToString(" • "),
+                                isPdf = doc.isPdf,
+                                isDeleting = isDeleting,
+                                canDelete = true,
+                                onPreview = {
+                                    previewSource = PreviewFileSource.RemoteOrDataUrl(
+                                        url = doc.documentUrl,
+                                        title = doc.documentType.ifBlank { doc.fileName.ifBlank { "Document" } },
+                                        subtitle = "${entry.name} • ${entry.userId.ifBlank { entry.mobile }}",
+                                        mimeTypeHint = doc.mimeType,
+                                        suggestedFileName = doc.fileName.ifBlank {
+                                            "${entry.name.replace(" ", "_")}_${doc.documentType.replace(" ", "_")}"
+                                        },
+                                        isPdfHint = doc.isPdf
+                                    )
+                                },
+                                onDelete = {
+                                    deletingDocIds = deletingDocIds + doc.id
+                                    scope.launch {
+                                        val res = repository.deleteCustomerDocument(doc.id)
+                                        deletingDocIds = deletingDocIds - doc.id
+                                        res.fold(
+                                            onSuccess = {
+                                                Toast.makeText(context, "Document deleted.", Toast.LENGTH_SHORT).show()
+                                            },
+                                            onFailure = { err ->
+                                                Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                            }
+                                        )
+                                    }
+                                }
+                            )
+                        }
+
+                        if (entry.safeDocumentUrl.isBlank() && matchedDocs.isEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "No PDF or KYC documents uploaded yet. Tap 'Upload New PDF' above to attach files.",
+                                    modifier = Modifier.padding(14.dp),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Payment & UTR History Section
+            item(key = "profile_payments_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Payment & UTR History (${matchedTransactions.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    val totalPaid = remember(matchedTransactions) {
+                        matchedTransactions.filter { it.isPaid }.sumOf { it.amount }
+                    }
+                    Text(
+                        text = "Paid: ₹${String.format(Locale.US, "%,.0f", totalPaid)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF059669)
+                    )
+                }
+            }
+
+            if (matchedTransactions.isEmpty()) {
+                item(key = "profile_payments_empty") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No payment or UTR records linked to this customer yet.",
+                            modifier = Modifier.padding(16.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                items(matchedTransactions, key = { "profile_txn_${it.collection}_${it.id}" }) { txn ->
+                    ProfilePaymentHistoryCard(
+                        txn = txn,
+                        dateFormat = dateFormat,
+                        onOpenInvoice = { onOpenInvoice(txn) },
+                        onWhatsAppReceipt = { InvoicePdfHelper.sendWhatsAppReceipt(context, txn) }
+                    )
+                }
+            }
+
+            // 5. Danger Zone: Single Customer Delete Button
+            item(key = "profile_delete_customer") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Remove Individual Customer Record",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Permanently deletes ${entry.collection}/${entry.id} (${entry.name}) from (default) Firestore DB.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                deleteError = null
+                                showDeleteConfirm = true
+                            },
+                            enabled = !isDeletingCustomer,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("delete_single_customer_button")
+                        ) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("🗑️ Delete Customer", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Full-screen in-app PDF/Image Preview Dialog with Save As + Downloads + Share
+    if (previewSource != null) {
+        UnifiedFilePreviewDialog(
+            source = previewSource!!,
+            onDismiss = { previewSource = null },
+            onHome = {
+                previewSource = null
+                onHome()
+            }
+        )
+    }
+
+    // Single Customer Delete Confirmation Dialog
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingCustomer) showDeleteConfirm = false },
+            modifier = Modifier.testTag("delete_single_customer_dialog"),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.DeleteForever,
+                    contentDescription = "Delete Customer",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = "Delete ${entry.name}?",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This permanently deletes ${entry.collection}/${entry.id} (User ID: ${entry.userId.ifBlank { "-" }}, Mobile: ${entry.mobile.ifBlank { "-" }}) from Firestore.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    if (deleteError != null) {
+                        Text(
+                            text = deleteError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingCustomer,
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDeletingCustomer,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = {
+                        isDeletingCustomer = true
+                        deleteError = null
+                        scope.launch {
+                            val res = repository.deleteSingleCustomerEntry(entry.collection, entry.id)
+                            isDeletingCustomer = false
+                            res.fold(
+                                onSuccess = {
+                                    showDeleteConfirm = false
+                                    Toast.makeText(context, "Deleted ${entry.name} from ${entry.collection}.", Toast.LENGTH_LONG).show()
+                                    onDeleted(entry)
+                                },
+                                onFailure = { err ->
+                                    deleteError = "Delete failed: ${err.message ?: "Check connection"}"
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("confirm_delete_single_customer_button")
+                ) {
+                    Text(if (isDeletingCustomer) "Deleting..." else "Delete Permanently", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProfileInfoRow(
+    icon: ImageVector,
+    label: String,
+    value: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "$label: ",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ProfileDocRowCard(
+    title: String,
+    subtitle: String,
+    isPdf: Boolean,
+    isDeleting: Boolean,
+    canDelete: Boolean,
+    onPreview: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onPreview)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isPdf) Color(0xFFDC2626).copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.Image,
+                    contentDescription = null,
+                    tint = if (isPdf) Color(0xFFDC2626) else MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            FilledTonalIconButton(
+                onClick = onPreview,
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Preview & Save As")
+            }
+            if (canDelete) {
+                IconButton(
+                    enabled = !isDeleting,
+                    onClick = onDelete,
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    if (isDeleting) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete Document",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfilePaymentHistoryCard(
+    txn: TransactionItem,
+    dateFormat: SimpleDateFormat,
+    onOpenInvoice: () -> Unit,
+    onWhatsAppReceipt: () -> Unit
+) {
+    val tabLabel = classifyTransactionTab(txn)
+    val badgeBg = when (tabLabel) {
+        "Paid" -> Color(0xFF064E3B)
+        "Failed" -> Color(0xFF7F1D1D)
+        "Refunded" -> Color(0xFF312E81)
+        else -> Color(0xFF451A03)
+    }
+    val badgeFg = when (tabLabel) {
+        "Paid" -> Color(0xFF34D399)
+        "Failed" -> Color(0xFFFCA5A5)
+        "Refunded" -> Color(0xFFA5B4FC)
+        else -> Color(0xFFFBBF24)
+    }
+    val dateStr = try {
+        dateFormat.format(txn.timestamp.toDate())
+    } catch (_: Exception) {
+        ""
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "₹${String.format(Locale.US, "%,.0f", txn.amount)} • ${txn.displayInvoiceNo}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            txn.planType.takeIf { it.isNotBlank() },
+                            txn.displayGatewayMode.takeIf { it.isNotBlank() }
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(color = badgeBg, shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = tabLabel.uppercase(Locale.ROOT),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeFg,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "UTR: ${txn.utrId.ifBlank { txn.displayRefId }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (dateStr.isNotBlank()) {
+                    Text(
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenInvoice,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("profile_invoice_btn_${txn.id}")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("A4 Invoice", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onWhatsAppReceipt,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF16A34A),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("profile_whatsapp_receipt_btn_${txn.id}")
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Receipt", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+private fun profileOpenUri(context: Context, uriString: String, errorMsg: String) {
+    if (uriString.isBlank()) {
+        Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriString)).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, errorMsg, Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun profileDialPhone(context: Context, digits: String) {
+    if (digits.isBlank()) {
+        Toast.makeText(context, "Mobile number not available", Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$digits")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        Toast.makeText(context, "Unable to open dialer", Toast.LENGTH_SHORT).show()
+    }
+}

@@ -656,6 +656,19 @@ class OneClickRepository(context: Context) {
         return userMatches && passMatches
     }
 
+    suspend fun verifyOperatorPassword(password: String): Boolean {
+        val doc = getOperatorAuthDocument()
+        val validPass = if (doc != null && doc.exists()) {
+            doc.getString("password")?.takeIf { it.isNotBlank() } ?: "9619"
+        } else {
+            "9619"
+        }
+        return MessageDigest.isEqual(
+            password.toByteArray(Charsets.UTF_8),
+            validPass.toByteArray(Charsets.UTF_8)
+        )
+    }
+
     suspend fun fetchMsg91TokenAuthIfPresent(): String? {
         val doc = getOperatorAuthDocument() ?: return null
         if (!doc.exists()) return null
@@ -2009,6 +2022,88 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "Failed to delete all notices", e)
+            Result.failure(e)
+        }
+    }
+
+    data class ResetCollectionsResult(
+        val deletedByCollection: Map<String, Int>,
+        val totalDeleted: Int
+    )
+
+    /**
+     * Batch-deletes all documents in customers, payments, customer_logs, and complaints
+     * inside the (default) Firestore DB of project oneclick-internet.
+     * Strictly preserves app_config (gateway keys, promo banners, update config, operator_auth).
+     */
+    suspend fun resetAllCustomerAndPaymentData(
+        onProgress: ((collection: String, deletedSoFar: Int) -> Unit)? = null
+    ): Result<ResetCollectionsResult> = withContext(Dispatchers.IO) {
+        val targetCollections = listOf("customers", "payments", "customer_logs", "complaints")
+        try {
+            val counts = linkedMapOf<String, Int>()
+            var totalDeleted = 0
+
+            for (col in targetCollections) {
+                var colDeleted = 0
+                while (true) {
+                    val snapshot = db.collection(col)
+                        .limit(400)
+                        .get(Source.SERVER)
+                        .await()
+                    if (snapshot.isEmpty) break
+
+                    val batch = db.batch()
+                    snapshot.documents.forEach { doc ->
+                        batch.delete(doc.reference)
+                    }
+                    batch.commit().await()
+                    colDeleted += snapshot.size()
+                    totalDeleted += snapshot.size()
+                    onProgress?.invoke(col, colDeleted)
+
+                    if (snapshot.size() < 400) break
+                }
+                counts[col] = colDeleted
+            }
+
+            Result.success(
+                ResetCollectionsResult(
+                    deletedByCollection = counts,
+                    totalDeleted = totalDeleted
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to reset customer/payment collections", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Deletes a single customer entry document from customers, bookings, or partial_leads
+     * in the (default) Firestore DB of project oneclick-internet.
+     */
+    suspend fun deleteSingleCustomerEntry(
+        collection: String,
+        docId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val allowed = setOf("customers", "bookings", "partial_leads")
+        val cleanCol = collection.trim()
+        val cleanId = docId.trim()
+        if (cleanCol !in allowed || cleanId.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Invalid customer record target ($cleanCol/$cleanId).")
+            )
+        }
+        try {
+            db.collection(cleanCol).document(cleanId).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to delete single customer entry $cleanCol/$cleanId", e)
             Result.failure(e)
         }
     }

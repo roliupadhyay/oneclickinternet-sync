@@ -51,6 +51,7 @@ fun CompactHomeDashboardContent(
     onOpenExtraBill: () -> Unit,
     onOpenCustomers: () -> Unit,
     onOpenRequests: () -> Unit,
+    onOpenOperatorSettings: () -> Unit = {},
     onCheckUpdate: () -> Unit,
     onTestAlert: () -> Unit,
     isCheckingUpdate: Boolean,
@@ -326,6 +327,32 @@ fun CompactHomeDashboardContent(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        // Operator Settings button (Password-protected Reset Data utility & account overview)
+        OutlinedButton(
+            onClick = onOpenOperatorSettings,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
+                .testTag("home_operator_settings_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.AdminPanelSettings,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Operator Settings & Reset Utility",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

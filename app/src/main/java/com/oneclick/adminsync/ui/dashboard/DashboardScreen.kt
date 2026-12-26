@@ -127,6 +127,9 @@ fun DashboardScreen(
     var paymentGatewaysSynced by remember { mutableStateOf(false) }
     var updatingGatewayKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showGatewayManager by remember { mutableStateOf(false) }
+    var showOperatorSettings by remember { mutableStateOf(false) }
+    var selectedCustomerProfile by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
+    var showDeleteAllCustomersDialog by remember { mutableStateOf(false) }
     var notices by remember { mutableStateOf<List<BilingualNotice>>(emptyList()) }
     var showNoticeCreator by remember { mutableStateOf(false) }
     var customerDocuments by remember { mutableStateOf<List<CustomerDocumentItem>>(emptyList()) }
@@ -750,6 +753,106 @@ fun DashboardScreen(
         )
     }
 
+    if (selectedCustomerProfile != null) {
+        val currentTarget = selectedCustomerProfile!!
+        // Keep profile data live-synced with Firestore snapshot updates (KYC status, edits, etc.)
+        val liveEntry = remember(customerEntries, currentTarget.collection, currentTarget.id) {
+            customerEntries.firstOrNull {
+                it.collection == currentTarget.collection && it.id == currentTarget.id
+            } ?: currentTarget
+        }
+        CustomerProfileScreen(
+            entry = liveEntry,
+            allDocuments = customerDocuments,
+            allTransactions = transactions,
+            repository = repository,
+            onBack = { selectedCustomerProfile = null },
+            onHome = {
+                selectedCustomerProfile = null
+                activeSection = "home"
+            },
+            onDeleted = {
+                selectedCustomerProfile = null
+            },
+            onOpenInvoice = { txn ->
+                previewInvoiceItem = txn
+            },
+            onAssignTechnician = { entry ->
+                assignTechError = null
+                assignTechTarget = TechnicianDispatchTarget(
+                    collection = entry.collection,
+                    docId = entry.id,
+                    customerName = entry.name,
+                    userId = entry.userId.ifBlank { entry.id },
+                    mobileNumber = entry.mobile,
+                    planOrIssue = entry.planType.ifBlank { "₹300 New Connection" },
+                    currentTechName = entry.technicianName,
+                    currentTechPhone = entry.technicianPhone
+                )
+                selectedCustomerProfile = null
+            },
+            onOpenOtpVerify = { entry ->
+                otpVerifyError = null
+                otpVerifyTarget = TechnicianDispatchTarget(
+                    collection = entry.collection,
+                    docId = entry.id,
+                    customerName = entry.name,
+                    userId = entry.userId.ifBlank { entry.id },
+                    mobileNumber = entry.mobile,
+                    planOrIssue = entry.planType.ifBlank { "₹300 New Connection" }
+                )
+                selectedCustomerProfile = null
+            }
+        )
+        if (previewInvoiceItem != null) {
+            InvoicePreviewDialog(
+                item = previewInvoiceItem!!,
+                onDismiss = { previewInvoiceItem = null },
+                onHome = {
+                    previewInvoiceItem = null
+                    selectedCustomerProfile = null
+                    activeSection = "home"
+                }
+            )
+        }
+        return
+    }
+
+    if (showOperatorSettings) {
+        val currentOperatorId = remember {
+            context.getSharedPreferences("oneclick_operator_prefs", Context.MODE_PRIVATE)
+                .getString("operator_id", "oneclicknet")
+                ?.takeIf { it.isNotBlank() }
+                ?: "oneclicknet"
+        }
+        val currentCustomersCount = remember(customerEntries) {
+            customerEntries.count { it.collection == "customers" }
+        }
+        val currentPaymentsCount = remember(transactions) {
+            transactions.count { it.collection == "payments" }
+        }
+        OperatorSettingsScreen(
+            repository = repository,
+            operatorId = currentOperatorId,
+            customersCount = currentCustomersCount,
+            paymentsCount = currentPaymentsCount,
+            logsCount = customerLogs.size,
+            onBack = { showOperatorSettings = false },
+            onHome = {
+                showOperatorSettings = false
+                activeSection = "home"
+            },
+            onOpenGateways = {
+                showOperatorSettings = false
+                showGatewayManager = true
+            },
+            onCheckUpdate = {
+                triggerUpdateCheck(true)
+            }
+        )
+        return
+    }
+
     if (showGatewayManager) {
         PaymentGatewayManagerScreen(
             config = paymentGatewaysConfig,
@@ -1154,6 +1257,15 @@ fun DashboardScreen(
                         )
                     }
                     IconButton(
+                        onClick = { showOperatorSettings = true },
+                        modifier = Modifier.testTag("operator_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Operator Settings"
+                        )
+                    }
+                    IconButton(
                         onClick = onLogout,
                         modifier = Modifier.testTag("logout_button")
                     ) {
@@ -1546,6 +1658,7 @@ fun DashboardScreen(
                         onOpenExtraBill = { showCustomBillDialog = true },
                         onOpenCustomers = { activeSection = "customers" },
                         onOpenRequests = { activeSection = "requests" },
+                        onOpenOperatorSettings = { showOperatorSettings = true },
                         onCheckUpdate = { triggerUpdateCheck(true) },
                         onTestAlert = {
                             AdminAlertNotifier.triggerSoundVibrationAndWake(context)
@@ -1803,13 +1916,69 @@ fun DashboardScreen(
                     onFilterChange = { logFilter = it }
                 )
             } else if (activeSection == "customers") {
+                item(key = "cust_delete_all_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Fresh Start Utility",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    text = "Password-protected wipe (keeps app_config)",
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { showDeleteAllCustomersDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("customers_delete_all_button")
+                            ) {
+                                Text(
+                                    text = "⚠️ Delete All Customers",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item(key = "cust_search_bar") {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         placeholder = {
                             Text(
-                                "Search name, mobile, email, area, KYC...",
+                                "Search Name, Mobile, or User ID...",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1835,6 +2004,7 @@ fun DashboardScreen(
                     searchQuery = searchQuery,
                     entryFilter = entryFilter,
                     onFilterChange = { entryFilter = it },
+                    onOpenProfile = { entry -> selectedCustomerProfile = entry },
                     onAssignTechnician = { entry ->
                         assignTechError = null
                         assignTechTarget = TechnicianDispatchTarget(
@@ -2439,6 +2609,24 @@ fun DashboardScreen(
                 if (!isDownloadingUpdate) {
                     showUpdateDialog = false
                 }
+            }
+        )
+    }
+
+    if (showDeleteAllCustomersDialog) {
+        ResetAllDataConfirmDialog(
+            repository = repository,
+            title = "⚠️ Delete All Customers?",
+            confirmButtonText = "Confirm & Delete All",
+            onDismiss = { showDeleteAllCustomersDialog = false },
+            onResetSuccess = { summary ->
+                showDeleteAllCustomersDialog = false
+                selectedCustomerProfile = null
+                Toast.makeText(
+                    context,
+                    "Cleared ${summary.totalDeleted} documents. Customers, payments, logs & complaints reset to 0.",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         )
     }
