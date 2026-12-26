@@ -2100,8 +2100,9 @@ class OneClickRepository(context: Context) {
     )
 
     /**
-     * Batch-deletes all documents in customers, payments, customer_logs, and complaints
-     * inside the (default) Firestore DB of project oneclick-internet.
+     * Batch-deletes every document in customers (including embedded PDF doc records),
+     * payments (Paid, Unpaid, Failed, Refunded, and all ₹10 / TEST/... / roshandemo test transactions),
+     * customer_logs, and complaints inside the (default) Firestore DB of project oneclick-internet.
      * Strictly preserves app_config (gateway keys, promo banners, update config, operator_auth).
      */
     suspend fun resetAllCustomerAndPaymentData(

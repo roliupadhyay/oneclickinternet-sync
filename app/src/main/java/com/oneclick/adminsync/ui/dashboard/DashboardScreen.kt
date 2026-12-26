@@ -648,6 +648,18 @@ fun DashboardScreen(
     }
     val customerLookup = remember(customerEntries) { CustomerLookupIndex(customerEntries) }
 
+    fun clearLocalDataAfterReset() {
+        val remainingTransactions = transactions.filterNot { it.collection == "payments" }
+        transactions = remainingTransactions
+        customerEntries = customerEntries.filterNot { it.collection == "customers" }
+        customerLogs = emptyList()
+        selectedCustomerProfile = null
+        previewInvoiceItem = null
+        activeGatewayTestRequest = null
+        searchQuery = ""
+        previousCount = remainingTransactions.size
+    }
+
     fun handleQuickStatusUpdate(item: TransactionItem, newStatus: String) {
         if (item.id in busyApprovalIds) return
         busyApprovalIds = busyApprovalIds + item.id
@@ -834,12 +846,16 @@ fun DashboardScreen(
         val currentPaymentsCount = remember(transactions) {
             transactions.count { it.collection == "payments" }
         }
+        val currentTestPaymentsCount = remember(transactions) {
+            transactions.count { it.collection == "payments" && it.isTestPayment }
+        }
         OperatorSettingsScreen(
             repository = repository,
             operatorId = currentOperatorId,
             customersCount = currentCustomersCount,
             paymentsCount = currentPaymentsCount,
             logsCount = customerLogs.size,
+            testPaymentsCount = currentTestPaymentsCount,
             onBack = { showOperatorSettings = false },
             onHome = {
                 showOperatorSettings = false
@@ -851,6 +867,9 @@ fun DashboardScreen(
             },
             onCheckUpdate = {
                 triggerUpdateCheck(true)
+            },
+            onDataCleared = {
+                clearLocalDataAfterReset()
             }
         )
         return
@@ -2686,15 +2705,15 @@ fun DashboardScreen(
     if (showDeleteAllCustomersDialog) {
         ResetAllDataConfirmDialog(
             repository = repository,
-            title = "⚠️ Delete All Customers?",
-            confirmButtonText = "Confirm & Delete All",
+            title = "🗑️ Clear All Data (Reset to 0)?",
+            confirmButtonText = "Confirm & Reset to 0",
             onDismiss = { showDeleteAllCustomersDialog = false },
             onResetSuccess = { summary ->
+                clearLocalDataAfterReset()
                 showDeleteAllCustomersDialog = false
-                selectedCustomerProfile = null
                 Toast.makeText(
                     context,
-                    "Cleared ${summary.totalDeleted} documents. Customers, payments, logs & complaints reset to 0.",
+                    "Cleared ${summary.totalDeleted} documents. Customers, payments, logs, complaints & test history reset to 0.",
                     Toast.LENGTH_LONG
                 ).show()
             }

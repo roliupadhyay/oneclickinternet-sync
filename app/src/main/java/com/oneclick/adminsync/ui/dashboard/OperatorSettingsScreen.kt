@@ -41,10 +41,12 @@ fun OperatorSettingsScreen(
     customersCount: Int,
     paymentsCount: Int,
     logsCount: Int,
+    testPaymentsCount: Int = 0,
     onBack: () -> Unit,
     onHome: () -> Unit = onBack,
     onOpenGateways: () -> Unit,
-    onCheckUpdate: () -> Unit
+    onCheckUpdate: () -> Unit,
+    onDataCleared: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -279,7 +281,7 @@ fun OperatorSettingsScreen(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "Today Collection, Month Collection, Customer Count, and Logs are synced to 0. app_config and credentials were preserved.",
+                                text = "Today Collection = ₹0, This Month = ₹0, Total Customers = 0, Logs = 0, and Test History = 0. app_config and credentials were preserved.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -336,12 +338,12 @@ fun OperatorSettingsScreen(
                         }
 
                         Text(
-                            text = "Permanently batch-deletes all documents from these (default) Firestore collections in project oneclick-internet:\n" +
-                                "• customers (current loaded: $customersCount)\n" +
-                                "• payments (current loaded: $paymentsCount)\n" +
-                                "• customer_logs (current loaded: $logsCount)\n" +
-                                "• complaints\n\n" +
-                                "Use this before fresh customer onboarding and PDF uploads to reset Today Collection, This Month Collection, Customer Count, and Logs cleanly to 0.",
+                            text = "Permanently batch-deletes EVERY document from these (default) Firestore collections in project oneclick-internet:\n" +
+                                "• customers & uploaded PDF doc records ($customersCount loaded)\n" +
+                                "• payments — Paid, Unpaid, Failed, Refunded & all ₹10 / TEST/... / roshandemo test transactions ($paymentsCount loaded, $testPaymentsCount test)\n" +
+                                "• customer_logs — booking, renewal & activity logs ($logsCount loaded)\n" +
+                                "• complaints — all support tickets\n\n" +
+                                "Strictly preserves app_config (gateway keys, operator password, app update version, promo banners) and resets Today Collection, This Month, Customers, Logs, and Test History to 0 immediately.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             lineHeight = 18.sp
@@ -373,7 +375,7 @@ fun OperatorSettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "🗑️ Reset All Customer & Payment Data to Zero",
+                                text = "🗑️ Clear All Data (Reset to 0)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.5.sp,
                                 maxLines = 2
@@ -388,15 +390,16 @@ fun OperatorSettingsScreen(
     if (showResetConfirmDialog) {
         ResetAllDataConfirmDialog(
             repository = repository,
-            title = "Confirm Data Reset to Zero",
+            title = "🗑️ Clear All Data (Reset to 0)?",
             confirmButtonText = "Confirm & Reset to 0",
             onDismiss = { showResetConfirmDialog = false },
             onResetSuccess = { summary ->
                 lastResetSummary = summary
+                onDataCleared()
                 showResetConfirmDialog = false
                 Toast.makeText(
                     context,
-                    "Reset complete: ${summary.totalDeleted} documents deleted. Counters reset to 0.",
+                    "Cleared ${summary.totalDeleted} documents. All records & test history reset to 0.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -407,7 +410,7 @@ fun OperatorSettingsScreen(
 @Composable
 fun ResetAllDataConfirmDialog(
     repository: OneClickRepository,
-    title: String = "Confirm Data Reset to Zero",
+    title: String = "🗑️ Clear All Data (Reset to 0)?",
     confirmButtonText: String = "Confirm & Reset to 0",
     onDismiss: () -> Unit,
     onResetSuccess: (OneClickRepository.ResetCollectionsResult) -> Unit
@@ -442,9 +445,12 @@ fun ResetAllDataConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "This action permanently deletes all documents in:\n" +
-                        "• customers\n• payments\n• customer_logs\n• complaints\n\n" +
-                        "app_config settings, gateway keys, and operator credentials will NOT be touched.",
+                    text = "This action permanently deletes EVERY document in:\n" +
+                        "• customers (all customers & uploaded PDF doc records)\n" +
+                        "• payments (Paid, Unpaid, Failed, Refunded & all ₹10 / TEST/... / roshandemo transactions)\n" +
+                        "• customer_logs (booking, renewal & activity logs)\n" +
+                        "• complaints (all support tickets)\n\n" +
+                        "ONLY app_config (gateway keys, operator password, app update version, promo banners) is preserved.",
                     style = MaterialTheme.typography.bodySmall,
                     lineHeight = 17.sp
                 )
