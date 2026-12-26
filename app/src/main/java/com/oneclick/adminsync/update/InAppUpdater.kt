@@ -1,5 +1,6 @@
 package com.oneclick.adminsync.update
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -7,14 +8,26 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.oneclick.adminsync.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class AppUpdateInfo(
     val buildIndex: Int,
@@ -25,11 +38,51 @@ data class AppUpdateInfo(
     val whatsNew: List<String> = emptyList()
 )
 
+data class DownloadProgressSnapshot(
+    val progressPercent: Int,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+    val speedBytesPerSec: Double,
+    val activeThreads: Int,
+    val modeLabel: String
+) {
+    val formattedBytesText: String
+        get() {
+            val mbRead = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
+            return if (totalBytes > 0L) {
+                val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                "$mbRead MB / $mbTotal MB"
+            } else {
+                "$mbRead MB"
+            }
+        }
+
+    val formattedSpeedText: String
+        get() = when {
+            speedBytesPerSec >= 1_048_576.0 ->
+                String.format(Locale.US, "%.1f MB/s", speedBytesPerSec / 1_048_576.0)
+            speedBytesPerSec >= 1_024.0 ->
+                String.format(Locale.US, "%.0f KB/s", speedBytesPerSec / 1_024.0)
+            else -> "Starting..."
+        }
+
+    val formattedStatusLine: String
+        get() = "$formattedBytesText • $modeLabel"
+}
+
 sealed interface UpdateCheckResult {
     data class UpToDate(val currentVersion: String, val currentCode: Int) : UpdateCheckResult
     data class UpdateAvailable(val info: AppUpdateInfo) : UpdateCheckResult
     data class Failed(val message: String) : UpdateCheckResult
 }
+
+private data class RemoteApkProbe(
+    val resolvedUrl: String,
+    val contentLength: Long,
+    val supportsRanges: Boolean
+)
+
+private class RangeIgnoredException(message: String) : IllegalStateException(message)
 
 object InAppUpdater {
     val installedBuildIndex: Int
@@ -40,7 +93,7 @@ object InAppUpdater {
 
     val DEFAULT_WHATS_NEW: List<String> = listOf(
         "Instant Lock-Screen & In-App Payment Alerts",
-        "Compact Home Grid with Direct Back & Home Buttons",
+        "4-Thread Parallel Turbo In-App Updater",
         "Unique Official A4 Bill & ₹10 Gateway Live Test"
     )
 
@@ -50,15 +103,28 @@ object InAppUpdater {
     private const val FIRESTORE_UPDATE_URL =
         "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update"
 
-    const val UPDATE_APK_FILENAME = "OneClickAdmin_Sync-update.apk"
+    const val UPDATE_APK_FILENAME = "app-update.apk"
+    private const val LEGACY_UPDATE_APK_FILENAME = "OneClickAdmin_Sync-update.apk"
+    private const val TURBO_THREAD_COUNT = 4
+    private const val BUFFER_SIZE_BYTES = 65_536 // 64 KB buffer
+    private const val PROGRESS_TICK_MS = 150L
+    private const val MIN_PARALLEL_SIZE_BYTES = 1_048_576L // 1 MB threshold for multi-range split
+    private const val MIN_VALID_APK_SIZE_BYTES = 5_000_000L
 
     private val httpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 16
+            maxRequestsPerHost = 8
+        }
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -218,78 +284,569 @@ object InAppUpdater {
     suspend fun downloadUpdateApk(
         context: Context,
         updateInfo: AppUpdateInfo,
-        onProgress: (progressPercent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
+        onProgress: (DownloadProgressSnapshot) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        File(updatesDir, LEGACY_UPDATE_APK_FILENAME).let { legacy ->
+            if (legacy.exists()) legacy.delete()
+        }
         val apkFile = File(updatesDir, UPDATE_APK_FILENAME)
         if (apkFile.exists()) {
             apkFile.delete()
         }
 
         try {
-            val request = Request.Builder()
-                .url(updateInfo.apkUrl)
+            val probe = probeRemoteApk(updateInfo.apkUrl)
+
+            // 1. Primary Engine: 4-Thread Parallel HTTP Range Turbo Downloader (IDM-style)
+            if (probe.supportsRanges && probe.contentLength >= MIN_PARALLEL_SIZE_BYTES) {
+                val turboResult = runCatching {
+                    downloadParallelFourThreads(
+                        url = probe.resolvedUrl,
+                        totalBytes = probe.contentLength,
+                        targetFile = apkFile,
+                        onProgress = onProgress
+                    )
+                }
+                if (turboResult.isSuccess && isValidApkFile(apkFile, probe.contentLength)) {
+                    emitProgressMain(
+                        onProgress,
+                        DownloadProgressSnapshot(
+                            progressPercent = 100,
+                            downloadedBytes = apkFile.length(),
+                            totalBytes = apkFile.length(),
+                            speedBytesPerSec = 0.0,
+                            activeThreads = TURBO_THREAD_COUNT,
+                            modeLabel = "4-Thread Turbo"
+                        )
+                    )
+                    return@withContext Result.success(apkFile)
+                }
+                val err = turboResult.exceptionOrNull()
+                if (err is CancellationException) throw err
+            }
+
+            // 2. Fallback Engine A: High-Speed 64 KB Single-Stream HTTP Download
+            if (apkFile.exists()) apkFile.delete()
+            val singleResult = runCatching {
+                downloadSingleStream(
+                    url = probe.resolvedUrl.ifBlank { updateInfo.apkUrl },
+                    knownTotalBytes = probe.contentLength,
+                    targetFile = apkFile,
+                    onProgress = onProgress
+                )
+            }
+            if (singleResult.isSuccess && isValidApkFile(apkFile, -1L)) {
+                val finalSize = apkFile.length()
+                emitProgressMain(
+                    onProgress,
+                    DownloadProgressSnapshot(
+                        progressPercent = 100,
+                        downloadedBytes = finalSize,
+                        totalBytes = finalSize,
+                        speedBytesPerSec = 0.0,
+                        activeThreads = 1,
+                        modeLabel = "Fast Stream"
+                    )
+                )
+                return@withContext Result.success(apkFile)
+            }
+            val singleErr = singleResult.exceptionOrNull()
+            if (singleErr is CancellationException) throw singleErr
+
+            // 3. Fallback Engine B: Android System DownloadManager
+            if (apkFile.exists()) apkFile.delete()
+            val dmResult = downloadViaDownloadManager(
+                context = context,
+                url = probe.resolvedUrl.ifBlank { updateInfo.apkUrl },
+                updateInfo = updateInfo,
+                targetCacheFile = apkFile,
+                onProgress = onProgress
+            )
+            if (dmResult.isSuccess && isValidApkFile(apkFile, -1L)) {
+                val finalSize = apkFile.length()
+                emitProgressMain(
+                    onProgress,
+                    DownloadProgressSnapshot(
+                        progressPercent = 100,
+                        downloadedBytes = finalSize,
+                        totalBytes = finalSize,
+                        speedBytesPerSec = 0.0,
+                        activeThreads = 1,
+                        modeLabel = "System DownloadManager"
+                    )
+                )
+                return@withContext Result.success(apkFile)
+            }
+
+            if (apkFile.exists()) apkFile.delete()
+            val rootCause = dmResult.exceptionOrNull()
+                ?: singleErr
+                ?: IllegalStateException("Downloaded update file is incomplete. Please retry.")
+            Result.failure(rootCause)
+        } catch (e: CancellationException) {
+            if (apkFile.exists()) apkFile.delete()
+            throw e
+        } catch (e: Exception) {
+            if (apkFile.exists()) apkFile.delete()
+            Result.failure(e)
+        }
+    }
+
+    private fun probeRemoteApk(initialUrl: String): RemoteApkProbe {
+        var resolvedUrl = initialUrl
+        var contentLength = -1L
+        var supportsRanges = false
+
+        // 1. Fast HEAD probe following CDN redirects
+        try {
+            val headReq = Request.Builder()
+                .url(initialUrl)
                 .header("User-Agent", "OneClickAdmin_Sync-Android")
                 .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                .header("Accept-Encoding", "identity")
+                .head()
+                .build()
+            httpClient.newCall(headReq).execute().use { resp ->
+                resolvedUrl = resp.request.url.toString()
+                if (resp.isSuccessful) {
+                    contentLength = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                    supportsRanges = resp.header("Accept-Ranges")
+                        ?.contains("bytes", ignoreCase = true) == true
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        if (supportsRanges && contentLength > 0L) {
+            return RemoteApkProbe(
+                resolvedUrl = resolvedUrl,
+                contentLength = contentLength,
+                supportsRanges = true
+            )
+        }
+
+        // 2. Confirm Range capability & exact total size via 1-byte Range GET probe
+        try {
+            val rangeProbeReq = Request.Builder()
+                .url(resolvedUrl)
+                .header("User-Agent", "OneClickAdmin_Sync-Android")
+                .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                .header("Accept-Encoding", "identity")
+                .header("Range", "bytes=0-0")
+                .get()
+                .build()
+            httpClient.newCall(rangeProbeReq).execute().use { resp ->
+                resolvedUrl = resp.request.url.toString()
+                if (resp.code == 206) {
+                    supportsRanges = true
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val parsedTotal = contentRange.substringAfter('/', "").trim().toLongOrNull()
+                    if (parsedTotal != null && parsedTotal > 0L) {
+                        contentLength = parsedTotal
+                    }
+                } else if (resp.isSuccessful) {
+                    val hdrLen = resp.header("Content-Length")?.trim()?.toLongOrNull() ?: -1L
+                    if (hdrLen > 0L) contentLength = hdrLen
+                    supportsRanges = resp.header("Accept-Ranges")
+                        ?.contains("bytes", ignoreCase = true) == true
+                }
+            }
+        } catch (_: Exception) {
+        }
+
+        return RemoteApkProbe(
+            resolvedUrl = resolvedUrl,
+            contentLength = contentLength,
+            supportsRanges = supportsRanges
+        )
+    }
+
+    private suspend fun downloadParallelFourThreads(
+        url: String,
+        totalBytes: Long,
+        targetFile: File,
+        onProgress: (DownloadProgressSnapshot) -> Unit
+    ) = coroutineScope {
+        RandomAccessFile(targetFile, "rw").use { raf ->
+            raf.setLength(totalBytes)
+        }
+
+        val downloadedAtomic = AtomicLong(0L)
+        val chunkSize = totalBytes / TURBO_THREAD_COUNT
+
+        // Poll combined atomic byte count across all 4 threads every 150ms
+        val reporterJob = launch(Dispatchers.IO) {
+            var lastSampleBytes = 0L
+            var lastSampleTime = System.currentTimeMillis()
+            var smoothedSpeedBps = 0.0
+
+            emitProgressMain(
+                onProgress,
+                DownloadProgressSnapshot(
+                    progressPercent = 0,
+                    downloadedBytes = 0L,
+                    totalBytes = totalBytes,
+                    speedBytesPerSec = 0.0,
+                    activeThreads = TURBO_THREAD_COUNT,
+                    modeLabel = "4-Thread Turbo"
+                )
+            )
+
+            while (isActive) {
+                delay(PROGRESS_TICK_MS)
+                val now = System.currentTimeMillis()
+                val currentBytes = downloadedAtomic.get().coerceIn(0L, totalBytes)
+                val elapsedMs = (now - lastSampleTime).coerceAtLeast(1L)
+                val deltaBytes = (currentBytes - lastSampleBytes).coerceAtLeast(0L)
+                val instantSpeed = (deltaBytes * 1000.0) / elapsedMs
+                smoothedSpeedBps = if (smoothedSpeedBps <= 0.0) {
+                    instantSpeed
+                } else {
+                    (smoothedSpeedBps * 0.45) + (instantSpeed * 0.55)
+                }
+                lastSampleBytes = currentBytes
+                lastSampleTime = now
+
+                val pct = ((currentBytes * 100L) / totalBytes).toInt().coerceIn(0, 99)
+                emitProgressMain(
+                    onProgress,
+                    DownloadProgressSnapshot(
+                        progressPercent = pct,
+                        downloadedBytes = currentBytes,
+                        totalBytes = totalBytes,
+                        speedBytesPerSec = smoothedSpeedBps,
+                        activeThreads = TURBO_THREAD_COUNT,
+                        modeLabel = "4-Thread Turbo"
+                    )
+                )
+            }
+        }
+
+        try {
+            val partJobs = (0 until TURBO_THREAD_COUNT).map { partIndex ->
+                val partStart = partIndex * chunkSize
+                val partEnd = if (partIndex == TURBO_THREAD_COUNT - 1) {
+                    totalBytes - 1L
+                } else {
+                    ((partIndex + 1L) * chunkSize) - 1L
+                }
+
+                async(Dispatchers.IO) {
+                    downloadRangePart(
+                        url = url,
+                        partStart = partStart,
+                        partEnd = partEnd,
+                        targetFile = targetFile,
+                        totalDownloadedAtomic = downloadedAtomic
+                    )
+                }
+            }
+            partJobs.awaitAll()
+        } finally {
+            reporterJob.cancel()
+        }
+    }
+
+    private fun downloadRangePart(
+        url: String,
+        partStart: Long,
+        partEnd: Long,
+        targetFile: File,
+        totalDownloadedAtomic: AtomicLong
+    ) {
+        val expectedPartBytes = (partEnd - partStart) + 1L
+        var partWritten = 0L
+        var attempts = 0
+        val maxAttempts = 3
+
+        while (partWritten < expectedPartBytes) {
+            attempts++
+            val currentOffset = partStart + partWritten
+            try {
+                val request = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "OneClickAdmin_Sync-Android")
+                    .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                    .header("Accept-Encoding", "identity")
+                    .header("Range", "bytes=$currentOffset-$partEnd")
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (response.code == 200) {
+                        throw RangeIgnoredException("Server ignored HTTP Range header (returned HTTP 200)")
+                    }
+                    if (response.code != 206) {
+                        throw IllegalStateException("Range download returned HTTP ${response.code}")
+                    }
+                    val contentRange = response.header("Content-Range").orEmpty()
+                    if (contentRange.isNotBlank() && currentOffset > 0L) {
+                        val actualStart = contentRange
+                            .substringAfter("bytes", "")
+                            .trim()
+                            .substringBefore('-', "")
+                            .trim()
+                            .toLongOrNull()
+                        if (actualStart != null && actualStart != currentOffset) {
+                            throw RangeIgnoredException("Server Content-Range offset mismatch ($actualStart != $currentOffset)")
+                        }
+                    }
+
+                    val body = response.body ?: throw IllegalStateException("Empty range chunk body")
+                    body.byteStream().use { input ->
+                        RandomAccessFile(targetFile, "rw").use { raf ->
+                            raf.seek(currentOffset)
+                            val buffer = ByteArray(BUFFER_SIZE_BYTES)
+                            while (partWritten < expectedPartBytes) {
+                                val remaining = expectedPartBytes - partWritten
+                                val maxRead = minOf(buffer.size.toLong(), remaining).toInt()
+                                val bytesRead = input.read(buffer, 0, maxRead)
+                                if (bytesRead == -1) break
+                                raf.write(buffer, 0, bytesRead)
+                                partWritten += bytesRead
+                                totalDownloadedAtomic.addAndGet(bytesRead.toLong())
+                            }
+                        }
+                    }
+                }
+                if (partWritten < expectedPartBytes && attempts >= maxAttempts) {
+                    throw IllegalStateException("Range chunk ended early ($partWritten / $expectedPartBytes bytes)")
+                }
+            } catch (e: RangeIgnoredException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempts >= maxAttempts) throw e
+                Thread.sleep(250L * attempts)
+            }
+        }
+    }
+
+    private suspend fun downloadSingleStream(
+        url: String,
+        knownTotalBytes: Long,
+        targetFile: File,
+        onProgress: (DownloadProgressSnapshot) -> Unit
+    ) = coroutineScope {
+        val totalReadAtomic = AtomicLong(0L)
+        val totalLengthAtomic = AtomicLong(knownTotalBytes)
+
+        val reporterJob = launch(Dispatchers.IO) {
+            var lastSampleBytes = 0L
+            var lastSampleTime = System.currentTimeMillis()
+            var smoothedSpeedBps = 0.0
+
+            while (isActive) {
+                delay(PROGRESS_TICK_MS)
+                val now = System.currentTimeMillis()
+                val currentBytes = totalReadAtomic.get()
+                val totalLen = totalLengthAtomic.get()
+                val elapsedMs = (now - lastSampleTime).coerceAtLeast(1L)
+                val deltaBytes = (currentBytes - lastSampleBytes).coerceAtLeast(0L)
+                val instantSpeed = (deltaBytes * 1000.0) / elapsedMs
+                smoothedSpeedBps = if (smoothedSpeedBps <= 0.0) {
+                    instantSpeed
+                } else {
+                    (smoothedSpeedBps * 0.45) + (instantSpeed * 0.55)
+                }
+                lastSampleBytes = currentBytes
+                lastSampleTime = now
+
+                val pct = if (totalLen > 0L) {
+                    ((currentBytes * 100L) / totalLen).toInt().coerceIn(0, 99)
+                } else {
+                    -1
+                }
+                emitProgressMain(
+                    onProgress,
+                    DownloadProgressSnapshot(
+                        progressPercent = pct,
+                        downloadedBytes = currentBytes,
+                        totalBytes = totalLen,
+                        speedBytesPerSec = smoothedSpeedBps,
+                        activeThreads = 1,
+                        modeLabel = "Fast Stream"
+                    )
+                )
+            }
+        }
+
+        try {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", "OneClickAdmin_Sync-Android")
+                .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
+                .header("Accept-Encoding", "identity")
                 .get()
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Update server returned HTTP ${response.code}")
-                    )
+                    throw IllegalStateException("Update server returned HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IllegalStateException("Empty update response")
+                val bodyLength = body.contentLength()
+                if (bodyLength > 0L) {
+                    totalLengthAtomic.set(bodyLength)
                 }
 
-                val body = response.body ?: return@withContext Result.failure(
-                    IllegalStateException("Empty update response")
-                )
-
-                val totalLength = body.contentLength()
                 body.byteStream().use { input ->
-                    FileOutputStream(apkFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var totalRead = 0L
+                    FileOutputStream(targetFile).use { output ->
+                        val buffer = ByteArray(BUFFER_SIZE_BYTES)
                         var bytesRead: Int
-                        var lastReportedPct = -2
-                        var lastReportTime = 0L
-
                         while (input.read(buffer).also { bytesRead = it } != -1) {
                             output.write(buffer, 0, bytesRead)
-                            totalRead += bytesRead
-                            val pct = if (totalLength > 0) {
-                                ((totalRead * 100L) / totalLength).toInt().coerceIn(0, 99)
-                            } else {
-                                -1
-                            }
-                            val now = System.currentTimeMillis()
-                            if (pct != lastReportedPct && (now - lastReportTime >= 80L || pct >= 99)) {
-                                lastReportedPct = pct
-                                lastReportTime = now
-                                withContext(Dispatchers.Main) {
-                                    onProgress(pct, totalRead, totalLength)
-                                }
-                            }
+                            totalReadAtomic.addAndGet(bytesRead.toLong())
                         }
                         output.flush()
-                        withContext(Dispatchers.Main) {
-                            onProgress(100, totalRead, if (totalLength > 0) totalLength else totalRead)
-                        }
                     }
                 }
             }
+        } finally {
+            reporterJob.cancel()
+        }
+    }
 
-            if (!apkFile.exists() || apkFile.length() <= 5_000_000L) {
-                if (apkFile.exists()) apkFile.delete()
-                return@withContext Result.failure(
-                    IllegalStateException("Downloaded update file is incomplete. Please retry.")
-                )
+    private suspend fun downloadViaDownloadManager(
+        context: Context,
+        url: String,
+        updateInfo: AppUpdateInfo,
+        targetCacheFile: File,
+        onProgress: (DownloadProgressSnapshot) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+            ?: return@withContext Result.failure(IllegalStateException("DownloadManager unavailable"))
+
+        val extUpdatesDir = context.getExternalFilesDir("updates")
+        val extFile = extUpdatesDir?.let { dir ->
+            dir.mkdirs()
+            File(dir, UPDATE_APK_FILENAME).apply {
+                if (exists()) delete()
             }
+        } ?: return@withContext Result.failure(IllegalStateException("External cache unavailable"))
 
-            Result.success(apkFile)
+        var downloadId = -1L
+        try {
+            val dmRequest = DownloadManager.Request(Uri.parse(url))
+                .setTitle("OneClickAdmin_Sync ${updateInfo.versionLabel}")
+                .setDescription("Downloading app update APK...")
+                .setMimeType("application/vnd.android.package-archive")
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(true)
+                .addRequestHeader("User-Agent", "OneClickAdmin_Sync-Android")
+                .setDestinationInExternalFilesDir(context, "updates", UPDATE_APK_FILENAME)
+
+            downloadId = dm.enqueue(dmRequest)
+
+            var lastBytes = 0L
+            var lastTime = System.currentTimeMillis()
+            var smoothedSpeed = 0.0
+            val startedAt = lastTime
+            val query = DownloadManager.Query().setFilterById(downloadId)
+
+            while (isActive) {
+                dm.query(query)?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        return@withContext Result.failure(IllegalStateException("System download cancelled"))
+                    }
+                    val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                    val downloadedIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                    val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    val reasonIdx = cursor.getColumnIndex(DownloadManager.COLUMN_REASON)
+
+                    val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else DownloadManager.STATUS_RUNNING
+                    val downloaded = if (downloadedIdx >= 0) cursor.getLong(downloadedIdx).coerceAtLeast(0L) else 0L
+                    val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
+
+                    val now = System.currentTimeMillis()
+                    val elapsedMs = (now - lastTime).coerceAtLeast(1L)
+                    val delta = (downloaded - lastBytes).coerceAtLeast(0L)
+                    val instant = (delta * 1000.0) / elapsedMs
+                    smoothedSpeed = if (smoothedSpeed <= 0.0) instant else (smoothedSpeed * 0.45) + (instant * 0.55)
+                    lastBytes = downloaded
+                    lastTime = now
+
+                    when (status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            if (extFile.exists() && extFile.length() > MIN_VALID_APK_SIZE_BYTES) {
+                                extFile.copyTo(targetCacheFile, overwrite = true)
+                                extFile.delete()
+                            } else {
+                                val dmUri = dm.getUriForDownloadedFile(downloadId)
+                                    ?: return@withContext Result.failure(IllegalStateException("DownloadManager file missing"))
+                                context.contentResolver.openInputStream(dmUri)?.use { input ->
+                                    FileOutputStream(targetCacheFile).use { output ->
+                                        input.copyTo(output, BUFFER_SIZE_BYTES)
+                                    }
+                                }
+                            }
+                            return@withContext Result.success(targetCacheFile)
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            val reason = if (reasonIdx >= 0) cursor.getInt(reasonIdx) else -1
+                            return@withContext Result.failure(
+                                IllegalStateException("System download failed (code $reason)")
+                            )
+                        }
+                        else -> {
+                            val pct = if (total > 0L) {
+                                ((downloaded * 100L) / total).toInt().coerceIn(0, 99)
+                            } else {
+                                -1
+                            }
+                            emitProgressMain(
+                                onProgress,
+                                DownloadProgressSnapshot(
+                                    progressPercent = pct,
+                                    downloadedBytes = downloaded,
+                                    totalBytes = total,
+                                    speedBytesPerSec = smoothedSpeed,
+                                    activeThreads = 1,
+                                    modeLabel = "System DownloadManager"
+                                )
+                            )
+                        }
+                    }
+                }
+                if (System.currentTimeMillis() - startedAt > 10 * 60 * 1000L) {
+                    try { dm.remove(downloadId) } catch (_: Exception) {}
+                    return@withContext Result.failure(IllegalStateException("Download timed out"))
+                }
+                delay(PROGRESS_TICK_MS)
+            }
+            Result.failure(IllegalStateException("System download cancelled"))
+        } catch (e: CancellationException) {
+            if (downloadId > 0L) try { dm.remove(downloadId) } catch (_: Exception) {}
+            throw e
         } catch (e: Exception) {
-            if (apkFile.exists()) apkFile.delete()
+            if (downloadId > 0L) try { dm.remove(downloadId) } catch (_: Exception) {}
             Result.failure(e)
+        }
+    }
+
+    private fun isValidApkFile(file: File, expectedLength: Long): Boolean {
+        if (!file.exists()) return false
+        val len = file.length()
+        if (len <= MIN_VALID_APK_SIZE_BYTES) return false
+        if (expectedLength > 0L && len != expectedLength) return false
+        return try {
+            RandomAccessFile(file, "r").use { raf ->
+                val b0 = raf.read()
+                val b1 = raf.read()
+                b0 == 0x50 && b1 == 0x4B // APK/ZIP 'PK' signature
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun emitProgressMain(
+        onProgress: (DownloadProgressSnapshot) -> Unit,
+        snapshot: DownloadProgressSnapshot
+    ) {
+        withContext(Dispatchers.Main) {
+            onProgress(snapshot)
         }
     }
 

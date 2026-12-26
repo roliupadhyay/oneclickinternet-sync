@@ -90,6 +90,7 @@ fun InAppUpdateDialog(
     isDownloading: Boolean,
     downloadProgress: Int,
     downloadStatusText: String,
+    downloadSpeedText: String = "",
     downloadedApkFile: File?,
     needsInstallPermissionHint: Boolean,
     errorText: String?,
@@ -432,33 +433,71 @@ fun InAppUpdateDialog(
 
                                                 Column(
                                                     modifier = Modifier.weight(1f),
-                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
-                                                    // Glowing Percentage Pill
-                                                    Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = RoyalBlue.copy(alpha = 0.14f),
-                                                        border = BorderStroke(
-                                                            1.dp,
-                                                            BrightCyan.copy(alpha = 0.55f * pulseAlpha + 0.25f)
-                                                        )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
                                                     ) {
-                                                        Text(
-                                                            text = if (downloadProgress in 0..100) {
-                                                                "Downloading Update... $safeProgress%"
-                                                            } else {
-                                                                "Downloading Update..."
-                                                            },
-                                                            fontSize = 11.5.sp,
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            color = RoyalBlue,
-                                                            modifier = Modifier
-                                                                .padding(horizontal = 10.dp, vertical = 3.dp)
-                                                                .testTag("update_progress_text")
-                                                        )
+                                                        // Glowing Percentage Pill
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = RoyalBlue.copy(alpha = 0.14f),
+                                                            border = BorderStroke(
+                                                                1.dp,
+                                                                BrightCyan.copy(alpha = 0.55f * pulseAlpha + 0.25f)
+                                                            )
+                                                        ) {
+                                                            Text(
+                                                                text = if (downloadProgress in 0..100) {
+                                                                    "Downloading... $safeProgress%"
+                                                                } else {
+                                                                    "Downloading..."
+                                                                },
+                                                                fontSize = 11.5.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = RoyalBlue,
+                                                                modifier = Modifier
+                                                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                                                                    .testTag("update_progress_text")
+                                                            )
+                                                        }
+
+                                                        // Live MB/s Speed Badge
+                                                        if (downloadSpeedText.isNotBlank()) {
+                                                            Surface(
+                                                                shape = RoundedCornerShape(999.dp),
+                                                                color = EmeraldGlow.copy(alpha = 0.15f),
+                                                                border = BorderStroke(
+                                                                    1.dp,
+                                                                    EmeraldGlow.copy(alpha = 0.55f)
+                                                                ),
+                                                                modifier = Modifier.testTag("update_speed_badge")
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Bolt,
+                                                                        contentDescription = null,
+                                                                        tint = EmeraldGlow,
+                                                                        modifier = Modifier.size(12.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = downloadSpeedText,
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = FontWeight.ExtraBold,
+                                                                        color = EmeraldGlow
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                     Text(
-                                                        text = downloadStatusText.ifBlank { "Starting download..." },
+                                                        text = downloadStatusText.ifBlank { "Starting 4-thread turbo..." },
                                                         fontSize = 11.sp,
                                                         fontWeight = FontWeight.SemiBold,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

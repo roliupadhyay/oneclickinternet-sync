@@ -190,6 +190,7 @@ fun DashboardScreen(
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableIntStateOf(0) }
     var downloadStatusText by remember { mutableStateOf("") }
+    var downloadSpeedText by remember { mutableStateOf("") }
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     var needsInstallPermissionHint by remember { mutableStateOf(false) }
     var updateErrorText by remember { mutableStateOf<String?>(null) }
@@ -339,21 +340,17 @@ fun DashboardScreen(
             downloadedApkFile = null
             needsInstallPermissionHint = false
             downloadProgress = 0
-            downloadStatusText = "Starting..."
+            downloadStatusText = "Starting 4-thread turbo..."
+            downloadSpeedText = ""
             onAutoStartUpdateHandled()
             scope.launch {
                 val result = InAppUpdater.downloadUpdateApk(
                     context = context,
                     updateInfo = targetUpdate,
-                    onProgress = { pct, bytesRead, totalBytes ->
-                        downloadProgress = pct
-                        val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
-                        downloadStatusText = if (totalBytes > 0) {
-                            val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
-                            "$mbRead MB / $mbTotal MB"
-                        } else {
-                            "$mbRead MB"
-                        }
+                    onProgress = { snap ->
+                        downloadProgress = snap.progressPercent
+                        downloadStatusText = snap.formattedStatusLine
+                        downloadSpeedText = snap.formattedSpeedText
                     }
                 )
                 isDownloadingUpdate = false
@@ -2803,6 +2800,7 @@ fun DashboardScreen(
             isDownloading = isDownloadingUpdate,
             downloadProgress = downloadProgress,
             downloadStatusText = downloadStatusText,
+            downloadSpeedText = downloadSpeedText,
             downloadedApkFile = downloadedApkFile,
             needsInstallPermissionHint = needsInstallPermissionHint,
             errorText = updateErrorText,
@@ -2812,20 +2810,16 @@ fun DashboardScreen(
                 downloadedApkFile = null
                 needsInstallPermissionHint = false
                 downloadProgress = 0
-                downloadStatusText = "Starting..."
+                downloadStatusText = "Starting 4-thread turbo..."
+                downloadSpeedText = ""
                 scope.launch {
                     val result = InAppUpdater.downloadUpdateApk(
                         context = context,
                         updateInfo = info,
-                        onProgress = { pct, bytesRead, totalBytes ->
-                            downloadProgress = pct
-                            val mbRead = String.format(Locale.US, "%.1f", bytesRead / (1024.0 * 1024.0))
-                            downloadStatusText = if (totalBytes > 0) {
-                                val mbTotal = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
-                                "$mbRead MB / $mbTotal MB"
-                            } else {
-                                "$mbRead MB"
-                            }
+                        onProgress = { snap ->
+                            downloadProgress = snap.progressPercent
+                            downloadStatusText = snap.formattedStatusLine
+                            downloadSpeedText = snap.formattedSpeedText
                         }
                     )
                     isDownloadingUpdate = false
