@@ -167,8 +167,8 @@ dependencies {
   androidTestImplementation(libs.androidx.espresso.core)
   androidTestImplementation(libs.androidx.junit)
   androidTestImplementation(libs.androidx.runner)
-  // ui.test.manifest is strictly restricted to debugImplementation to prevent injecting extra ComponentActivity into release APKs
-  debugImplementation(libs.androidx.compose.ui.test.manifest)
+  // Completely removed androidx.compose.ui:ui-test-manifest to eliminate extra ComponentActivity injection
+  // debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
