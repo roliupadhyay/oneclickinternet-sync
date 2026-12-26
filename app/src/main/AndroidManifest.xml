@@ -52,6 +52,9 @@
 
         <!-- Explicitly remove third-party and test runner launcher activities so exactly ONE launcher icon exists -->
         <activity
+            android:name="androidx.activity.ComponentActivity"
+            tools:node="remove" />
+        <activity
             android:name="androidx.test.core.app.InstrumentationActivityInvoker$BootstrapActivity"
             tools:node="remove" />
         <activity
