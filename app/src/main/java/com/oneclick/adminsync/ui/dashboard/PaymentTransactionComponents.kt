@@ -725,7 +725,14 @@ fun ExportCsvDialog(transactions: List<TransactionItem>, onDismiss: () -> Unit) 
                                 Intent(Intent.ACTION_SEND).apply {
                                     type = "text/csv"
                                     putExtra(Intent.EXTRA_STREAM, uri)
-                                    putExtra(Intent.EXTRA_SUBJECT, "OneClickAdmin_Sync Report ($scopeFilter)")
+                                    putExtra(
+                                        Intent.EXTRA_SUBJECT,
+                                        "OneClickAdmin_Sync Report ($scopeFilter) • ${com.oneclick.adminsync.pdf.InvoicePdfHelper.COMPANY_FULL_ADDRESS}"
+                                    )
+                                    putExtra(
+                                        Intent.EXTRA_TEXT,
+                                        "${com.oneclick.adminsync.pdf.InvoicePdfHelper.COMPANY_FULL_ADDRESS}\nEmail: ${com.oneclick.adminsync.pdf.InvoicePdfHelper.COMPANY_EMAIL}\nReport Scope: $scopeFilter"
+                                    )
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                             }

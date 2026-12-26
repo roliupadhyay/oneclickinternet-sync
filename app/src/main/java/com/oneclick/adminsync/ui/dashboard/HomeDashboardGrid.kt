@@ -40,6 +40,8 @@ fun CompactHomeDashboardContent(
     logsCount: Int,
     pendingPaymentsCount: Int,
     pendingRequestsCount: Int,
+    pendingReferralsCount: Int = 0,
+    approvedReferralsCount: Int = 0,
     docsCount: Int,
     activeNoticesCount: Int,
     onOpenPayments: () -> Unit,
@@ -51,6 +53,7 @@ fun CompactHomeDashboardContent(
     onOpenExtraBill: () -> Unit,
     onOpenCustomers: () -> Unit,
     onOpenRequests: () -> Unit,
+    onOpenReferrals: () -> Unit = {},
     onOpenOperatorSettings: () -> Unit = {},
     onCheckUpdate: () -> Unit,
     onTestAlert: () -> Unit,
@@ -155,6 +158,79 @@ fun CompactHomeDashboardContent(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+
+        // Dedicated "🎁 Referral Rewards (+1 Month FREE)" Live Approval Counter Banner
+        val refAccent = Color(0xFFDB2777)
+        val hasPendingRef = pendingReferralsCount > 0
+        Surface(
+            onClick = onOpenReferrals,
+            shape = RoundedCornerShape(14.dp),
+            color = if (hasPendingRef) refAccent.copy(alpha = 0.13f) else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                1.dp,
+                if (hasPendingRef) refAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 56.dp)
+                .testTag("home_referral_rewards_counter")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(refAccent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "🎁", fontSize = 18.sp)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "🎁 Referral Rewards (+1 Month FREE)",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Pending: $pendingReferralsCount  •  Approved: $approvedReferralsCount",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (hasPendingRef) refAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = if (hasPendingRef) refAccent else Color(0xFF059669),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = if (hasPendingRef) "$pendingReferralsCount Pending →" else "Open →",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
             }

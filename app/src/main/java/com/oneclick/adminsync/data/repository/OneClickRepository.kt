@@ -19,11 +19,14 @@ import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
 import com.oneclick.adminsync.data.model.PromoBannerConfig
 import com.oneclick.adminsync.data.model.PublishNoticeResult
+import com.oneclick.adminsync.data.model.ReferralRewardItem
 import com.oneclick.adminsync.data.model.ServiceRequestItem
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.auth.Msg91OtpClient
 import com.oneclick.adminsync.pdf.ParsedCustomerRow
+import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.UUID
 import com.oneclick.adminsync.auth.PasswordPolicy
 import com.google.firebase.Timestamp
@@ -448,6 +451,277 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "Failed to mark service request $requestId completed", e)
+            Result.failure(e)
+        }
+    }
+
+    // =========================================================================
+    // REFERRAL REWARDS (+1 MONTH FREE) — (default) Firestore DB: referrals
+    // =========================================================================
+
+    fun observeReferralRewards(): Flow<RealtimeCollectionUpdate<ReferralRewardItem>> = callbackFlow {
+        var initialized = false
+        val seenIds = HashSet<String>()
+        val cleanup = attachDescLimitedListener(
+            collection = "referrals",
+            orderFields = listOf("createdAt", "timestamp", "updatedAt"),
+            limitCount = 150L
+        ) { snapshot ->
+            val items = snapshot.documents
+                .mapNotNull { mapDocumentToReferralReward(it) }
+                .sortedWith(
+                    compareByDescending<ReferralRewardItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+
+            val newlyAdded = if (!initialized) {
+                items.forEach { seenIds.add(it.id) }
+                initialized = true
+                emptyList()
+            } else {
+                items.filter { item ->
+                    seenIds.add(item.id) && item.isPending
+                }
+            }
+
+            trySend(RealtimeCollectionUpdate(items = items, newlyAdded = newlyAdded))
+        }
+
+        awaitClose { cleanup() }
+    }
+
+    private fun mapDocumentToReferralReward(doc: DocumentSnapshot): ReferralRewardItem? {
+        val data = doc.data ?: return null
+        val approvedRaw = data["approvedAt"]
+        val approvedTs = when (approvedRaw) {
+            is Timestamp -> approvedRaw
+            is Date -> Timestamp(approvedRaw)
+            else -> null
+        }
+        val months = ((data["rewardMonths"] ?: data["freeMonths"] ?: data["months"]) as? Number)?.toInt()
+            ?: 1
+        val days = ((data["rewardDays"] ?: data["freeDays"] ?: data["bonusDays"] ?: data["days"]) as? Number)?.toInt()
+            ?: (months.coerceAtLeast(1) * 30)
+
+        return ReferralRewardItem(
+            id = doc.id,
+            referralCode = extractString(data, "referralCode", "code", "refCode", "dynamicCode", "referrerCode"),
+            referrerName = extractString(data, "referrerName", "referrerCustomerName", "ownerName", "customerName", "name").ifBlank { "Referrer" },
+            referrerUserId = extractString(data, "referrerUserId", "referrerId", "referrerUid", "ownerUserId", "userId"),
+            referrerMobile = extractString(data, "referrerMobile", "referrerPhone", "referrerMobileNumber", "ownerMobile", "mobile", "mobileNumber"),
+            referredName = extractString(data, "referredName", "friendName", "refereeName", "newCustomerName", "inviteeName"),
+            referredUserId = extractString(data, "referredUserId", "friendUserId", "refereeUserId", "newUserId", "newCustomerId"),
+            referredMobile = extractString(data, "referredMobile", "friendMobile", "refereeMobile", "referredPhone", "newCustomerMobile", "phone"),
+            planName = extractString(data, "planName", "planType", "plan", "rewardPlan"),
+            rewardLabel = extractString(data, "rewardLabel", "reward", "bonus", "benefit").ifBlank { "+1 Month FREE" },
+            rewardMonths = months.coerceAtLeast(1),
+            rewardDays = days.coerceAtLeast(1),
+            sourceRaw = extractString(data, "source", "platform", "origin", "channel", "appSource", "submittedFrom").ifBlank { "Website" },
+            status = extractString(data, "status", "rewardStatus", "approvalStatus").ifBlank { "Pending" },
+            referrerRewardApplied = extractBoolean(data, false, "referrerRewardApplied", "referrerCredited", "bonusApplied"),
+            referredRewardApplied = extractBoolean(data, false, "referredRewardApplied", "refereeCredited"),
+            approvedBy = extractString(data, "approvedBy", "verifiedBy", "adminId"),
+            notes = extractString(data, "notes", "note", "remark", "adminNote", "rejectionReason"),
+            previousExpiryDate = extractString(data, "previousExpiryDate"),
+            newExpiryDate = extractString(data, "newExpiryDate"),
+            timestamp = extractTimestamp(data),
+            approvedAt = approvedTs
+        )
+    }
+
+    private fun parseAndExtendExpiryDate(rawExpiry: String, addMonths: Int): String {
+        val trimmed = rawExpiry.trim()
+        val formats = listOf(
+            "dd MMM yyyy",
+            "dd-MMM-yyyy",
+            "dd-MM-yyyy",
+            "dd/MM/yyyy",
+            "yyyy-MM-dd",
+            "yyyy/MM/dd",
+            "MMM dd, yyyy"
+        )
+        val nowMs = System.currentTimeMillis()
+        var baseDate: Date? = null
+        if (trimmed.isNotBlank()) {
+            for (pattern in formats) {
+                try {
+                    val sdf = SimpleDateFormat(pattern, Locale.ENGLISH).apply { isLenient = false }
+                    val parsed = sdf.parse(trimmed)
+                    if (parsed != null) {
+                        baseDate = parsed
+                        break
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        val cal = Calendar.getInstance(Locale.ENGLISH)
+        if (baseDate != null && baseDate.time > nowMs) {
+            cal.time = baseDate
+        } else {
+            cal.timeInMillis = nowMs
+        }
+        cal.add(Calendar.MONTH, addMonths.coerceAtLeast(1))
+        return SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(cal.time)
+    }
+
+    suspend fun approveReferralReward(
+        referral: ReferralRewardItem,
+        applyBonusDaysToCustomer: Boolean = true,
+        note: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val months = referral.rewardMonths.coerceAtLeast(1)
+            val days = referral.rewardDays.coerceAtLeast(30)
+            val rewardText = "+$months Month${if (months > 1) "s" else ""} FREE (+$days Days)"
+
+            var matchedCustomerSnap: DocumentSnapshot? = null
+            if (applyBonusDaysToCustomer) {
+                val cleanUid = referral.referrerUserId.trim()
+                val cleanMob = referral.referrerMobile.filter { it.isDigit() }.takeLast(10)
+                val cleanCode = referral.referralCode.trim()
+
+                if (cleanUid.isNotBlank()) {
+                    val direct = db.collection("customers").document(cleanUid).get(Source.SERVER).await()
+                    if (direct.exists()) {
+                        matchedCustomerSnap = direct
+                    } else {
+                        matchedCustomerSnap = db.collection("customers")
+                            .whereEqualTo("userId", cleanUid)
+                            .limit(1)
+                            .get(Source.SERVER)
+                            .await()
+                            .documents
+                            .firstOrNull()
+                    }
+                }
+                if (matchedCustomerSnap == null && cleanMob.length >= 10) {
+                    matchedCustomerSnap = db.collection("customers")
+                        .whereEqualTo("mobileNumber", cleanMob)
+                        .limit(1)
+                        .get(Source.SERVER)
+                        .await()
+                        .documents
+                        .firstOrNull()
+                        ?: db.collection("customers")
+                            .whereEqualTo("mobile", cleanMob)
+                            .limit(1)
+                            .get(Source.SERVER)
+                            .await()
+                            .documents
+                            .firstOrNull()
+                }
+                if (matchedCustomerSnap == null && cleanCode.isNotBlank()) {
+                    matchedCustomerSnap = db.collection("customers")
+                        .whereEqualTo("referralCode", cleanCode)
+                        .limit(1)
+                        .get(Source.SERVER)
+                        .await()
+                        .documents
+                        .firstOrNull()
+                }
+            }
+
+            var prevExpiry = ""
+            var nextExpiry = ""
+            if (matchedCustomerSnap != null && matchedCustomerSnap.exists()) {
+                val custData = matchedCustomerSnap.data.orEmpty()
+                prevExpiry = extractString(custData, "expiryDate", "validTill", "validUntil", "renewalDate", "planExpiry")
+                nextExpiry = parseAndExtendExpiryDate(prevExpiry, months)
+                val custUpdates = hashMapOf<String, Any>(
+                    "expiryDate" to nextExpiry,
+                    "validTill" to nextExpiry,
+                    "freeMonthsEarned" to FieldValue.increment(months.toLong()),
+                    "referralRewardStatus" to "Credited ($rewardText)",
+                    "lastReferralRewardCode" to referral.displayCode,
+                    "lastReferralRewardAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtMs" to System.currentTimeMillis()
+                )
+                matchedCustomerSnap.reference.set(custUpdates, SetOptions.merge()).await()
+            }
+
+            val refUpdates = hashMapOf<String, Any>(
+                "status" to "Approved",
+                "rewardStatus" to "Approved",
+                "approvalStatus" to "Approved",
+                "rewardLabel" to rewardText,
+                "rewardMonths" to months,
+                "rewardDays" to days,
+                "referrerRewardApplied" to true,
+                "approvedAt" to FieldValue.serverTimestamp(),
+                "approvedAtMs" to System.currentTimeMillis(),
+                "approvedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (prevExpiry.isNotBlank()) refUpdates["previousExpiryDate"] = prevExpiry
+            if (nextExpiry.isNotBlank()) refUpdates["newExpiryDate"] = nextExpiry
+            if (note.isNotBlank()) refUpdates["notes"] = note.trim()
+
+            db.collection("referrals").document(referral.id)
+                .set(refUpdates, SetOptions.merge())
+                .await()
+
+            try {
+                db.collection("customer_logs").add(
+                    mapOf(
+                        "source" to "OneClickAdmin_Sync",
+                        "category" to "Referral Reward Approved",
+                        "intent" to "Referral Reward (+1 Month FREE)",
+                        "customerName" to referral.referrerName,
+                        "userId" to referral.referrerUserId,
+                        "mobileNumber" to referral.referrerMobile,
+                        "status" to "Approved",
+                        "details" to "Approved ${referral.displayCode} (+1 Month FREE) for referring ${referral.displayReferred}" +
+                            if (nextExpiry.isNotBlank()) " • Expiry extended to $nextExpiry" else "",
+                        "timestamp" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } catch (_: Exception) {
+            }
+
+            val msg = if (nextExpiry.isNotBlank()) {
+                "Approved $rewardText! ${referral.referrerName}'s expiry extended to $nextExpiry."
+            } else {
+                "Approved $rewardText for ${referral.referrerName}!"
+            }
+            Result.success(msg)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to approve referral ${referral.id}", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun rejectReferralReward(
+        referralId: String,
+        reason: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cleanReason = reason.trim().ifBlank { "Rejected by operator" }
+            db.collection("referrals").document(referralId)
+                .set(
+                    mapOf(
+                        "status" to "Rejected",
+                        "rewardStatus" to "Rejected",
+                        "approvalStatus" to "Rejected",
+                        "referrerRewardApplied" to false,
+                        "rejectedAt" to FieldValue.serverTimestamp(),
+                        "rejectedBy" to "oneclicknet",
+                        "notes" to cleanReason,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to System.currentTimeMillis()
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to reject referral $referralId", e)
             Result.failure(e)
         }
     }

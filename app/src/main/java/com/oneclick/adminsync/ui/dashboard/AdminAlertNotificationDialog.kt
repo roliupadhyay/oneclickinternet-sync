@@ -290,6 +290,7 @@ fun AdminAlertNotificationDialog(
                                 val sectionLabel = when (tab.lowercase()) {
                                     "payments" -> "Payments"
                                     "requests" -> "Requests"
+                                    "referrals" -> "Referrals"
                                     "customers" -> "Customers"
                                     "logs" -> "Logs"
                                     else -> tab.replaceFirstChar { it.uppercase() }

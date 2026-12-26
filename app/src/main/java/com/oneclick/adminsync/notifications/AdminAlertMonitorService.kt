@@ -121,6 +121,19 @@ class AdminAlertMonitorService : Service() {
                 Log.w(TAG, "Customer activity listener stopped: ${e.message}")
             }
         }
+
+        // 5. Refer & Earn rewards (+1 Month FREE approvals)
+        serviceScope.launch {
+            try {
+                repository.observeReferralRewards().collect { update ->
+                    update.newlyAdded.forEach { ref ->
+                        AdminAlertNotifier.notifyReferralReward(applicationContext, ref)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Referral rewards listener stopped: ${e.message}")
+            }
+        }
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import com.oneclick.adminsync.MainActivity
 import com.oneclick.adminsync.R
 import com.oneclick.adminsync.data.model.CustomerActivityItem
+import com.oneclick.adminsync.data.model.ReferralRewardItem
 import com.oneclick.adminsync.data.model.ServiceRequestItem
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
@@ -155,6 +156,18 @@ object AdminAlertNotifier {
             title = request.notificationTitle,
             body = request.notificationBody,
             openTab = "requests"
+        )
+    }
+
+    fun notifyReferralReward(context: Context, referral: ReferralRewardItem) {
+        if (!shouldEmitAlert("ref_${referral.id}")) return
+        triggerSoundVibrationAndWake(context)
+        postLockScreenNotification(
+            context = context,
+            notificationId = ("ref_${referral.id}").hashCode(),
+            title = referral.notificationTitle,
+            body = referral.notificationBody,
+            openTab = "referrals"
         )
     }
 

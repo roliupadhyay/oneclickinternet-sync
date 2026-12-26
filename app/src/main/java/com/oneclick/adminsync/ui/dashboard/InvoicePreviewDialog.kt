@@ -98,8 +98,8 @@ fun InvoicePreviewDialog(
             mimeType = "application/pdf",
             suggestedFileName = fileName,
             isPdfHint = true,
-            shareSubject = "OneClick Invoice ${item.displayInvoiceNo}",
-            shareText = "OneClick Internet Broadband Services Invoice ${item.displayInvoiceNo} for ${item.customerName} (${InvoicePdfHelper.formatInr(item.amount)})"
+            shareSubject = "OneClick Invoice ${item.displayInvoiceNo} • ${InvoicePdfHelper.COMPANY_FULL_ADDRESS}",
+            shareText = InvoicePdfHelper.buildInvoiceShareCaption(item)
         )
         UnifiedFilePreviewDialog(
             source = source,

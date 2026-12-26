@@ -51,6 +51,7 @@ import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
 import com.oneclick.adminsync.data.model.PromoBannerConfig
+import com.oneclick.adminsync.data.model.ReferralRewardItem
 import com.oneclick.adminsync.data.model.ServiceRequestItem
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
@@ -150,11 +151,18 @@ fun DashboardScreen(
     var selectedMode by remember { mutableStateOf("All Modes") }
     var entryFilter by remember { mutableStateOf("All") }
     var requestFilter by remember { mutableStateOf("All") }
+    var referralFilter by remember { mutableStateOf("All") }
     var logFilter by remember { mutableStateOf("All Logs") }
+
+    var referralRewards by remember { mutableStateOf<List<ReferralRewardItem>>(emptyList()) }
+    var approveReferralTarget by remember { mutableStateOf<ReferralRewardItem?>(null) }
+    var rejectReferralTarget by remember { mutableStateOf<ReferralRewardItem?>(null) }
+    var busyReferralIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showCustomBillDialog by remember { mutableStateOf(false) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
+    var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
     var activeGatewayTestRequest by remember { mutableStateOf<GatewayTestLaunchRequest?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
@@ -217,7 +225,7 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster") {
+        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster") {
             activeSection = initialTab
             onTabHandled()
         }
@@ -424,9 +432,55 @@ fun DashboardScreen(
     LaunchedEffect(Unit) {
         triggerUpdateCheck(false)
 
-        // 1. Real-time Payments, Bookings & Renewals
+        // 1. Real-time Payments, Bookings & Renewals (+ Instant Paid Payment Success Alert on login & live)
         launch {
+            var paidAlertBaselineLoaded = false
+            val seenPaidPaymentIds = HashSet<String>()
             repository.observeAllTransactions().collectLatest { list ->
+                val paidPayments = list
+                    .filter {
+                        it.collection == "payments" &&
+                            (it.paymentStatus.equals("Paid", ignoreCase = true) || it.isPaid)
+                    }
+                    .sortedWith(
+                        compareByDescending<TransactionItem> { it.timestamp.seconds }
+                            .thenByDescending { it.timestamp.nanoseconds }
+                    )
+
+                if (paidPayments.isEmpty()) {
+                    seenPaidPaymentIds.clear()
+                    paidAlertBaselineLoaded = true
+                } else if (!paidAlertBaselineLoaded) {
+                    paidAlertBaselineLoaded = true
+                    paidPayments.forEach { if (it.id.isNotBlank()) seenPaidPaymentIds.add(it.id) }
+                    val lastSeenPaidId = PaymentSuccessAlertPrefs.getLastSeenPaidPaymentId(context)
+                    val latestPaid = paidPayments.firstOrNull()
+                    if (latestPaid != null && latestPaid.id.isNotBlank() && latestPaid.id != lastSeenPaidId) {
+                        PaymentSuccessAlertPrefs.saveLastSeenPaidPayment(
+                            context = context,
+                            paymentId = latestPaid.id,
+                            timestampMs = latestPaid.timestamp.seconds * 1000L
+                        )
+                        AdminAlertNotifier.triggerSoundVibrationAndWake(context)
+                        activePaymentSuccessAlert = latestPaid
+                    }
+                } else {
+                    val lastSeenPaidId = PaymentSuccessAlertPrefs.getLastSeenPaidPaymentId(context)
+                    val newlyArrivedPaid = paidPayments.firstOrNull { paid ->
+                        val isNewInSession = paid.id.isNotBlank() && seenPaidPaymentIds.add(paid.id)
+                        isNewInSession && paid.id != lastSeenPaidId
+                    }
+                    if (newlyArrivedPaid != null) {
+                        PaymentSuccessAlertPrefs.saveLastSeenPaidPayment(
+                            context = context,
+                            paymentId = newlyArrivedPaid.id,
+                            timestampMs = newlyArrivedPaid.timestamp.seconds * 1000L
+                        )
+                        AdminAlertNotifier.triggerSoundVibrationAndWake(context)
+                        activePaymentSuccessAlert = newlyArrivedPaid
+                    }
+                }
+
                 if (previousCount != -1 && list.size > previousCount) {
                     val latest = list.firstOrNull()
                     // Avoid double-notifying bookings; observeUnifiedCustomerEntries sends full rich alert
@@ -544,6 +598,22 @@ fun DashboardScreen(
                 promoBannerSynced = true
             }
         }
+
+        // 10. Real-time Referral Rewards (+1 Month FREE) in (default) Firestore DB: referrals
+        launch {
+            repository.observeReferralRewards().collect { update ->
+                referralRewards = update.items
+                update.newlyAdded.forEach { ref ->
+                    AdminAlertNotifier.notifyReferralReward(context, ref)
+                    newAlertMessage = "${ref.notificationTitle} • ${ref.notificationBody}"
+                    Toast.makeText(
+                        context,
+                        "🎁 New Referral: ${ref.displayReferrer} (${ref.displayCode})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
     }
 
     val transactionStats = remember(transactions) {
@@ -626,6 +696,12 @@ fun DashboardScreen(
     val pendingServiceRequestsCount = remember(serviceRequests, tickets) {
         serviceRequests.count { !it.isCompleted } + tickets.count { !it.isInstalledOrResolved }
     }
+    val pendingReferralsCount = remember(referralRewards) {
+        referralRewards.count { it.isPending }
+    }
+    val approvedReferralsCount = remember(referralRewards) {
+        referralRewards.count { it.isApproved }
+    }
     val recentTechnicians = remember(transactions, customerEntries) {
         val map = LinkedHashMap<String, TechnicianPreset>()
         transactions.forEach { t ->
@@ -655,6 +731,8 @@ fun DashboardScreen(
         customerLogs = emptyList()
         selectedCustomerProfile = null
         previewInvoiceItem = null
+        activePaymentSuccessAlert = null
+        PaymentSuccessAlertPrefs.clearLastSeenPaidPayment(context)
         activeGatewayTestRequest = null
         searchQuery = ""
         previousCount = remainingTransactions.size
@@ -768,6 +846,41 @@ fun DashboardScreen(
         )
     }
 
+    activePaymentSuccessAlert?.let { paidTxn ->
+        PaymentSuccessAlertDialog(
+            item = paidTxn,
+            onViewA4Invoice = {
+                activePaymentSuccessAlert = null
+                previewInvoiceItem = paidTxn
+            },
+            onWhatsAppReceipt = {
+                scope.launch {
+                    InvoicePdfHelper.sendWhatsAppReceiptAsync(context, paidTxn)
+                }
+            },
+            onDismiss = {
+                activePaymentSuccessAlert = null
+            }
+        )
+    }
+
+    if (previewInvoiceItem != null) {
+        InvoicePreviewDialog(
+            item = previewInvoiceItem!!,
+            onDismiss = { previewInvoiceItem = null },
+            onHome = {
+                previewInvoiceItem = null
+                selectedCustomerProfile = null
+                showOperatorSettings = false
+                showGatewayManager = false
+                showNoticeCreator = false
+                showDocumentVault = false
+                showSmartPdfLoader = false
+                activeSection = "home"
+            }
+        )
+    }
+
     if (selectedCustomerProfile != null) {
         val currentTarget = selectedCustomerProfile!!
         // Keep profile data live-synced with Firestore snapshot updates (KYC status, edits, etc.)
@@ -819,17 +932,6 @@ fun DashboardScreen(
                 selectedCustomerProfile = null
             }
         )
-        if (previewInvoiceItem != null) {
-            InvoicePreviewDialog(
-                item = previewInvoiceItem!!,
-                onDismiss = { previewInvoiceItem = null },
-                onHome = {
-                    previewInvoiceItem = null
-                    selectedCustomerProfile = null
-                    activeSection = "home"
-                }
-            )
-        }
         return
     }
 
@@ -1096,17 +1198,6 @@ fun DashboardScreen(
             },
             onDeleteDocument = { doc -> repository.deleteCustomerDocument(doc) }
         )
-        if (previewInvoiceItem != null) {
-            InvoicePreviewDialog(
-                item = previewInvoiceItem!!,
-                onDismiss = { previewInvoiceItem = null },
-                onHome = {
-                    previewInvoiceItem = null
-                    showDocumentVault = false
-                    activeSection = "home"
-                }
-            )
-        }
         return
     }
 
@@ -1368,6 +1459,11 @@ fun DashboardScreen(
                         "Support & Service Requests",
                         "requests_back_button"
                     )
+                    "referrals" -> Triple(
+                        "🎁 Referral Rewards",
+                        "+1 Month FREE Approval Counter • referrals",
+                        "referrals_back_button"
+                    )
                     else -> Triple("Home", null, "section_back_button")
                 }
                 SubSectionBackHeader(
@@ -1425,12 +1521,12 @@ fun DashboardScreen(
             }
 
             // Primary Section Switcher Tabs (only shown when navigating between data tabs, hidden on compact Home)
-            if (activeSection == "customers" || activeSection == "requests" || activeSection == "logs") {
+            if (activeSection == "customers" || activeSection == "requests" || activeSection == "referrals" || activeSection == "logs") {
             item(key = "section_tabs") {
                 val pendingLeadsCount = customerEntries.count { !it.isPaid }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Surface(
                         modifier = Modifier
@@ -1580,7 +1676,7 @@ fun DashboardScreen(
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Requests",
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -1594,7 +1690,66 @@ fun DashboardScreen(
 
                     Surface(
                         modifier = Modifier
-                            .weight(0.95f)
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 52.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { activeSection = "referrals" }
+                            .testTag("tab_referrals"),
+                        color = if (activeSection == "referrals")
+                            Color(0xFFDB2777)
+                        else
+                            MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 7.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.CardGiftcard,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (activeSection == "referrals")
+                                        Color.White
+                                    else
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (pendingReferralsCount > 0) {
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Surface(
+                                        color = Color(0xFFBE185D),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "$pendingReferralsCount",
+                                            fontSize = 9.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Referrals",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = if (activeSection == "referrals")
+                                    Color.White
+                                else
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(0.9f)
                             .defaultMinSize(minHeight = 52.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable { activeSection = "logs" }
@@ -1687,6 +1842,8 @@ fun DashboardScreen(
                         logsCount = customerLogs.size,
                         pendingPaymentsCount = inProcessCount + failedCount + unpaidCount,
                         pendingRequestsCount = pendingServiceRequestsCount,
+                        pendingReferralsCount = pendingReferralsCount,
+                        approvedReferralsCount = approvedReferralsCount,
                         docsCount = totalKycDocs,
                         activeNoticesCount = activeNoticesCount,
                         onOpenPayments = { activeSection = "payments" },
@@ -1698,6 +1855,7 @@ fun DashboardScreen(
                         onOpenExtraBill = { showCustomBillDialog = true },
                         onOpenCustomers = { activeSection = "customers" },
                         onOpenRequests = { activeSection = "requests" },
+                        onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },
                         onCheckUpdate = { triggerUpdateCheck(true) },
                         onTestAlert = {
@@ -2200,6 +2358,43 @@ fun DashboardScreen(
                         )
                     }
                 )
+            } else if (activeSection == "referrals") {
+                item(key = "ref_search_bar") {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                "Search referral code, referrer, friend, mobile...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("referrals_search_input"),
+                        shape = RoundedCornerShape(14.dp),
+                        singleLine = true
+                    )
+                }
+
+                referralRewardsItems(
+                    referrals = referralRewards,
+                    searchQuery = searchQuery,
+                    referralFilter = referralFilter,
+                    busyReferralIds = busyReferralIds,
+                    onFilterChange = { referralFilter = it },
+                    onRequestApprove = { ref -> approveReferralTarget = ref },
+                    onRequestReject = { ref -> rejectReferralTarget = ref }
+                )
             } else {
             // Compact Payments Action Row (Create Extra Bill + Add UTR)
             item(key = "payments_action_row") {
@@ -2414,17 +2609,6 @@ fun DashboardScreen(
                         }
                     )
                 }
-            }
-        )
-    }
-
-    if (previewInvoiceItem != null) {
-        InvoicePreviewDialog(
-            item = previewInvoiceItem!!,
-            onDismiss = { previewInvoiceItem = null },
-            onHome = {
-                previewInvoiceItem = null
-                activeSection = "home"
             }
         )
     }
@@ -2716,6 +2900,73 @@ fun DashboardScreen(
                     "Cleared ${summary.totalDeleted} documents. Customers, payments, logs, complaints & test history reset to 0.",
                     Toast.LENGTH_LONG
                 ).show()
+            }
+        )
+    }
+
+    approveReferralTarget?.let { targetRef ->
+        val isBusy = targetRef.id in busyReferralIds
+        ApproveReferralRewardDialog(
+            referral = targetRef,
+            isProcessing = isBusy,
+            onDismiss = { if (!isBusy) approveReferralTarget = null },
+            onConfirm = { applyBonus, note ->
+                if (targetRef.id in busyReferralIds) return@ApproveReferralRewardDialog
+                busyReferralIds = busyReferralIds + targetRef.id
+                scope.launch {
+                    val res = repository.approveReferralReward(
+                        referral = targetRef,
+                        applyBonusDaysToCustomer = applyBonus,
+                        note = note
+                    )
+                    busyReferralIds = busyReferralIds - targetRef.id
+                    approveReferralTarget = null
+                    res.fold(
+                        onSuccess = { msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                "Approval failed: ${err.message ?: "Check connection"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    rejectReferralTarget?.let { targetRef ->
+        val isBusy = targetRef.id in busyReferralIds
+        RejectReferralRewardDialog(
+            referral = targetRef,
+            isProcessing = isBusy,
+            onDismiss = { if (!isBusy) rejectReferralTarget = null },
+            onConfirm = { reason ->
+                if (targetRef.id in busyReferralIds) return@RejectReferralRewardDialog
+                busyReferralIds = busyReferralIds + targetRef.id
+                scope.launch {
+                    val res = repository.rejectReferralReward(
+                        referralId = targetRef.id,
+                        reason = reason
+                    )
+                    busyReferralIds = busyReferralIds - targetRef.id
+                    rejectReferralTarget = null
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(context, "Referral rejected.", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                "Reject failed: ${err.message ?: "Check connection"}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
             }
         )
     }

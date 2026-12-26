@@ -84,11 +84,16 @@ object InvoicePdfHelper {
     private val shortDateFormat = SimpleDateFormat("dd MMM yyyy", Locale.US)
 
     const val COMPANY_NAME = "ONECLICK INTERNET BROADBAND SERVICES"
+    const val COMPANY_ADDRESS = "Kalyan East, Maharashtra - 421306"
+    const val COMPANY_FULL_ADDRESS = "ONECLICK INTERNET BROADBAND SERVICES, Kalyan East, Maharashtra - 421306"
+    const val COMPANY_EMAIL = "oneclickinternetbroadband@gmail.com"
+    const val COMPANY_PHONE = "+91 7208749934"
     const val COMPANY_SUBTITLE =
         "Kalyan East, Maharashtra - 421306 • Support: +91 7208749934"
     const val COMPANY_FOOTER_LINE1 =
-        "Office: Kalyan East, Maharashtra - 421306  •  Customer Care: +91-7208749934"
-    const val COMPANY_FOOTER_LINE2 = "Web: www.oneclickinternetbroadbandservices.com"
+        "ONECLICK INTERNET BROADBAND SERVICES, Kalyan East, Maharashtra - 421306 • +91-7208749934"
+    const val COMPANY_FOOTER_LINE2 =
+        "Web: www.oneclickinternetbroadbandservices.com  •  Email: oneclickinternetbroadband@gmail.com"
     const val COMPANY_URL = "https://oneclickinternetbroadbandservices.com"
 
     private val indianLocale: Locale = Locale.Builder().setLanguage("en").setRegion("IN").build()
@@ -592,12 +597,18 @@ object InvoicePdfHelper {
 
         val textX = MARGIN + logoSize + 11f
         val leftMaxTextWidth = (bannerRect.left - 10f) - textX
-        canvas.drawText(trimToWidth(COMPANY_NAME, headerTitlePaint, leftMaxTextWidth), textX, 46f, headerTitlePaint)
-        canvas.drawText(trimToWidth(COMPANY_SUBTITLE, headerSubPaint, leftMaxTextWidth), textX, 60f, headerSubPaint)
+        canvas.drawText(trimToWidth(COMPANY_NAME, headerTitlePaint, leftMaxTextWidth), textX, 42f, headerTitlePaint)
+        canvas.drawText(trimToWidth(COMPANY_SUBTITLE, headerSubPaint, leftMaxTextWidth), textX, 55f, headerSubPaint)
+        canvas.drawText(
+            trimToWidth("Email: $COMPANY_EMAIL", headerLinkPaint, leftMaxTextWidth),
+            textX,
+            67f,
+            headerLinkPaint
+        )
         canvas.drawText(
             trimToWidth("Web: oneclickinternetbroadbandservices.com", headerLinkPaint, leftMaxTextWidth),
             textX,
-            72.5f,
+            79f,
             headerLinkPaint
         )
 
@@ -1150,7 +1161,7 @@ object InvoicePdfHelper {
             footerTop + 19f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 8.6f
+                textSize = 7.7f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
@@ -1161,7 +1172,7 @@ object InvoicePdfHelper {
             footerTop + 33f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#E0E7FF")
-                textSize = 8.2f
+                textSize = 7.6f
                 textAlign = Paint.Align.CENTER
             }
         )
@@ -1460,7 +1471,7 @@ object InvoicePdfHelper {
                 drawRoundedLogo(context, canvas, MARGIN, 24f, 34f, 7f)
                 val sumTextX = MARGIN + 43f
                 canvas.drawText(COMPANY_NAME, sumTextX, 38f, titlePaint)
-                canvas.drawText("Collection & Billing Summary ($filterLabel) • Kalyan East - 421306 • +91 7208749934", sumTextX, 51f, subPaint)
+                canvas.drawText("Summary ($filterLabel) • $COMPANY_ADDRESS • $COMPANY_EMAIL", sumTextX, 51f, subPaint)
                 canvas.drawText("Generated: ${dateTimeFormat.format(Date())}  •  Records: ${transactions.size}  •  Paid Total: ${formatInr(paidTotal)}", MARGIN, 68f, subPaint)
 
                 val tTop = 82f
@@ -1643,7 +1654,13 @@ object InvoicePdfHelper {
                         val shareIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "application/pdf"
                             putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
+                            if (item.customerEmail.isNotBlank()) {
+                                putExtra(Intent.EXTRA_EMAIL, arrayOf(item.customerEmail.trim()))
+                            }
+                            putExtra(
+                                Intent.EXTRA_SUBJECT,
+                                "OneClick Invoice ${item.displayInvoiceNo} • $COMPANY_FULL_ADDRESS"
+                            )
                             putExtra(Intent.EXTRA_TEXT, caption)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
@@ -1680,7 +1697,13 @@ object InvoicePdfHelper {
                         val waIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "application/pdf"
                             putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
+                            if (item.customerEmail.isNotBlank()) {
+                                putExtra(Intent.EXTRA_EMAIL, arrayOf(item.customerEmail.trim()))
+                            }
+                            putExtra(
+                                Intent.EXTRA_SUBJECT,
+                                "OneClick Invoice ${item.displayInvoiceNo} • $COMPANY_FULL_ADDRESS"
+                            )
                             putExtra(Intent.EXTRA_TEXT, caption)
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             setPackage("com.whatsapp")
@@ -1691,7 +1714,13 @@ object InvoicePdfHelper {
                             val chooser = Intent(Intent.ACTION_SEND).apply {
                                 type = "application/pdf"
                                 putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, "OneClick Invoice ${item.displayInvoiceNo}")
+                                if (item.customerEmail.isNotBlank()) {
+                                    putExtra(Intent.EXTRA_EMAIL, arrayOf(item.customerEmail.trim()))
+                                }
+                                putExtra(
+                                    Intent.EXTRA_SUBJECT,
+                                    "OneClick Invoice ${item.displayInvoiceNo} • $COMPANY_FULL_ADDRESS"
+                                )
                                 putExtra(Intent.EXTRA_TEXT, caption)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                             }
@@ -1731,7 +1760,8 @@ object InvoicePdfHelper {
             if (waNumber.isBlank()) return@withContext null
             val invoiceUrl = buildInvoiceLink(item.displayInvoiceNo)
             val message = buildString {
-                appendLine("🧾 *ONECLICK INTERNET BROADBAND SERVICES*")
+                appendLine("🧾 *$COMPANY_FULL_ADDRESS*")
+                appendLine("Email: $COMPANY_EMAIL • Helpline: $COMPANY_PHONE")
                 appendLine("Official Payment Receipt (${item.status.uppercase(Locale.ROOT)})")
                 appendLine("Customer: ${item.customerName.ifBlank { "Subscriber" }} (${item.userId.ifBlank { "-" }})")
                 appendLine("Invoice No: ${item.displayInvoiceNo}")
@@ -1772,8 +1802,9 @@ object InvoicePdfHelper {
         shareInvoiceOnWhatsAppAsync(context, item)
     }
 
-    private fun buildInvoiceShareCaption(item: TransactionItem): String = buildString {
-        appendLine(COMPANY_NAME)
+    fun buildInvoiceShareCaption(item: TransactionItem): String = buildString {
+        appendLine(COMPANY_FULL_ADDRESS)
+        appendLine("Email: $COMPANY_EMAIL • Helpline: $COMPANY_PHONE")
         appendLine("Official Invoice: ${item.displayInvoiceNo}")
         appendLine("Track ID: ${item.displayTrackId}")
         appendLine("Customer: ${item.customerName} (${item.userId})")
@@ -1783,8 +1814,7 @@ object InvoicePdfHelper {
         appendLine("Amount in Words: ${amountInWords(item.amount)}")
         appendLine("Gateway Mode: ${item.displayGatewayMode} • Status: ${item.status.uppercase(Locale.ROOT)}")
         appendLine("Bank UTR Number: ${item.displayRefId}")
-        appendLine("Direct A4 Invoice: ${buildInvoiceLink(item.displayInvoiceNo)}")
-        append("Kalyan East, Maharashtra - 421306 • Helpline: +91 7208749934")
+        append("Direct A4 Invoice: ${buildInvoiceLink(item.displayInvoiceNo)}")
     }
 
     private fun trimToWidth(text: String, paint: Paint, maxWidth: Float): String {
