@@ -1040,12 +1040,14 @@ private fun ProfilePaymentHistoryCard(
     val tabLabel = classifyTransactionTab(txn)
     val badgeBg = when (tabLabel) {
         "Paid" -> Color(0xFF064E3B)
+        "Not Processed" -> Color(0xFF422006)
         "Failed" -> Color(0xFF7F1D1D)
         "Refunded" -> Color(0xFF312E81)
         else -> Color(0xFF451A03)
     }
     val badgeFg = when (tabLabel) {
         "Paid" -> Color(0xFF34D399)
+        "Not Processed" -> Color(0xFFFACC15)
         "Failed" -> Color(0xFFFCA5A5)
         "Refunded" -> Color(0xFFA5B4FC)
         else -> Color(0xFFFBBF24)

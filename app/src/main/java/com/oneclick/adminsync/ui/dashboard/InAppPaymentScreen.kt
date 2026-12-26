@@ -107,8 +107,8 @@ fun InAppPaymentScreen(
     request: GatewayTestLaunchRequest,
     repository: OneClickRepository,
     onCompleted: (TransactionItem) -> Unit,
-    onDismissKeepPending: () -> Unit,
-    onHome: () -> Unit = onDismissKeepPending
+    onCancelledNotProcessed: (TransactionItem) -> Unit,
+    onHome: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -158,7 +158,12 @@ fun InAppPaymentScreen(
 
     fun finishAttempt(status: String, utr: String, note: String = "") {
         if (!completionHandled.compareAndSet(false, true)) return
-        finalizingMessage = "Generating verified A4 test receipt..."
+        val isPaidAttempt = status.equals("Paid", ignoreCase = true)
+        finalizingMessage = if (isPaidAttempt) {
+            "Generating verified A4 test receipt..."
+        } else {
+            "Recording payment status..."
+        }
         isFinalizing = true
         scope.launch {
             val res = repository.finalizeGatewayTestAttempt(
@@ -173,6 +178,40 @@ fun InAppPaymentScreen(
             isFinalizing = false
             val savedItem = res.getOrElse { buildFallbackTransaction(status, utr, note) }
             onCompleted(savedItem)
+        }
+    }
+
+    fun markNotProcessedAndExit(
+        reason: String = "User exited / cancelled before payment",
+        goHomeAfter: Boolean = false
+    ) {
+        if (!completionHandled.compareAndSet(false, true)) {
+            if (goHomeAfter) {
+                onHome()
+            } else {
+                onCancelledNotProcessed(buildFallbackTransaction("Not Processed", "", reason))
+            }
+            return
+        }
+        finalizingMessage = "Saving Not Processed status..."
+        isFinalizing = true
+        scope.launch {
+            val res = repository.finalizeGatewayTestAttempt(
+                txnid = request.txnid,
+                trackId = request.trackId,
+                invoiceNo = request.invoiceNo,
+                gatewayDisplay = request.gatewayKey.displayName,
+                status = "Not Processed",
+                utr = "",
+                note = reason
+            )
+            isFinalizing = false
+            val savedItem = res.getOrElse { buildFallbackTransaction("Not Processed", "", reason) }
+            if (goHomeAfter) {
+                onHome()
+            } else {
+                onCancelledNotProcessed(savedItem)
+            }
         }
     }
 
@@ -209,11 +248,15 @@ fun InAppPaymentScreen(
     }
 
     fun handleBackPress() {
-        val currentWebView = webViewRef
-        if (currentWebView != null && currentWebView.canGoBack() && uiState is InAppCheckoutUiState.ActiveWebView) {
-            currentWebView.goBack()
+        if (uiState is InAppCheckoutUiState.Failed) {
+            val failedRec = (uiState as InAppCheckoutUiState.Failed).failedRecord
+            if (failedRec != null) {
+                onCancelledNotProcessed(failedRec)
+            } else {
+                onHome()
+            }
         } else {
-            onDismissKeepPending()
+            markNotProcessedAndExit("User exited / cancelled before payment")
         }
     }
 
@@ -251,6 +294,7 @@ fun InAppPaymentScreen(
                 uiState = InAppCheckoutUiState.ActiveWebView(launch = launch)
             }
             is GatewayCheckoutLaunch.Error -> {
+                completionHandled.set(true)
                 val res = repository.finalizeGatewayTestAttempt(
                     txnid = request.txnid,
                     trackId = request.trackId,
@@ -273,12 +317,15 @@ fun InAppPaymentScreen(
         repository.observePaymentTransactionDoc(request.txnid).collectLatest { item ->
             if (item == null || completionHandled.get()) return@collectLatest
             val normalized = item.paymentStatus.ifBlank { item.status }.trim().lowercase(Locale.ROOT)
+            val hasVerifiedUtr = item.utrId.isNotBlank() && !item.utrId.equals(item.id, ignoreCase = true)
             when {
-                item.isPaid || normalized in listOf("paid", "success", "completed", "verified") -> {
-                    val resolvedUtr = item.utrId.ifBlank { item.id }
-                    finishAttempt("Paid", resolvedUtr, "${request.gatewayKey.displayName} ₹10 Live Test Verified")
+                (item.isPaid || normalized in listOf("paid", "success", "completed", "verified")) && hasVerifiedUtr -> {
+                    finishAttempt("Paid", item.utrId, "${request.gatewayKey.displayName} ₹10 Live Test Verified")
                 }
-                normalized == "failed" || normalized == "cancelled" || normalized.contains("fail") -> {
+                normalized in listOf("not processed", "not_processed", "cancelled", "canceled", "user_cancelled", "aborted") -> {
+                    markNotProcessedAndExit("User exited / cancelled before payment")
+                }
+                normalized == "failed" || normalized.contains("fail") -> {
                     val resolvedUtr = item.utrId.ifBlank { item.id }
                     finishAttempt("Failed", resolvedUtr, "${request.gatewayKey.displayName} ₹10 Live Test Failed")
                 }
@@ -295,14 +342,35 @@ fun InAppPaymentScreen(
             val polled = repository.pollPaytmSessionStatus(active.paytmSessionId, active.paytmAuthToken)
             if (polled != null) {
                 val (status, utr) = polled
-                finishAttempt(status, utr, "${request.gatewayKey.displayName} ₹10 Live Test ($status)")
+                if (status.equals("Not Processed", ignoreCase = true) ||
+                    status.equals("Cancelled", ignoreCase = true) ||
+                    (status.equals("Paid", ignoreCase = true) && utr.isBlank())
+                ) {
+                    markNotProcessedAndExit("User exited / cancelled before payment")
+                } else {
+                    finishAttempt(status, utr, "${request.gatewayKey.displayName} ₹10 Live Test ($status)")
+                }
                 break
             }
         }
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(request) {
         onDispose {
+            val isConfigChange = (context as? android.app.Activity)?.isChangingConfigurations == true
+            if (!isConfigChange && completionHandled.compareAndSet(false, true)) {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    repository.finalizeGatewayTestAttempt(
+                        txnid = request.txnid,
+                        trackId = request.trackId,
+                        invoiceNo = request.invoiceNo,
+                        gatewayDisplay = request.gatewayKey.displayName,
+                        status = "Not Processed",
+                        utr = "",
+                        note = "User exited / cancelled before payment"
+                    )
+                }
+            }
             webViewRef?.removeJavascriptInterface("RazorpayBridge")
             webViewRef?.stopLoading()
             webViewRef?.destroy()
@@ -360,7 +428,13 @@ fun InAppPaymentScreen(
                         }
                         Spacer(modifier = Modifier.width(6.dp))
                         com.oneclick.adminsync.ui.components.TopRightHomeButton(
-                            onClick = { onHome() },
+                            onClick = {
+                                if (!completionHandled.get() && uiState !is InAppCheckoutUiState.Failed) {
+                                    markNotProcessedAndExit("User exited / cancelled before payment", goHomeAfter = true)
+                                } else {
+                                    onHome()
+                                }
+                            },
                             enabled = !isFinalizing,
                             testTag = "inapp_payment_home_button"
                         )
@@ -394,15 +468,15 @@ fun InAppPaymentScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
-                            onClick = { onDismissKeepPending() },
+                            onClick = { markNotProcessedAndExit("User exited / cancelled before payment") },
                             enabled = !isFinalizing,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .defaultMinSize(minHeight = 48.dp)
-                                .testTag("inapp_payment_keep_pending_btn")
+                                .testTag("inapp_payment_not_processed_btn")
                         ) {
-                            Text("Keep In Process", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("Exit (Not Processed)", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
                         Button(
                             onClick = {
@@ -469,19 +543,29 @@ fun InAppPaymentScreen(
                         onWebViewCreated = { webViewRef = it },
                         onProgressChanged = { webViewProgress = it },
                         onCallbackDetected = { status, utr ->
-                            finishAttempt(status, utr, "${request.gatewayKey.displayName} ₹10 Live Test ($status)")
+                            if (status.equals("Not Processed", ignoreCase = true)) {
+                                markNotProcessedAndExit("User exited / cancelled before payment")
+                            } else {
+                                finishAttempt(status, utr, "${request.gatewayKey.displayName} ₹10 Live Test ($status)")
+                            }
                         },
                         onRazorpaySuccess = { orderId, paymentId, signature ->
                             finishRazorpayVerification(orderId, paymentId, signature)
                         },
                         onRazorpayError = { code, desc ->
                             val cleanDesc = desc.ifBlank { "Payment declined or cancelled" }
-                            finishAttempt("Failed", request.txnid, "Razorpay error ($code): $cleanDesc")
+                            if (code.contains("CANCEL", ignoreCase = true) ||
+                                cleanDesc.contains("cancel", ignoreCase = true) ||
+                                cleanDesc.contains("dismiss", ignoreCase = true) ||
+                                cleanDesc.contains("exit", ignoreCase = true)
+                            ) {
+                                markNotProcessedAndExit("User exited / cancelled before payment")
+                            } else {
+                                finishAttempt("Failed", request.txnid, "Razorpay error ($code): $cleanDesc")
+                            }
                         },
                         onRazorpayDismiss = {
-                            if (!completionHandled.get()) {
-                                onDismissKeepPending()
-                            }
+                            markNotProcessedAndExit("User exited / cancelled before payment")
                         },
                         onLaunchExternalUri = { uri ->
                             try {
@@ -761,12 +845,20 @@ private fun inspectCallbackUrl(
         ?: uri.getQueryParameter("orderId")).orEmpty()
 
     return when {
-        paymentParam in listOf("success", "paid", "completed") || verifiedParam == "true" -> {
-            onCallbackDetected("Paid", utr)
+        paymentParam in listOf("cancelled", "cancel", "aborted", "user_cancelled", "not_processed", "notprocessed") -> {
+            onCallbackDetected("Not Processed", "")
             true
         }
-        paymentParam in listOf("failed", "failure", "cancelled", "cancel") || verifiedParam == "false" -> {
+        paymentParam in listOf("failed", "failure") || verifiedParam == "false" -> {
             onCallbackDetected("Failed", utr)
+            true
+        }
+        paymentParam in listOf("success", "paid", "completed") || verifiedParam == "true" -> {
+            if (utr.isNotBlank()) {
+                onCallbackDetected("Paid", utr)
+            } else {
+                onCallbackDetected("Not Processed", "")
+            }
             true
         }
         else -> {

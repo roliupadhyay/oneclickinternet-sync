@@ -242,7 +242,7 @@ fun CompactHomeDashboardContent(
                 key = "payments",
                 emoji = "💳",
                 title = "Payments",
-                subtitle = "Paid, In Process, Failed & Unpaid",
+                subtitle = "Paid, In Process, Not Processed & Failed",
                 badgeText = if (pendingPaymentsCount > 0) "$pendingPaymentsCount" else null,
                 accentColor = Color(0xFF2563EB),
                 containerColor = Color(0xFF2563EB).copy(alpha = 0.13f),

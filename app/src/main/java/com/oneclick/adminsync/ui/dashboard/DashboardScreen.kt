@@ -84,8 +84,16 @@ fun classifyTransactionTab(item: TransactionItem): String {
     val s = item.paymentStatus.ifBlank { item.status }.trim().lowercase(Locale.ROOT)
     return when {
         s.contains("refund") || s.contains("revers") -> "Refunded"
+        s.contains("not processed") ||
+            s.contains("not_processed") ||
+            s == "notprocessed" ||
+            s == "abandoned" ||
+            s == "exited" ||
+            s == "cancelled" ||
+            s == "canceled" ||
+            s == "user_cancelled" -> "Not Processed"
         item.isPaid || s == "paid" || s == "success" || s == "completed" || s == "verified" || s == "installed & active" || s == "active" -> "Paid"
-        s == "failed" || s == "cancelled" || s.contains("fail") -> "Failed"
+        s == "failed" || s.contains("fail") -> "Failed"
         s == "unpaid" -> "Unpaid"
         s.contains("process") || s.contains("initiated") || s.contains("pending") || s.contains("gateway") -> "In Process"
         else -> "In Process"
@@ -100,6 +108,7 @@ private data class DashboardTransactionStats(
     val tickets: List<TransactionItem>,
     val paidCount: Int,
     val inProcessCount: Int,
+    val notProcessedCount: Int,
     val failedCount: Int,
     val unpaidCount: Int,
     val refundedCount: Int
@@ -566,6 +575,17 @@ fun DashboardScreen(
             repository.observePaymentGatewaysConfig().collect { cfg ->
                 paymentGatewaysConfig = cfg
                 paymentGatewaysSynced = true
+                if (!cfg.isEnabled(selectedTestGateway)) {
+                    listOf(
+                        PaymentGatewayKey.PAYU,
+                        PaymentGatewayKey.RAZORPAY,
+                        PaymentGatewayKey.EASEBUZZ,
+                        PaymentGatewayKey.PAYTM,
+                        PaymentGatewayKey.ZAAKPAY
+                    ).firstOrNull { cfg.isEnabled(it) }?.let { enabledGw ->
+                        selectedTestGateway = enabledGw
+                    }
+                }
             }
         }
 
@@ -664,6 +684,7 @@ fun DashboardScreen(
         var successful = 0
         var paid = 0
         var inProcess = 0
+        var notProcessed = 0
         var failed = 0
         var unpaid = 0
         var refunded = 0
@@ -677,12 +698,13 @@ fun DashboardScreen(
                 val ms = item.timestamp.seconds * 1000L + item.timestamp.nanoseconds / 1_000_000L
                 if (ms in startOfDayMs until endOfDayMs) todaySum += item.amount
                 if (ms in startOfMonthMs until endOfMonthMs) monthSum += item.amount
-            } else if (!item.status.equals("Failed", ignoreCase = true)) {
+            } else if (!item.status.equals("Failed", ignoreCase = true) && classifyTransactionTab(item) != "Not Processed") {
                 pending++
             }
             when (classifyTransactionTab(item)) {
                 "Paid" -> paid++
                 "In Process" -> inProcess++
+                "Not Processed" -> notProcessed++
                 "Failed" -> failed++
                 "Unpaid" -> unpaid++
                 "Refunded" -> refunded++
@@ -696,6 +718,7 @@ fun DashboardScreen(
             tickets = ticketList,
             paidCount = paid,
             inProcessCount = inProcess,
+            notProcessedCount = notProcessed,
             failedCount = failed,
             unpaidCount = unpaid,
             refundedCount = refunded
@@ -709,6 +732,7 @@ fun DashboardScreen(
     val tickets = transactionStats.tickets
     val paidCount = transactionStats.paidCount
     val inProcessCount = transactionStats.inProcessCount
+    val notProcessedCount = transactionStats.notProcessedCount
     val failedCount = transactionStats.failedCount
     val unpaidCount = transactionStats.unpaidCount
     val refundedCount = transactionStats.refundedCount
@@ -1149,25 +1173,30 @@ fun DashboardScreen(
                 activeGatewayTestRequest = null
                 activeSection = "payments"
                 selectedFilter = classifyTransactionTab(savedTx)
-                previewInvoiceItem = savedTx
-                Toast.makeText(
-                    context,
-                    "${savedTx.paymentMethod} ₹10 Test (${savedTx.status}) • Opening invoice ${savedTx.displayInvoiceNo}",
-                    Toast.LENGTH_LONG
-                ).show()
-            },
-            onDismissKeepPending = {
-                val req = activeGatewayTestRequest
-                activeGatewayTestRequest = null
-                activeSection = "payments"
-                selectedFilter = "In Process"
-                if (req != null) {
+                if (savedTx.isPaid) {
+                    previewInvoiceItem = savedTx
                     Toast.makeText(
                         context,
-                        "${req.gatewayKey.displayName} test (${req.trackId}) kept in In Process",
-                        Toast.LENGTH_SHORT
+                        "${savedTx.paymentMethod} ₹10 Test (${savedTx.status}) • Opening invoice ${savedTx.displayInvoiceNo}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    Toast.makeText(
+                        context,
+                        "${savedTx.paymentMethod} ₹10 Test (${savedTx.status}) • ${savedTx.description}",
+                        Toast.LENGTH_LONG
                     ).show()
                 }
+            },
+            onCancelledNotProcessed = { savedTx ->
+                activeGatewayTestRequest = null
+                activeSection = "payments"
+                selectedFilter = classifyTransactionTab(savedTx)
+                Toast.makeText(
+                    context,
+                    "${savedTx.paymentMethod} ₹10 Test marked ${savedTx.status} (User exited / cancelled before payment)",
+                    Toast.LENGTH_LONG
+                ).show()
             },
             onHome = {
                 activeGatewayTestRequest = null
@@ -1837,6 +1866,7 @@ fun DashboardScreen(
                         selectedTab = selectedFilter,
                         paidCount = paidCount,
                         inProcessCount = inProcessCount,
+                        notProcessedCount = notProcessedCount,
                         failedCount = failedCount,
                         unpaidCount = unpaidCount,
                         refundedCount = refundedCount,
@@ -1860,7 +1890,7 @@ fun DashboardScreen(
                         monthTotal = monthTotal,
                         customersCount = customerEntries.size,
                         logsCount = customerLogs.size,
-                        pendingPaymentsCount = inProcessCount + failedCount + unpaidCount,
+                        pendingPaymentsCount = inProcessCount + notProcessedCount + failedCount + unpaidCount,
                         pendingRequestsCount = pendingServiceRequestsCount,
                         pendingReferralsCount = pendingReferralsCount,
                         approvedReferralsCount = approvedReferralsCount,
@@ -2477,12 +2507,13 @@ fun DashboardScreen(
                 )
             }
 
-            // Prominent 5-Tab Live Highlighted Status Strip
+            // Prominent 6-Tab Live Highlighted Status Strip
             item(key = "five_tab_approval_strip") {
                 PaymentApprovalStatusStrip(
                     selectedTab = selectedFilter,
                     paidCount = paidCount,
                     inProcessCount = inProcessCount,
+                    notProcessedCount = notProcessedCount,
                     failedCount = failedCount,
                     unpaidCount = unpaidCount,
                     refundedCount = refundedCount,

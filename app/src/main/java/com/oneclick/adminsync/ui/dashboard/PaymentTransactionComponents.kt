@@ -141,16 +141,19 @@ fun TransactionCard(
 
     val isPaid = item.isPaid
     val isFailed = item.status.equals("Failed", ignoreCase = true)
+    val isNotProcessed = classifyTransactionTab(item) == "Not Processed"
     val isCompletedWorkflow = item.isBookingOrTicket && item.isInstalledOrResolved
     val statusColor = when {
         isCompletedWorkflow || (!item.isBookingOrTicket && isPaid) -> Color(0xFF34D399)
         item.isBooking && isPaid -> Color(0xFF38BDF8)
+        isNotProcessed -> Color(0xFFFACC15)
         isFailed -> Color(0xFFF87171)
         else -> Color(0xFFFBBF24)
     }
     val statusBg = when {
         isCompletedWorkflow || (!item.isBookingOrTicket && isPaid) -> Color(0xFF064E3B)
         item.isBooking && isPaid -> Color(0xFF0C4A6E)
+        isNotProcessed -> Color(0xFF422006)
         isFailed -> Color(0xFF450A0A)
         else -> Color(0xFF451A03)
     }

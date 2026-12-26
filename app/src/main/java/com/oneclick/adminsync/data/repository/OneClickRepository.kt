@@ -3885,6 +3885,19 @@ class OneClickRepository(context: Context) {
         val jsonMedia = "application/json; charset=utf-8".toMediaType()
         val baseUrl = "https://oneclickinternetbroadbandservices.com"
         try {
+            if (razorpayOrderId.isBlank() || razorpayPaymentId.isBlank() || razorpaySignature.isBlank()) {
+                val cancelMsg = "User exited / cancelled before payment (missing Razorpay payment confirmation)"
+                finalizeGatewayTestAttempt(
+                    txnid = txnid,
+                    trackId = trackId,
+                    invoiceNo = invoiceNo,
+                    gatewayDisplay = PaymentGatewayKey.RAZORPAY.displayName,
+                    status = "Not Processed",
+                    utr = "",
+                    note = cancelMsg
+                )
+                return@withContext Result.failure(IllegalStateException(cancelMsg))
+            }
             val reqJson = JSONObject().apply {
                 put("razorpay_order_id", razorpayOrderId)
                 put("razorpay_payment_id", razorpayPaymentId)
@@ -3975,12 +3988,42 @@ class OneClickRepository(context: Context) {
     ): Result<TransactionItem> = withContext(Dispatchers.IO) {
         try {
             val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
-            val finalUtr = utr.trim().ifBlank { txnid }
-            val existingMatch = findExistingPaymentByUtrOrTxn(
-                utr = finalUtr,
-                txnid = txnid,
-                excludeDocId = txnid
-            )
+            val requestedStatus = status.trim().ifBlank { "In Process" }
+            val isCancelledOrExited = requestedStatus.equals("Not Processed", ignoreCase = true) ||
+                requestedStatus.equals("Cancelled", ignoreCase = true) ||
+                requestedStatus.equals("Canceled", ignoreCase = true) ||
+                requestedStatus.equals("User Cancelled", ignoreCase = true) ||
+                requestedStatus.equals("Abandoned", ignoreCase = true)
+
+            val rawUtr = utr.trim()
+            val normalizedStatus = when {
+                isCancelledOrExited -> "Not Processed"
+                // Never allow marking Paid without a real gateway UTR / payment reference
+                requestedStatus.equals("Paid", ignoreCase = true) && rawUtr.isBlank() -> "Not Processed"
+                else -> requestedStatus
+            }
+            val isPaidVerified = normalizedStatus.equals("Paid", ignoreCase = true)
+            val isNotProcessed = normalizedStatus.equals("Not Processed", ignoreCase = true)
+
+            val finalUtr = when {
+                isNotProcessed -> ""
+                isPaidVerified -> rawUtr
+                else -> rawUtr.ifBlank { txnid }
+            }
+            val resolvedDescription = when {
+                isNotProcessed -> note.ifBlank { "User exited / cancelled before payment" }
+                else -> note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }
+            }
+
+            val existingMatch = if (finalUtr.isNotBlank()) {
+                findExistingPaymentByUtrOrTxn(
+                    utr = finalUtr,
+                    txnid = txnid,
+                    excludeDocId = txnid
+                )
+            } else {
+                null
+            }
             val targetDocId = existingMatch?.first ?: txnid
             val existingSelfInv = try {
                 db.collection("payments").document(targetDocId).get().await()
@@ -3997,8 +4040,20 @@ class OneClickRepository(context: Context) {
             val nowMs = System.currentTimeMillis()
             val expiresAtMs = nowMs + TEST_PAYMENT_TTL_MS
             val updatePayload = hashMapOf<String, Any>(
-                "status" to status,
-                "paymentStatus" to status,
+                "customerName" to "ROSHAN UPADHYAY",
+                "mobileNumber" to "7208749934",
+                "mobile" to "7208749934",
+                "userId" to "roshandemo",
+                "email" to "roshan@oneclickinternetbroadbandservices.com",
+                "customerAddress" to "Kalyan East, Maharashtra - 421306",
+                "planType" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                "planName" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
+                "speedOrValidity" to "50 Mbps - 180 Days",
+                "validityDays" to 180,
+                "amount" to 10.0,
+                "operatorId" to "oneclicknet",
+                "status" to normalizedStatus,
+                "paymentStatus" to normalizedStatus,
                 "utr" to finalUtr,
                 "utrId" to finalUtr,
                 "bankUtr" to finalUtr,
@@ -4016,18 +4071,27 @@ class OneClickRepository(context: Context) {
                 "billCategory" to "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                 "source" to sourceLabel,
                 "platform" to sourceLabel,
-                "description" to (note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }),
+                "description" to resolvedDescription,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (isNotProcessed) {
+                updatePayload["statusReason"] = "User exited / cancelled before payment"
+                updatePayload["cancelledAtMs"] = nowMs
+            }
             extraPaymentFields.forEach { (k, v) -> updatePayload[k] = v }
             db.collection("payments").document(targetDocId)
                 .set(updatePayload, SetOptions.merge())
                 .await()
 
             val actionName = when {
-                status.equals("Paid", ignoreCase = true) -> "gateway_test_paid"
-                status.equals("Failed", ignoreCase = true) -> "gateway_test_failed"
+                isPaidVerified -> "gateway_test_paid"
+                isNotProcessed -> "gateway_test_not_processed"
+                normalizedStatus.equals("Failed", ignoreCase = true) -> "gateway_test_failed"
                 else -> "gateway_test_updated"
+            }
+            val logTypedText = when {
+                isNotProcessed -> "$gatewayDisplay ₹10 Test Not Processed (User exited / cancelled before payment) • $trackId (Auto-deletes in 12h)"
+                else -> "$gatewayDisplay ₹10 Test $normalizedStatus • UTR: $finalUtr • $finalInvoiceNo (Auto-deletes in 12h)"
             }
             val logPayload = hashMapOf<String, Any>(
                 "isTest" to true,
@@ -4039,7 +4103,8 @@ class OneClickRepository(context: Context) {
                 "platform" to sourceLabel,
                 "gateway" to gatewayDisplay,
                 "paymentMethod" to gatewayDisplay,
-                "status" to status,
+                "status" to normalizedStatus,
+                "paymentStatus" to normalizedStatus,
                 "utr" to finalUtr,
                 "utrId" to finalUtr,
                 "trackId" to trackId,
@@ -4053,14 +4118,14 @@ class OneClickRepository(context: Context) {
                 "action" to actionName,
                 "intent" to "Gateway Test ₹10",
                 "fieldName" to "$gatewayDisplay Live Test ₹10",
-                "typedText" to "$gatewayDisplay ₹10 Test $status • UTR: $finalUtr • $finalInvoiceNo (Auto-deletes in 12h)",
+                "typedText" to logTypedText,
                 "isTyping" to false,
                 "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp()
             )
             db.collection("customer_logs").add(logPayload).await()
 
-            if (status.equals("Paid", ignoreCase = true)) {
+            if (isPaidVerified) {
                 triggerReceiptAlertInBackground(
                     eventType = "payment_paid",
                     customerName = "ROSHAN UPADHYAY",
@@ -4085,7 +4150,7 @@ class OneClickRepository(context: Context) {
                     userId = "roshandemo",
                     customerAddress = "Kalyan East, Maharashtra - 421306",
                     planType = "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
-                    description = note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" },
+                    description = resolvedDescription,
                     speedOrValidity = "50 Mbps - 180 Days",
                     validityDays = 180,
                     amount = 10.0,
@@ -4093,8 +4158,8 @@ class OneClickRepository(context: Context) {
                     utrId = finalUtr,
                     invoiceNo = finalInvoiceNo,
                     timestamp = Timestamp.now(),
-                    status = status,
-                    paymentStatus = status,
+                    status = normalizedStatus,
+                    paymentStatus = normalizedStatus,
                     operatorId = "oneclicknet",
                     billCategory = "50 Mbps Unlimited Fiber - 6 Months (180 Days)",
                     isCustomBill = false,

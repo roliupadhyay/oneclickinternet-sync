@@ -63,6 +63,7 @@ import java.util.Locale
 
 private val TabPaidColor = Color(0xFF10B981)
 private val TabProcessColor = Color(0xFFF59E0B)
+private val TabNotProcessedColor = Color(0xFFCA8A04)
 private val TabFailedColor = Color(0xFFEF4444)
 private val TabUnpaidColor = Color(0xFFF97316)
 private val TabRefundedColor = Color(0xFF6366F1)
@@ -143,6 +144,7 @@ fun PaymentApprovalStatusStrip(
     selectedTab: String,
     paidCount: Int,
     inProcessCount: Int,
+    notProcessedCount: Int,
     failedCount: Int,
     unpaidCount: Int,
     refundedCount: Int,
@@ -152,6 +154,7 @@ fun PaymentApprovalStatusStrip(
     val tabs = listOf(
         ApprovalTabSpec("Paid", "✅ Paid", paidCount, TabPaidColor),
         ApprovalTabSpec("In Process", "⏳ In Process", inProcessCount, TabProcessColor),
+        ApprovalTabSpec("Not Processed", "⚠️ Not Processed", notProcessedCount, TabNotProcessedColor),
         ApprovalTabSpec("Failed", "❌ Failed", failedCount, TabFailedColor),
         ApprovalTabSpec("Unpaid", "⚠️ Unpaid", unpaidCount, TabUnpaidColor),
         ApprovalTabSpec("Refunded", "↩️ Refunded", refundedCount, TabRefundedColor)
@@ -217,6 +220,7 @@ fun PaymentKycApprovalCenterHomeCard(
     selectedTab: String,
     paidCount: Int,
     inProcessCount: Int,
+    notProcessedCount: Int,
     failedCount: Int,
     unpaidCount: Int,
     refundedCount: Int,
@@ -311,11 +315,12 @@ fun PaymentKycApprovalCenterHomeCard(
                 }
             }
 
-            // Highlighted 5-Tab Live Status Strip
+            // Highlighted 6-Tab Live Status Strip
             PaymentApprovalStatusStrip(
                 selectedTab = selectedTab,
                 paidCount = paidCount,
                 inProcessCount = inProcessCount,
+                notProcessedCount = notProcessedCount,
                 failedCount = failedCount,
                 unpaidCount = unpaidCount,
                 refundedCount = refundedCount,
@@ -386,6 +391,7 @@ fun PaymentKycApprovalItemCard(
     val statusColor = when (tabCategory) {
         "Paid" -> TabPaidColor
         "In Process" -> TabProcessColor
+        "Not Processed" -> TabNotProcessedColor
         "Failed" -> TabFailedColor
         "Unpaid" -> TabUnpaidColor
         "Refunded" -> TabRefundedColor

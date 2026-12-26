@@ -104,7 +104,7 @@ fun PaymentGatewayManagerButton(
                             )
                     )
                     Text(
-                        text = "$activeGateways/4 Gateways • $activeModes/20 Modes Live",
+                        text = "$activeGateways/${com.oneclick.adminsync.data.model.PaymentGatewayKey.entries.size} Gateways • $activeModes/${com.oneclick.adminsync.data.model.PaymentGatewayKey.entries.size * com.oneclick.adminsync.data.model.PaymentModeKey.entries.size} Modes Live",
                         style = MaterialTheme.typography.bodySmall,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,

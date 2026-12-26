@@ -184,6 +184,7 @@ object InvoicePdfHelper {
         if (item.isPaid) return "PAID & VERIFIED"
         val s = item.paymentStatus.ifBlank { item.status }.trim().uppercase(Locale.ROOT)
         return when {
+            s.contains("NOT PROCESSED") || s.contains("NOT_PROCESSED") || s.contains("ABANDON") || s.contains("EXITED") -> "NOT PROCESSED"
             s.contains("FAIL") || s.contains("CANCEL") -> "PAYMENT FAILED"
             s.contains("UNPAID") -> "UNPAID"
             s.contains("PROCESS") -> "IN PROCESS"

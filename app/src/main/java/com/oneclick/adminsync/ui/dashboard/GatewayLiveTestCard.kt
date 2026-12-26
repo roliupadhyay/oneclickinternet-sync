@@ -54,6 +54,9 @@ fun GatewayLiveTestCard(
         PaymentGatewayKey.PAYTM,
         PaymentGatewayKey.ZAAKPAY
     )
+    val enabledGateways = orderedGateways.filter { config.isEnabled(it) }
+    val disabledGateways = orderedGateways.filterNot { config.isEnabled(it) }
+    val displayOrderedGateways = enabledGateways + disabledGateways
     val selectedEnabled = config.isEnabled(selectedGateway)
 
     Card(
@@ -134,9 +137,48 @@ fun GatewayLiveTestCard(
                 }
             }
 
-            // 2x2 Gateway Selector Grid
+            // Active Checkout Gateways Summary Strip (shows ALL enabled gateways together, e.g. PayU + Razorpay)
+            Surface(
+                color = Color(0xFF064E3B).copy(alpha = 0.14f),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gateway_active_summary_strip")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (enabledGateways.isEmpty()) {
+                            "⚠️ No gateways enabled on Checkout"
+                        } else {
+                            "✅ Active at Checkout (${enabledGateways.size} ON): ${enabledGateways.joinToString(" • ") { it.displayName }}"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (enabledGateways.isEmpty()) Color(0xFFF87171) else Color(0xFF10B981),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (enabledGateways.size > 1) {
+                        Text(
+                            text = "All ${enabledGateways.size} ON gateways appear together for selection — choose any below:",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // Gateway Selector Grid (All ON gateways listed first so PayU & Razorpay are both visible together)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                orderedGateways.chunked(2).forEach { rowItems ->
+                displayOrderedGateways.chunked(2).forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -147,17 +189,17 @@ fun GatewayLiveTestCard(
                             Surface(
                                 onClick = { onSelectGateway(gw) },
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                color = when {
+                                    isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+                                    isOn -> Color(0xFF10B981).copy(alpha = 0.08f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                 },
                                 border = BorderStroke(
                                     width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                    color = when {
+                                        isSelected -> MaterialTheme.colorScheme.primary
+                                        isOn -> Color(0xFF10B981).copy(alpha = 0.45f)
+                                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                                     }
                                 ),
                                 modifier = Modifier
@@ -212,6 +254,56 @@ fun GatewayLiveTestCard(
                                         )
                                     }
                                 }
+                            }
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // Direct 1-tap Pay buttons for ALL enabled gateways when 2+ gateways are ON
+            if (enabledGateways.size >= 2) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    enabledGateways.chunked(2).forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            pair.forEach { gw ->
+                                Button(
+                                    onClick = {
+                                        onSelectGateway(gw)
+                                        onStartLiveTest(gw)
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (gw == PaymentGatewayKey.RAZORPAY) Color(0xFF0284C7) else Color(0xFF059669),
+                                        contentColor = Color.White
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("gateway_quick_pay_btn_${gw.docKey}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Bolt,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Pay ₹10 • ${gw.displayName}",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
