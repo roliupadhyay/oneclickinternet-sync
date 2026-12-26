@@ -797,10 +797,15 @@ class OneClickRepository(context: Context) {
                             data, gatewaysMap, PaymentGatewayKey.EASEBUZZ, true,
                             "easebuzz", "easebuzzEnabled", "showEasebuzz", "easebuzzUpi", "directUpi", "directUpiEnabled"
                         ),
+                        razorpayEnabled = extractGatewayEnabled(
+                            data, gatewaysMap, PaymentGatewayKey.RAZORPAY, true,
+                            "razorpay", "razorpayEnabled", "showRazorpay"
+                        ),
                         payuModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.PAYU),
                         paytmModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.PAYTM),
                         zaakpayModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.ZAAKPAY),
                         easebuzzModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.EASEBUZZ),
+                        razorpayModes = extractGatewayModes(data, gatewaysMap, PaymentGatewayKey.RAZORPAY),
                         updatedAt = updatedTs,
                         updatedBy = extractString(data, "updatedBy").ifBlank { "oneclicknet" }
                     )
@@ -843,6 +848,10 @@ class OneClickRepository(context: Context) {
                     payload["easebuzzEnabled"] = enabled
                     payload["directUpi"] = enabled && easebuzzUpiEnabled
                     payload["directUpiEnabled"] = enabled && easebuzzUpiEnabled
+                }
+                PaymentGatewayKey.RAZORPAY -> {
+                    payload["razorpay"] = enabled
+                    payload["razorpayEnabled"] = enabled
                 }
             }
             db.collection("app_config").document("payment_gateways")
@@ -2735,7 +2744,7 @@ class OneClickRepository(context: Context) {
     }
 
     // =========================================================================
-    // ₹10 PAYMENT GATEWAY LIVE TEST (PayU, Easebuzz, Paytm, Zaakpay)
+    // ₹10 PAYMENT GATEWAY LIVE TEST (PayU, Razorpay, Easebuzz, Paytm, Zaakpay)
     // =========================================================================
 
     sealed class GatewayCheckoutLaunch {
@@ -2744,6 +2753,18 @@ class OneClickRepository(context: Context) {
             val url: String,
             val sessionId: String = "",
             val authToken: String = ""
+        ) : GatewayCheckoutLaunch()
+        data class RazorpayCheckout(
+            val keyId: String,
+            val orderId: String,
+            val amountPaise: Int,
+            val currency: String,
+            val txnid: String,
+            val trackId: String,
+            val customerName: String,
+            val customerEmail: String,
+            val customerMobile: String,
+            val description: String
         ) : GatewayCheckoutLaunch()
         data class Error(val message: String) : GatewayCheckoutLaunch()
     }
@@ -3022,6 +3043,77 @@ class OneClickRepository(context: Context) {
                         GatewayCheckoutLaunch.DirectUrl(url = payUrl)
                     }
                 }
+
+                PaymentGatewayKey.RAZORPAY -> {
+                    val reqJson = JSONObject().apply {
+                        put("amount", 10)
+                        put("amountPaise", 1000)
+                        put("currency", "INR")
+                        put("receipt", txnid)
+                        put("txnid", txnid)
+                        put("trackId", trackId)
+                        put("customerName", "ROSHAN UPADHYAY")
+                        put("userId", "roshandemo")
+                        put("mobile", "7208749934")
+                        put("email", "roshan@oneclickinternetbroadbandservices.com")
+                        put("description", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
+                        put("isTest", true)
+                        put(
+                            "notes",
+                            JSONObject().apply {
+                                put("txnid", txnid)
+                                put("trackId", trackId)
+                                put("userId", "roshandemo")
+                                put("customerName", "ROSHAN UPADHYAY")
+                                put("mobile", "7208749934")
+                                put("paymentType", "gateway_test")
+                                put("source", "Mobile App (OneClickAdmin_Sync)")
+                            }
+                        )
+                    }
+                    val req = Request.Builder()
+                        .url("$baseUrl/api/razorpay-order")
+                        .post(reqJson.toString().toRequestBody(jsonMedia))
+                        .build()
+                    notifyHttpClient.newCall(req).execute().use { resp ->
+                        val bodyStr = resp.body?.string().orEmpty()
+                        val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                        val orderObj = obj?.optJSONObject("order")
+                        val orderId = (obj?.optString("orderId").orEmpty())
+                            .ifBlank { obj?.optString("order_id").orEmpty() }
+                            .ifBlank { obj?.optString("id").orEmpty() }
+                            .ifBlank { orderObj?.optString("id").orEmpty() }
+                        val keyId = (obj?.optString("keyId").orEmpty())
+                            .ifBlank { obj?.optString("key_id").orEmpty() }
+                            .ifBlank { obj?.optString("key").orEmpty() }
+                        val amountPaise = obj?.optInt("amountPaise", 0)
+                            ?.takeIf { it > 0 }
+                            ?: obj?.optInt("amount", 0)?.takeIf { it >= 100 }
+                            ?: orderObj?.optInt("amount", 1000)?.takeIf { it > 0 }
+                            ?: 1000
+                        val currency = (obj?.optString("currency").orEmpty())
+                            .ifBlank { orderObj?.optString("currency").orEmpty() }
+                            .ifBlank { "INR" }
+
+                        if (!resp.isSuccessful || obj == null || orderId.isBlank() || keyId.isBlank()) {
+                            val err = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                                ?: "Razorpay order endpoint failed (HTTP ${resp.code}). Ensure /api/razorpay-order is deployed with RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET."
+                            return@withContext GatewayCheckoutLaunch.Error(err)
+                        }
+                        GatewayCheckoutLaunch.RazorpayCheckout(
+                            keyId = keyId,
+                            orderId = orderId,
+                            amountPaise = amountPaise,
+                            currency = currency,
+                            txnid = txnid,
+                            trackId = trackId,
+                            customerName = "ROSHAN UPADHYAY",
+                            customerEmail = "roshan@oneclickinternetbroadbandservices.com",
+                            customerMobile = "7208749934",
+                            description = "50 Mbps Unlimited Fiber - 6 Months (180 Days)"
+                        )
+                    }
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
@@ -3069,6 +3161,93 @@ class OneClickRepository(context: Context) {
             }
         }
 
+    suspend fun verifyAndRecordRazorpayPayment(
+        txnid: String,
+        trackId: String,
+        invoiceNo: String,
+        razorpayOrderId: String,
+        razorpayPaymentId: String,
+        razorpaySignature: String
+    ): Result<TransactionItem> = withContext(Dispatchers.IO) {
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        val baseUrl = "https://oneclickinternetbroadbandservices.com"
+        try {
+            val reqJson = JSONObject().apply {
+                put("razorpay_order_id", razorpayOrderId)
+                put("razorpay_payment_id", razorpayPaymentId)
+                put("razorpay_signature", razorpaySignature)
+                put("txnid", txnid)
+                put("trackId", trackId)
+                put("invoiceNo", invoiceNo)
+                put("amount", 10)
+                put("customerName", "ROSHAN UPADHYAY")
+                put("userId", "roshandemo")
+                put("mobile", "7208749934")
+                put("email", "roshan@oneclickinternetbroadbandservices.com")
+                put("planName", "50 Mbps Unlimited Fiber - 6 Months (180 Days)")
+                put("isTest", true)
+                put("source", "Mobile App (OneClickAdmin_Sync)")
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/api/razorpay-verify")
+                .post(reqJson.toString().toRequestBody(jsonMedia))
+                .build()
+            notifyHttpClient.newCall(req).execute().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                val obj = runCatching { JSONObject(bodyStr) }.getOrNull()
+                val okFlag = obj?.optBoolean("ok", resp.isSuccessful) ?: false
+                val verifiedFlag = obj?.optBoolean("verified", okFlag) ?: false
+                if (!resp.isSuccessful || obj == null || !okFlag || !verifiedFlag) {
+                    val errMsg = obj?.optString("error")?.ifBlank { obj.optString("message") }
+                        ?: "Razorpay signature verification failed (HTTP ${resp.code})"
+                    finalizeGatewayTestAttempt(
+                        txnid = txnid,
+                        trackId = trackId,
+                        invoiceNo = invoiceNo,
+                        gatewayDisplay = PaymentGatewayKey.RAZORPAY.displayName,
+                        status = "Failed",
+                        utr = razorpayPaymentId.ifBlank { txnid },
+                        note = errMsg,
+                        extraPaymentFields = mapOf(
+                            "razorpayOrderId" to razorpayOrderId,
+                            "razorpayPaymentId" to razorpayPaymentId,
+                            "razorpaySignatureVerified" to false
+                        )
+                    )
+                    return@withContext Result.failure(IllegalStateException(errMsg))
+                }
+
+                val acquirerObj = obj.optJSONObject("acquirer_data")
+                val resolvedUtr = obj.optString("bankUtr")
+                    .ifBlank { obj.optString("utr") }
+                    .ifBlank { obj.optString("utrId") }
+                    .ifBlank { acquirerObj?.optString("rrn").orEmpty() }
+                    .ifBlank { razorpayPaymentId }
+                    .ifBlank { txnid }
+
+                finalizeGatewayTestAttempt(
+                    txnid = txnid,
+                    trackId = trackId,
+                    invoiceNo = invoiceNo,
+                    gatewayDisplay = PaymentGatewayKey.RAZORPAY.displayName,
+                    status = "Paid",
+                    utr = resolvedUtr,
+                    note = "Razorpay ₹10 Live Test Verified ($razorpayPaymentId)",
+                    extraPaymentFields = mapOf(
+                        "razorpayOrderId" to razorpayOrderId,
+                        "razorpayPaymentId" to razorpayPaymentId,
+                        "razorpaySignatureVerified" to true
+                    )
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "verifyAndRecordRazorpayPayment error", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun finalizeGatewayTestAttempt(
         txnid: String,
         trackId: String,
@@ -3076,7 +3255,8 @@ class OneClickRepository(context: Context) {
         gatewayDisplay: String,
         status: String,
         utr: String,
-        note: String = ""
+        note: String = "",
+        extraPaymentFields: Map<String, Any> = emptyMap()
     ): Result<TransactionItem> = withContext(Dispatchers.IO) {
         try {
             val sourceLabel = "Mobile App (OneClickAdmin_Sync)"
@@ -3119,6 +3299,7 @@ class OneClickRepository(context: Context) {
                 "description" to (note.ifBlank { "$gatewayDisplay Gateway Live Test ($trackId)" }),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            extraPaymentFields.forEach { (k, v) -> updatePayload[k] = v }
             db.collection("payments").document(targetDocId)
                 .set(updatePayload, SetOptions.merge())
                 .await()

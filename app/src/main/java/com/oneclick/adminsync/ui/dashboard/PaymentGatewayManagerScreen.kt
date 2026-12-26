@@ -143,13 +143,13 @@ fun PaymentGatewayManagerScreen(
                         ) {
                             GatewaySummaryPill(
                                 label = "Gateways ON",
-                                value = "${config.enabledCount} / 4",
+                                value = "${config.enabledCount} / ${PaymentGatewayKey.entries.size}",
                                 accent = Color(0xFF10B981),
                                 modifier = Modifier.weight(1f)
                             )
                             GatewaySummaryPill(
                                 label = "Modes Live",
-                                value = "${config.totalLiveModesCount} / 20",
+                                value = "${config.totalLiveModesCount} / ${PaymentGatewayKey.entries.size * PaymentModeKey.entries.size}",
                                 accent = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
@@ -184,7 +184,7 @@ fun PaymentGatewayManagerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "4 Payment Gateways (Tap to expand modes)",
+                        text = "${PaymentGatewayKey.entries.size} Payment Gateways (Tap to expand modes)",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
@@ -208,7 +208,7 @@ fun PaymentGatewayManagerScreen(
                 }
             }
 
-            // 4 Expandable Gateway Cards
+            // Expandable Gateway Cards
             items(PaymentGatewayKey.entries, key = { it.docKey }) { gateway ->
                 val isExpanded = expandedGateways.contains(gateway)
                 val masterEnabled = config.isEnabled(gateway)
@@ -301,6 +301,10 @@ private fun ExpandableGatewayCard(
         PaymentGatewayKey.EASEBUZZ -> {
             icon = Icons.Default.QrCode2
             accent = Color(0xFF818CF8)
+        }
+        PaymentGatewayKey.RAZORPAY -> {
+            icon = Icons.Default.Payments
+            accent = Color(0xFF0EA5E9)
         }
     }
 

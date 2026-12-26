@@ -73,6 +73,7 @@ data class CustomerDocumentItem(
 enum class VaultPaymentGateway(val label: String) {
     ALL("All Gateways"),
     PAYU("PayU"),
+    RAZORPAY("Razorpay"),
     EASEBUZZ("Easebuzz"),
     PAYTM("Paytm"),
     ZAAKPAY("Zaakpay"),
@@ -83,6 +84,7 @@ enum class VaultPaymentGateway(val label: String) {
             val m = paymentMethod.trim().lowercase()
             return when {
                 m.contains("payu") -> PAYU
+                m.contains("razorpay") || m.contains("rzp") -> RAZORPAY
                 m.contains("easebuzz") -> EASEBUZZ
                 m.contains("paytm") -> PAYTM
                 m.contains("zaakpay") || m.contains("mobikwik") -> ZAAKPAY
@@ -97,6 +99,7 @@ fun classifyGatewayBadge(paymentMethod: String): String {
     val m = paymentMethod.trim().lowercase()
     return when {
         m.contains("payu") -> "PayU"
+        m.contains("razorpay") || m.contains("rzp") -> "Razorpay"
         m.contains("easebuzz") -> "Easebuzz"
         m.contains("paytm") -> "Paytm"
         m.contains("zaakpay") || m.contains("mobikwik") -> "Zaakpay"

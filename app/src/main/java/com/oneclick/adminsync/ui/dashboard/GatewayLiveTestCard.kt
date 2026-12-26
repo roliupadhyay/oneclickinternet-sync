@@ -49,6 +49,7 @@ fun GatewayLiveTestCard(
 ) {
     val orderedGateways = listOf(
         PaymentGatewayKey.PAYU,
+        PaymentGatewayKey.RAZORPAY,
         PaymentGatewayKey.EASEBUZZ,
         PaymentGatewayKey.PAYTM,
         PaymentGatewayKey.ZAAKPAY

@@ -88,7 +88,7 @@ fun CustomerDocumentVaultButton(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "Search ID/Mobile • $documentCount KYC Docs • $syncedPaymentCount Txns (PayU, Easebuzz, Paytm, Zaakpay, Cash)",
+                    text = "Search ID/Mobile • $documentCount KYC Docs • $syncedPaymentCount Txns (PayU, Razorpay, Easebuzz, Paytm, Zaakpay, Cash)",
                     color = Color(0xFFBAE6FD),
                     fontSize = 11.sp,
                     maxLines = 2,

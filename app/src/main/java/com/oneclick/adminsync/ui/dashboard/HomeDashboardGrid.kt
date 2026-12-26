@@ -220,7 +220,7 @@ fun CompactHomeDashboardContent(
                 key = "gateways",
                 emoji = "⚙️",
                 title = "Gateways",
-                subtitle = "Toggle PayU, Easebuzz & Modes",
+                subtitle = "PayU, Razorpay, Easebuzz & Modes",
                 accentColor = Color(0xFF475569),
                 containerColor = Color(0xFF475569).copy(alpha = 0.14f),
                 testTag = "home_card_gateways",

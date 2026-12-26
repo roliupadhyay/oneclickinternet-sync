@@ -4,13 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONObject
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -116,6 +120,7 @@ fun InAppPaymentScreen(
     }
     var webViewProgress by remember { mutableIntStateOf(0) }
     var isFinalizing by remember { mutableStateOf(false) }
+    var finalizingMessage by remember { mutableStateOf("Generating verified A4 test receipt...") }
     var reloadNonce by remember { mutableIntStateOf(0) }
     val completionHandled = remember(request) { AtomicBoolean(false) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -153,6 +158,7 @@ fun InAppPaymentScreen(
 
     fun finishAttempt(status: String, utr: String, note: String = "") {
         if (!completionHandled.compareAndSet(false, true)) return
+        finalizingMessage = "Generating verified A4 test receipt..."
         isFinalizing = true
         scope.launch {
             val res = repository.finalizeGatewayTestAttempt(
@@ -167,6 +173,38 @@ fun InAppPaymentScreen(
             isFinalizing = false
             val savedItem = res.getOrElse { buildFallbackTransaction(status, utr, note) }
             onCompleted(savedItem)
+        }
+    }
+
+    fun finishRazorpayVerification(orderId: String, paymentId: String, signature: String) {
+        if (!completionHandled.compareAndSet(false, true)) return
+        finalizingMessage = "Verifying Razorpay signature & generating A4 receipt..."
+        isFinalizing = true
+        scope.launch {
+            val res = repository.verifyAndRecordRazorpayPayment(
+                txnid = request.txnid,
+                trackId = request.trackId,
+                invoiceNo = request.invoiceNo,
+                razorpayOrderId = orderId,
+                razorpayPaymentId = paymentId,
+                razorpaySignature = signature
+            )
+            isFinalizing = false
+            res.fold(
+                onSuccess = { savedItem -> onCompleted(savedItem) },
+                onFailure = { err ->
+                    val msg = err.message ?: "Razorpay payment signature verification failed."
+                    val failedItem = buildFallbackTransaction(
+                        status = "Failed",
+                        utr = paymentId.ifBlank { request.txnid },
+                        note = msg
+                    )
+                    uiState = InAppCheckoutUiState.Failed(
+                        errorMessage = msg,
+                        failedRecord = failedItem
+                    )
+                }
+            )
         }
     }
 
@@ -185,6 +223,7 @@ fun InAppPaymentScreen(
 
     // 1. Initiate Firestore records + request real checkout hash/session from backend
     LaunchedEffect(request, reloadNonce) {
+        completionHandled.set(false)
         uiState = InAppCheckoutUiState.Preparing("Logging test ${request.trackId} & contacting ${request.gatewayKey.displayName}...")
         repository.initiateGatewayTestTransaction(
             gatewayKey = request.gatewayKey,
@@ -207,6 +246,9 @@ fun InAppPaymentScreen(
                     paytmSessionId = launch.sessionId,
                     paytmAuthToken = launch.authToken
                 )
+            }
+            is GatewayCheckoutLaunch.RazorpayCheckout -> {
+                uiState = InAppCheckoutUiState.ActiveWebView(launch = launch)
             }
             is GatewayCheckoutLaunch.Error -> {
                 val res = repository.finalizeGatewayTestAttempt(
@@ -261,6 +303,7 @@ fun InAppPaymentScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            webViewRef?.removeJavascriptInterface("RazorpayBridge")
             webViewRef?.stopLoading()
             webViewRef?.destroy()
             webViewRef = null
@@ -428,6 +471,18 @@ fun InAppPaymentScreen(
                         onCallbackDetected = { status, utr ->
                             finishAttempt(status, utr, "${request.gatewayKey.displayName} ₹10 Live Test ($status)")
                         },
+                        onRazorpaySuccess = { orderId, paymentId, signature ->
+                            finishRazorpayVerification(orderId, paymentId, signature)
+                        },
+                        onRazorpayError = { code, desc ->
+                            val cleanDesc = desc.ifBlank { "Payment declined or cancelled" }
+                            finishAttempt("Failed", request.txnid, "Razorpay error ($code): $cleanDesc")
+                        },
+                        onRazorpayDismiss = {
+                            if (!completionHandled.get()) {
+                                onDismissKeepPending()
+                            }
+                        },
                         onLaunchExternalUri = { uri ->
                             try {
                                 val intent = if (uri.scheme.equals("intent", ignoreCase = true)) {
@@ -550,7 +605,7 @@ fun InAppPaymentScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(24.dp))
                             Text(
-                                text = "Generating verified A4 test receipt...",
+                                text = finalizingMessage,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -569,11 +624,16 @@ private fun GatewayCheckoutWebView(
     onWebViewCreated: (WebView) -> Unit,
     onProgressChanged: (Int) -> Unit,
     onCallbackDetected: (status: String, utr: String) -> Unit,
+    onRazorpaySuccess: (orderId: String, paymentId: String, signature: String) -> Unit,
+    onRazorpayError: (code: String, description: String) -> Unit,
+    onRazorpayDismiss: () -> Unit,
     onLaunchExternalUri: (Uri) -> Unit
 ) {
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val htmlPostPayload = remember(launch) {
         when (launch) {
             is GatewayCheckoutLaunch.HtmlFormPost -> buildAutoSubmitHtml(launch.actionUrl, launch.params)
+            is GatewayCheckoutLaunch.RazorpayCheckout -> buildRazorpayCheckoutHtml(launch)
             else -> null
         }
     }
@@ -599,6 +659,38 @@ private fun GatewayCheckoutWebView(
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+                if (launch is GatewayCheckoutLaunch.RazorpayCheckout) {
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onSuccess(paymentId: String, orderId: String, signature: String) {
+                                mainHandler.post {
+                                    onRazorpaySuccess(
+                                        orderId.ifBlank { launch.orderId },
+                                        paymentId,
+                                        signature
+                                    )
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onError(code: String, description: String) {
+                                mainHandler.post {
+                                    onRazorpayError(code, description)
+                                }
+                            }
+
+                            @JavascriptInterface
+                            fun onDismiss() {
+                                mainHandler.post {
+                                    onRazorpayDismiss()
+                                }
+                            }
+                        },
+                        "RazorpayBridge"
+                    )
+                }
+
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onProgressChanged(newProgress)
@@ -608,7 +700,6 @@ private fun GatewayCheckoutWebView(
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val uri = request?.url ?: return false
-                        val urlStr = uri.toString()
                         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
 
                         if (scheme in listOf("upi", "tez", "phonepe", "paytmmp", "gpay", "bhim", "intent")) {
@@ -632,7 +723,8 @@ private fun GatewayCheckoutWebView(
                 onWebViewCreated(this)
 
                 when (launch) {
-                    is GatewayCheckoutLaunch.HtmlFormPost -> {
+                    is GatewayCheckoutLaunch.HtmlFormPost,
+                    is GatewayCheckoutLaunch.RazorpayCheckout -> {
                         loadDataWithBaseURL(
                             "https://oneclickinternetbroadbandservices.com",
                             htmlPostPayload.orEmpty(),
@@ -711,3 +803,99 @@ private fun buildAutoSubmitHtml(actionUrl: String, params: Map<String, String>):
         </html>
     """.trimIndent()
 }
+
+private fun buildRazorpayCheckoutHtml(launch: GatewayCheckoutLaunch.RazorpayCheckout): String {
+    val optionsJson = JSONObject().apply {
+        put("key", launch.keyId)
+        put("amount", launch.amountPaise)
+        put("currency", launch.currency)
+        put("name", "OneClick Internet Broadband Services")
+        put("description", launch.description)
+        put("order_id", launch.orderId)
+        put(
+            "prefill",
+            JSONObject().apply {
+                put("name", launch.customerName)
+                put("email", launch.customerEmail)
+                put("contact", launch.customerMobile)
+            }
+        )
+        put(
+            "notes",
+            JSONObject().apply {
+                put("txnid", launch.txnid)
+                put("trackId", launch.trackId)
+                put("userId", "roshandemo")
+                put("source", "OneClickAdmin_Sync")
+            }
+        )
+        put("theme", JSONObject().apply { put("color", "#0EA5E9") })
+    }.toString()
+
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+          <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+        </head>
+        <body style="font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;background:#0f172a;color:#e2e8f0;margin:0;padding:20px;box-sizing:border-box;">
+          <div style="text-align:center;max-width:340px;">
+            <p style="font-size:16px;font-weight:800;margin:0 0 8px;">Opening Razorpay Checkout…</p>
+            <p style="font-size:12px;color:#94a3b8;margin:0 0 18px;">OneClick Internet Broadband • ₹${launch.amountPaise / 100}.00 Live Test</p>
+            <button id="rzpRetryBtn" type="button" style="background:#0ea5e9;color:#fff;border:none;border-radius:10px;padding:12px 20px;font-size:13px;font-weight:700;cursor:pointer;">
+              Pay ₹${launch.amountPaise / 100} with Razorpay
+            </button>
+          </div>
+          <script>
+            (function() {
+              var opts = $optionsJson;
+              opts.handler = function(response) {
+                if (window.RazorpayBridge) {
+                  window.RazorpayBridge.onSuccess(
+                    response.razorpay_payment_id || '',
+                    response.razorpay_order_id || '',
+                    response.razorpay_signature || ''
+                  );
+                }
+              };
+              opts.modal = {
+                ondismiss: function() {
+                  if (window.RazorpayBridge) {
+                    window.RazorpayBridge.onDismiss();
+                  }
+                }
+              };
+              function openCheckout() {
+                if (typeof Razorpay === 'undefined') {
+                  if (window.RazorpayBridge) {
+                    window.RazorpayBridge.onError('SDK_LOAD_ERROR', 'Razorpay checkout script could not load.');
+                  }
+                  return;
+                }
+                var rzp = new Razorpay(opts);
+                rzp.on('payment.failed', function(resp) {
+                  var err = (resp && resp.error) || {};
+                  if (window.RazorpayBridge) {
+                    window.RazorpayBridge.onError(
+                      String(err.code || 'PAYMENT_FAILED'),
+                      String(err.description || err.reason || 'Razorpay payment failed')
+                    );
+                  }
+                });
+                rzp.open();
+              }
+              document.getElementById('rzpRetryBtn').addEventListener('click', openCheckout);
+              if (document.readyState === 'complete') {
+                openCheckout();
+              } else {
+                window.addEventListener('load', openCheckout);
+              }
+            })();
+          </script>
+        </body>
+        </html>
+    """.trimIndent()
+}
+

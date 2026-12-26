@@ -65,6 +65,12 @@ enum class PaymentGatewayKey(
         displayName = "Easebuzz",
         subtitle = "Easebuzz & Direct UPI QR, Cards & Banking",
         testTag = "gateway_switch_easebuzz"
+    ),
+    RAZORPAY(
+        docKey = "razorpay",
+        displayName = "Razorpay",
+        subtitle = "UPI, Cards, Net Banking, Wallets & EMI",
+        testTag = "gateway_switch_razorpay"
     )
 }
 
@@ -116,10 +122,12 @@ data class PaymentGatewaysConfig(
     val paytmEnabled: Boolean = true,
     val zaakpayEnabled: Boolean = false,
     val easebuzzEnabled: Boolean = true,
+    val razorpayEnabled: Boolean = true,
     val payuModes: GatewayModesState = GatewayModesState(),
     val paytmModes: GatewayModesState = GatewayModesState(),
     val zaakpayModes: GatewayModesState = GatewayModesState(),
     val easebuzzModes: GatewayModesState = GatewayModesState(),
+    val razorpayModes: GatewayModesState = GatewayModesState(),
     val updatedAt: Timestamp? = null,
     val updatedBy: String = "oneclicknet"
 ) {
@@ -128,6 +136,7 @@ data class PaymentGatewaysConfig(
         PaymentGatewayKey.PAYTM -> paytmEnabled
         PaymentGatewayKey.ZAAKPAY -> zaakpayEnabled
         PaymentGatewayKey.EASEBUZZ -> easebuzzEnabled
+        PaymentGatewayKey.RAZORPAY -> razorpayEnabled
     }
 
     fun modesFor(key: PaymentGatewayKey): GatewayModesState = when (key) {
@@ -135,6 +144,7 @@ data class PaymentGatewaysConfig(
         PaymentGatewayKey.PAYTM -> paytmModes
         PaymentGatewayKey.ZAAKPAY -> zaakpayModes
         PaymentGatewayKey.EASEBUZZ -> easebuzzModes
+        PaymentGatewayKey.RAZORPAY -> razorpayModes
     }
 
     fun isModeEffectivelyLive(key: PaymentGatewayKey, mode: PaymentModeKey): Boolean =
@@ -145,6 +155,7 @@ data class PaymentGatewaysConfig(
         PaymentGatewayKey.PAYTM -> copy(paytmEnabled = enabled)
         PaymentGatewayKey.ZAAKPAY -> copy(zaakpayEnabled = enabled)
         PaymentGatewayKey.EASEBUZZ -> copy(easebuzzEnabled = enabled)
+        PaymentGatewayKey.RAZORPAY -> copy(razorpayEnabled = enabled)
     }
 
     fun withGatewayMode(
@@ -156,6 +167,7 @@ data class PaymentGatewaysConfig(
         PaymentGatewayKey.PAYTM -> copy(paytmModes = paytmModes.withMode(mode, enabled))
         PaymentGatewayKey.ZAAKPAY -> copy(zaakpayModes = zaakpayModes.withMode(mode, enabled))
         PaymentGatewayKey.EASEBUZZ -> copy(easebuzzModes = easebuzzModes.withMode(mode, enabled))
+        PaymentGatewayKey.RAZORPAY -> copy(razorpayModes = razorpayModes.withMode(mode, enabled))
     }
 
     fun withAllModesFor(key: PaymentGatewayKey, enabled: Boolean): PaymentGatewaysConfig = when (key) {
@@ -163,10 +175,11 @@ data class PaymentGatewaysConfig(
         PaymentGatewayKey.PAYTM -> copy(paytmModes = paytmModes.withAll(enabled))
         PaymentGatewayKey.ZAAKPAY -> copy(zaakpayModes = zaakpayModes.withAll(enabled))
         PaymentGatewayKey.EASEBUZZ -> copy(easebuzzModes = easebuzzModes.withAll(enabled))
+        PaymentGatewayKey.RAZORPAY -> copy(razorpayModes = razorpayModes.withAll(enabled))
     }
 
     val enabledCount: Int
-        get() = listOf(payuEnabled, paytmEnabled, zaakpayEnabled, easebuzzEnabled).count { it }
+        get() = listOf(payuEnabled, paytmEnabled, zaakpayEnabled, easebuzzEnabled, razorpayEnabled).count { it }
 
     val totalLiveModesCount: Int
         get() = PaymentGatewayKey.entries.sumOf { gw ->

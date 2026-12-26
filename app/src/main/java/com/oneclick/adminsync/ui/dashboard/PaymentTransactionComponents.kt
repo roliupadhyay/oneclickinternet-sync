@@ -789,7 +789,7 @@ fun MarkAsPaidDialog(
                 )
 
                 Text("Select Payment Mode:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                val modes = listOf("UPI", "Cash", "PhonePe", "PayU", "Bank Transfer", "GooglePay")
+                val modes = listOf("UPI", "Cash", "PhonePe", "PayU", "Razorpay", "Bank Transfer", "GooglePay")
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(modes, key = { it }) { mode ->
                         FilterChip(

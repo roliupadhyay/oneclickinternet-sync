@@ -227,7 +227,7 @@ fun OperatorSettingsScreen(
                         }
                         Text(
                             text = "• app_config settings (promo banners, update config)\n" +
-                                "• Payment gateway keys & PayU / Easebuzz modes\n" +
+                                "• Payment gateway keys & PayU / Razorpay / Easebuzz modes\n" +
                                 "• Operator login credentials (app_config/operator_auth)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

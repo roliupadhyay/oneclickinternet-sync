@@ -737,6 +737,7 @@ fun DashboardScreen(
             val matchesMode = when (selectedMode) {
                 "🧪 TEST ₹10" -> item.isTestPayment
                 "PayU" -> item.paymentMethod.contains("PayU", ignoreCase = true) || item.gateway.contains("PayU", ignoreCase = true)
+                "Razorpay" -> item.paymentMethod.contains("Razorpay", ignoreCase = true) || item.gateway.contains("Razorpay", ignoreCase = true)
                 "Easebuzz" -> item.paymentMethod.contains("Easebuzz", ignoreCase = true) || item.gateway.contains("Easebuzz", ignoreCase = true)
                 "Paytm" -> item.paymentMethod.contains("Paytm", ignoreCase = true) || item.gateway.contains("Paytm", ignoreCase = true)
                 "Zaakpay" -> item.paymentMethod.contains("Zaakpay", ignoreCase = true) || item.gateway.contains("Zaakpay", ignoreCase = true)
@@ -2188,7 +2189,7 @@ fun DashboardScreen(
 
             // Payment Mode Selection Chips
             item(key = "payments_mode_chips") {
-                val modes = listOf("All Modes", "🧪 TEST ₹10", "PayU", "Easebuzz", "Paytm", "Zaakpay", "UPI", "Cash", "PhonePe")
+                val modes = listOf("All Modes", "🧪 TEST ₹10", "PayU", "Razorpay", "Easebuzz", "Paytm", "Zaakpay", "UPI", "Cash", "PhonePe")
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
