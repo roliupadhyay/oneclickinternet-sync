@@ -2528,7 +2528,17 @@ class OneClickRepository(context: Context) {
     suspend fun resetAllCustomerAndPaymentData(
         onProgress: ((collection: String, deletedSoFar: Int) -> Unit)? = null
     ): Result<ResetCollectionsResult> = withContext(Dispatchers.IO) {
-        val targetCollections = listOf("customers", "payments", "customer_logs", "complaints")
+        val targetCollections = listOf(
+            "customers",
+            "payments",
+            "bookings",
+            "renewals",
+            "new_connections",
+            "customer_logs",
+            "leads",
+            "complaints",
+            "referrals"
+        )
         try {
             val counts = linkedMapOf<String, Int>()
             var totalDeleted = 0

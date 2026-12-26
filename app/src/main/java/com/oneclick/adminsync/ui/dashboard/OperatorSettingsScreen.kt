@@ -339,10 +339,11 @@ fun OperatorSettingsScreen(
 
                         Text(
                             text = "Permanently batch-deletes EVERY document from these (default) Firestore collections in project oneclick-internet:\n" +
-                                "• customers & uploaded PDF doc records ($customersCount loaded)\n" +
-                                "• payments — Paid, Unpaid, Failed, Refunded & all ₹10 / TEST/... / roshandemo test transactions ($paymentsCount loaded, $testPaymentsCount test)\n" +
-                                "• customer_logs — booking, renewal & activity logs ($logsCount loaded)\n" +
-                                "• complaints — all support tickets\n\n" +
+                                "• customers & uploaded PDF doc records\n" +
+                                "• payments — Paid, Unpaid, Failed, Refunded & all ₹10 / TEST / roshandemo test transactions\n" +
+                                "• bookings, renewals & new_connections\n" +
+                                "• customer_logs & leads\n" +
+                                "• complaints (support tickets) & referrals (+1 Month FREE rewards)\n\n" +
                                 "Strictly preserves app_config (gateway keys, operator password, app update version, promo banners) and resets Today Collection, This Month, Customers, Logs, and Test History to 0 immediately.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -447,9 +448,10 @@ fun ResetAllDataConfirmDialog(
                 Text(
                     text = "This action permanently deletes EVERY document in:\n" +
                         "• customers (all customers & uploaded PDF doc records)\n" +
-                        "• payments (Paid, Unpaid, Failed, Refunded & all ₹10 / TEST/... / roshandemo transactions)\n" +
-                        "• customer_logs (booking, renewal & activity logs)\n" +
-                        "• complaints (all support tickets)\n\n" +
+                        "• payments (Paid, Unpaid, Failed, Refunded & all ₹10 / TEST / roshandemo transactions)\n" +
+                        "• bookings, renewals & new_connections\n" +
+                        "• customer_logs & leads\n" +
+                        "• complaints (support tickets) & referrals (+1 Month FREE rewards)\n\n" +
                         "ONLY app_config (gateway keys, operator password, app update version, promo banners) is preserved.",
                     style = MaterialTheme.typography.bodySmall,
                     lineHeight = 17.sp
