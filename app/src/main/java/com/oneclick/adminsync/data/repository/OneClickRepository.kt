@@ -23,6 +23,8 @@ import com.oneclick.adminsync.data.model.ServiceRequestItem
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.auth.Msg91OtpClient
+import com.oneclick.adminsync.pdf.ParsedCustomerRow
+import java.util.UUID
 import com.oneclick.adminsync.auth.PasswordPolicy
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentChange
@@ -263,7 +265,7 @@ class OneClickRepository(context: Context) {
             attachDescLimitedListener(
                 collection = col,
                 orderFields = orderFields,
-                limitCount = REALTIME_QUERY_LIMIT
+                limitCount = if (col == "customers") 500L else REALTIME_QUERY_LIMIT
             ) { snapshot ->
                 val colMap = mutableMapOf<String, UnifiedCustomerEntry>()
                 snapshot.documents.forEach { doc ->
@@ -338,14 +340,25 @@ class OneClickRepository(context: Context) {
             else -> "KYC Pending"
         }
         val resolvedAccountStatus = extractString(data, "accountStatus", "status")
+        val resolvedExpiryDate = extractString(data, "expiryDate", "validTill", "validUntil", "renewalDate", "planExpiry")
+        val resolvedUserId = extractString(data, "userId", "customerId", "uid", "accountId")
+        val resolvedName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" }
+        val resolvedMobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber")
+        val embeddedDocs = parseEmbeddedCustomerDocuments(
+            raw = data["documents"] ?: data["pdfDocs"] ?: data["kycDocuments"],
+            fallbackUserId = resolvedUserId.ifBlank { doc.id },
+            fallbackName = resolvedName,
+            fallbackMobile = resolvedMobile,
+            collection = col
+        )
 
         return UnifiedCustomerEntry(
             id = doc.id,
             collection = col,
-            name = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
-            mobile = extractString(data, "mobileNumber", "mobile", "phone", "phoneNumber"),
+            name = resolvedName,
+            mobile = resolvedMobile,
             email = extractString(data, "email", "emailAddress", "mail"),
-            userId = extractString(data, "userId", "customerId", "uid", "accountId"),
+            userId = resolvedUserId,
             area = extractString(data, "area", "locality", "landmark", "zone", "city"),
             fullAddress = extractString(data, "fullAddress", "address", "installationAddress", "newAddress", "serviceAddress"),
             mapsPinRaw = extractString(data, "mapsLink", "googleMapsLink", "locationUrl", "mapUrl", "mapsUrl", "mapsPin", "locationLink"),
@@ -366,8 +379,54 @@ class OneClickRepository(context: Context) {
             otpVerified = otpVerified,
             otpLocked = otpLocked,
             kycStatus = resolvedKycStatus,
-            accountStatus = resolvedAccountStatus
+            accountStatus = resolvedAccountStatus,
+            expiryDate = resolvedExpiryDate,
+            documents = embeddedDocs
         )
+    }
+
+    private fun parseEmbeddedCustomerDocuments(
+        raw: Any?,
+        fallbackUserId: String,
+        fallbackName: String,
+        fallbackMobile: String,
+        collection: String
+    ): List<CustomerDocumentItem> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { entry ->
+            val map = entry as? Map<*, *> ?: return@mapNotNull null
+            val strMap = map.entries.associate { (k, v) -> k.toString() to v }
+            val url = extractString(strMap, "fileUrl", "documentUrl", "url", "kycDocumentUrl", "docUrl")
+            if (url.isBlank()) return@mapNotNull null
+            val title = extractString(strMap, "title", "documentType", "docType", "type", "label")
+                .ifBlank { "KYC PDF" }
+            val fileName = extractString(strMap, "fileName", "name", "originalName")
+            val id = extractString(strMap, "id", "docId")
+                .ifBlank { "doc_${url.hashCode().toUInt()}" }
+            val uploadedBy = extractString(strMap, "uploadedBy", "source", "platform")
+                .ifBlank { "OneClickAdmin_Sync" }
+            val mime = extractString(strMap, "mimeType", "contentType")
+                .ifBlank { if (fileName.lowercase(Locale.ROOT).endsWith(".pdf") || url.lowercase(Locale.ROOT).contains(".pdf")) "application/pdf" else "" }
+            val storagePath = extractString(strMap, "storagePath", "path")
+            val visible = (strMap["visibleToCustomer"] as? Boolean) ?: true
+            val ts = extractTimestamp(strMap)
+            CustomerDocumentItem(
+                id = id,
+                collection = collection,
+                userId = fallbackUserId,
+                customerName = fallbackName,
+                mobileNumber = fallbackMobile,
+                documentType = title,
+                documentUrl = url,
+                mimeType = mime,
+                fileName = fileName,
+                source = uploadedBy,
+                uploadedBy = uploadedBy,
+                storagePath = storagePath,
+                visibleToCustomer = visible,
+                timestamp = ts
+            )
+        }.sortedByDescending { it.timestamp.seconds }
     }
 
     suspend fun markServiceRequestCompleted(requestId: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -2161,6 +2220,8 @@ class OneClickRepository(context: Context) {
                     source = extractString(data, "source", "platform", "uploadedFrom").ifBlank { "Customer App" },
                     uploadedBy = extractString(data, "uploadedBy", "operatorId"),
                     notes = extractString(data, "notes", "remarks"),
+                    storagePath = extractString(data, "storagePath", "path"),
+                    visibleToCustomer = (data["visibleToCustomer"] as? Boolean) ?: true,
                     timestamp = extractTimestamp(data)
                 )
             }.sortedByDescending { it.timestamp.seconds }
@@ -2171,6 +2232,91 @@ class OneClickRepository(context: Context) {
         awaitClose { cleanup() }
     }
 
+    data class BatchUpsertResult(
+        val upsertedCount: Int,
+        val skippedCount: Int
+    )
+
+    /**
+     * Batch-upserts parsed PDF customers into (default) Firestore DB `customers/{userId}`
+     * using SetOptions.merge() so zero duplicates are ever created and existing KYC/docs remain intact.
+     */
+    suspend fun batchUpsertCustomers(
+        rows: List<ParsedCustomerRow>,
+        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<BatchUpsertResult> = withContext(Dispatchers.IO) {
+        try {
+            val validRows = rows
+                .filter { it.cleanUserId.isNotBlank() }
+                .distinctBy { it.cleanUserId.lowercase(Locale.ROOT) }
+            val skipped = rows.size - validRows.size
+            if (validRows.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("No valid customer rows with User ID to import."))
+            }
+
+            val total = validRows.size
+            var done = 0
+            val chunkSize = 400
+            for (chunk in validRows.chunked(chunkSize)) {
+                val batch = db.batch()
+                val nowMs = System.currentTimeMillis()
+                chunk.forEachIndexed { idx, row ->
+                    val docId = row.cleanUserId
+                    val mob10 = row.normalizedMobile
+                    val ref = db.collection("customers").document(docId)
+                    val payload = hashMapOf<String, Any>(
+                        "userId" to docId,
+                        "customerId" to docId,
+                        "customerName" to row.name.trim().ifBlank { docId },
+                        "name" to row.name.trim().ifBlank { docId },
+                        "accountStatus" to "Active",
+                        "source" to "PDF Import (AdminSync)",
+                        "importedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to (nowMs + idx),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                    if (mob10.length == 10) {
+                        payload["mobile"] = mob10
+                        payload["mobileNumber"] = mob10
+                        payload["phone"] = mob10
+                    }
+                    if (row.plan.isNotBlank()) {
+                        payload["planType"] = row.plan.trim()
+                        payload["planName"] = row.plan.trim()
+                    }
+                    if (row.address.isNotBlank()) {
+                        payload["fullAddress"] = row.address.trim()
+                        payload["address"] = row.address.trim()
+                    }
+                    if (row.expiryDate.isNotBlank()) {
+                        payload["expiryDate"] = row.expiryDate.trim()
+                    }
+                    batch.set(ref, payload, SetOptions.merge())
+                }
+                batch.commit().await()
+                done += chunk.size
+                withContext(Dispatchers.Main) {
+                    onProgress(done, total)
+                }
+            }
+
+            Result.success(BatchUpsertResult(upsertedCount = done, skippedCount = skipped))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "batchUpsertCustomers failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Uploads any customer PDF/image to shared Firebase Storage path:
+     *   customer_docs/{userId}/{timestamp}_{fileName}
+     * and writes metadata { id, title, fileName, fileUrl, storagePath, uploadedBy, uploadedAt, visibleToCustomer: true }
+     * inside (default) Firestore DB `customers/{userId}.documents` (plus `customer_documents/{id}`).
+     */
     suspend fun uploadCustomerDocument(
         context: Context,
         userId: String,
@@ -2179,100 +2325,207 @@ class OneClickRepository(context: Context) {
         documentType: String,
         sourceUri: Uri
     ): Result<CustomerDocumentItem> = withContext(Dispatchers.IO) {
-        val cleanUserId = userId.trim()
-        val cleanMobile = mobileNumber.filter { it.isDigit() || it == '+' }.trim()
+        val rawUserId = userId.trim()
+        val cleanMobile = mobileNumber.filter { it.isDigit() }.takeLast(10)
+        val cleanUserId = ParsedCustomerRow.sanitizeFirestoreId(rawUserId)
+            .ifBlank { if (cleanMobile.length == 10) "cust_$cleanMobile" else "" }
         val cleanName = customerName.trim().ifBlank { cleanUserId.ifBlank { "Customer" } }
-        val cleanDocType = documentType.trim().ifBlank { "KYC Document" }
+        val cleanDocType = documentType.trim().ifBlank { "Other PDF" }
 
-        if (cleanUserId.isBlank() && cleanMobile.isBlank()) {
+        if (cleanUserId.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Please enter either a Customer User ID or Mobile Number."))
         }
 
         try {
-            val encodedPayload = encodeUriToFirestoreDataUrl(context, sourceUri)
+            val resolver = context.contentResolver
+            val rawMime = resolver.getType(sourceUri)?.lowercase(Locale.ROOT).orEmpty()
+            val rawDisplayName = resolveDisplayName(context, sourceUri, "document_${System.currentTimeMillis()}.pdf")
+            val isPdf = rawMime.contains("pdf") ||
+                rawDisplayName.lowercase(Locale.ROOT).endsWith(".pdf") ||
+                sourceUri.toString().lowercase(Locale.ROOT).contains(".pdf")
+            val mimeType = when {
+                isPdf -> "application/pdf"
+                rawMime.startsWith("image/") -> rawMime
+                else -> "application/octet-stream"
+            }
+            val safeFileName = rawDisplayName
+                .replace(Regex("""[^a-zA-Z0-9._-]+"""), "_")
+                .replace(Regex("""\.{2,}"""), ".")
+                .trim('_')
+                .ifBlank { if (isPdf) "document.pdf" else "kyc_image.jpg" }
 
-            val payload = hashMapOf<String, Any>(
+            val bytes = resolver.openInputStream(sourceUri)?.use { it.readBytes() }
+                ?: throw IllegalStateException("Unable to read selected file.")
+            if (bytes.isEmpty()) {
+                throw IllegalStateException("Selected file is empty.")
+            }
+            if (bytes.size > 20 * 1024 * 1024) {
+                throw IllegalArgumentException("File exceeds 20 MB limit. Please select a smaller PDF or image.")
+            }
+
+            val timestampMs = System.currentTimeMillis()
+            val storagePath = "customer_docs/$cleanUserId/${timestampMs}_$safeFileName"
+            val docId = "doc_${timestampMs}_${UUID.randomUUID().toString().take(6)}"
+
+            // 1. Upload binary to shared Firebase Storage path
+            val fileRef = storage.reference.child(storagePath)
+            val metadata = StorageMetadata.Builder()
+                .setContentType(mimeType)
+                .setCustomMetadata("userId", cleanUserId)
+                .setCustomMetadata("title", cleanDocType)
+                .setCustomMetadata("uploadedBy", "OneClickAdmin_Sync")
+                .build()
+            fileRef.putBytes(bytes, metadata).await()
+            val downloadUrl = fileRef.downloadUrl.await().toString()
+            val nowTs = Timestamp.now()
+
+            // 2. Shared metadata object stored inside customers/{userId}.documents array
+            val sharedDocEntry = hashMapOf<String, Any>(
+                "id" to docId,
+                "title" to cleanDocType,
+                "documentType" to cleanDocType,
+                "fileName" to safeFileName,
+                "fileUrl" to downloadUrl,
+                "documentUrl" to downloadUrl,
+                "storagePath" to storagePath,
+                "mimeType" to mimeType,
+                "uploadedBy" to "OneClickAdmin_Sync",
+                "uploadedAt" to nowTs,
+                "uploadedAtMs" to timestampMs,
+                "visibleToCustomer" to true
+            )
+
+            // 3. Upsert into customers/{userId} so Website, AdminSync & Customer App sync in 0s
+            val custUpdates = hashMapOf<String, Any>(
+                "userId" to cleanUserId,
+                "customerId" to cleanUserId,
+                "customerName" to cleanName,
+                "name" to cleanName,
+                "documents" to FieldValue.arrayUnion(sharedDocEntry),
+                "kycDocumentType" to cleanDocType,
+                "documentType" to cleanDocType,
+                "kycDocumentUrl" to downloadUrl,
+                "documentUrl" to downloadUrl,
+                "kycUpdatedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to timestampMs
+            )
+            if (cleanMobile.isNotBlank()) {
+                custUpdates["mobile"] = cleanMobile
+                custUpdates["mobileNumber"] = cleanMobile
+            }
+            db.collection("customers").document(cleanUserId)
+                .set(custUpdates, SetOptions.merge())
+                .await()
+
+            // 4. Also save in customer_documents/{docId} for backward compatibility with Vault queries
+            val legacyVaultPayload = hashMapOf<String, Any>(
+                "id" to docId,
                 "userId" to cleanUserId,
                 "customerId" to cleanUserId,
                 "customerName" to cleanName,
                 "name" to cleanName,
                 "mobileNumber" to cleanMobile,
                 "mobile" to cleanMobile,
+                "title" to cleanDocType,
                 "documentType" to cleanDocType,
                 "kycDocumentType" to cleanDocType,
-                "documentUrl" to encodedPayload.dataUrl,
-                "kycDocumentUrl" to encodedPayload.dataUrl,
-                "mimeType" to encodedPayload.mimeType,
-                "fileName" to encodedPayload.fileName,
-                "source" to "AdminSync",
-                "uploadedBy" to "oneclicknet",
+                "fileUrl" to downloadUrl,
+                "documentUrl" to downloadUrl,
+                "kycDocumentUrl" to downloadUrl,
+                "storagePath" to storagePath,
+                "mimeType" to mimeType,
+                "fileName" to safeFileName,
+                "source" to "OneClickAdmin_Sync",
+                "uploadedBy" to "OneClickAdmin_Sync",
+                "visibleToCustomer" to true,
                 "timestamp" to FieldValue.serverTimestamp(),
                 "createdAt" to FieldValue.serverTimestamp(),
-                "uploadedAtMs" to System.currentTimeMillis()
+                "uploadedAt" to FieldValue.serverTimestamp(),
+                "uploadedAtMs" to timestampMs
             )
-
-            val docRef = db.collection("customer_documents").add(payload).await()
-
-            // Best-effort sync to matching customers record so OneClick Fiber app & Website see latest KYC too
-            try {
-                val custUpdates = hashMapOf<String, Any>(
-                    "kycDocumentType" to cleanDocType,
-                    "documentType" to cleanDocType,
-                    "kycDocumentUrl" to encodedPayload.dataUrl,
-                    "documentUrl" to encodedPayload.dataUrl,
-                    "kycUpdatedAt" to FieldValue.serverTimestamp()
-                )
-                if (cleanUserId.isNotBlank()) {
-                    val directDoc = db.collection("customers").document(cleanUserId).get().await()
-                    if (directDoc.exists()) {
-                        directDoc.reference.set(custUpdates, SetOptions.merge()).await()
-                    } else {
-                        val byUid = db.collection("customers").whereEqualTo("userId", cleanUserId).get().await()
-                        byUid.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
-                    }
-                }
-                if (cleanMobile.isNotBlank()) {
-                    val digits10 = cleanMobile.filter { it.isDigit() }.takeLast(10)
-                    if (digits10.length >= 10) {
-                        val byMobile = db.collection("customers").whereEqualTo("mobile", digits10).get().await()
-                        byMobile.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
-                        val byMobileNum = db.collection("customers").whereEqualTo("mobileNumber", digits10).get().await()
-                        byMobileNum.documents.forEach { d -> d.reference.set(custUpdates, SetOptions.merge()).await() }
-                    }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (syncErr: Exception) {
-                Log.w("OneClickRepo", "Non-fatal customers KYC mirror sync error", syncErr)
-            }
+            db.collection("customer_documents").document(docId)
+                .set(legacyVaultPayload, SetOptions.merge())
+                .await()
 
             Result.success(
                 CustomerDocumentItem(
-                    id = docRef.id,
-                    collection = "customer_documents",
+                    id = docId,
+                    collection = "customers",
                     userId = cleanUserId,
                     customerName = cleanName,
                     mobileNumber = cleanMobile,
                     documentType = cleanDocType,
-                    documentUrl = encodedPayload.dataUrl,
-                    mimeType = encodedPayload.mimeType,
-                    fileName = encodedPayload.fileName,
-                    source = "AdminSync",
-                    uploadedBy = "oneclicknet",
-                    timestamp = Timestamp.now()
+                    documentUrl = downloadUrl,
+                    mimeType = mimeType,
+                    fileName = safeFileName,
+                    source = "OneClickAdmin_Sync",
+                    uploadedBy = "OneClickAdmin_Sync",
+                    storagePath = storagePath,
+                    visibleToCustomer = true,
+                    timestamp = nowTs
                 )
             )
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Log.e("OneClickRepo", "Failed to upload KYC document", e)
+            Log.e("OneClickRepo", "Failed to upload customer PDF to Firebase Storage", e)
             Result.failure(e)
         }
     }
 
-    suspend fun deleteCustomerDocument(docId: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteCustomerDocument(
+        docId: String,
+        userId: String = "",
+        fileUrl: String = "",
+        storagePath: String = ""
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            db.collection("customer_documents").document(docId).delete().await()
+            // 1. Delete legacy customer_documents record (best-effort)
+            if (docId.isNotBlank() && !docId.startsWith("entry_")) {
+                runCatching {
+                    db.collection("customer_documents").document(docId).delete().await()
+                }
+            }
+
+            // 2. Remove matching entry from customers/{userId}.documents array
+            val cleanUid = ParsedCustomerRow.sanitizeFirestoreId(userId)
+            if (cleanUid.isNotBlank()) {
+                runCatching {
+                    val custRef = db.collection("customers").document(cleanUid)
+                    val snap = custRef.get().await()
+                    if (snap.exists()) {
+                        val existing = snap.get("documents") as? List<*>
+                        if (existing != null) {
+                            val filtered = existing.filter { item ->
+                                val m = item as? Map<*, *> ?: return@filter false
+                                val idMatch = docId.isNotBlank() && m["id"]?.toString() == docId
+                                val urlMatch = fileUrl.isNotBlank() && (
+                                    m["fileUrl"]?.toString() == fileUrl ||
+                                        m["documentUrl"]?.toString() == fileUrl
+                                    )
+                                !(idMatch || urlMatch)
+                            }
+                            if (filtered.size != existing.size) {
+                                custRef.update(
+                                    mapOf(
+                                        "documents" to filtered,
+                                        "updatedAt" to FieldValue.serverTimestamp()
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Delete Firebase Storage object if path is known (best-effort)
+            if (storagePath.isNotBlank()) {
+                runCatching {
+                    storage.reference.child(storagePath).delete().await()
+                }
+            }
+
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -2280,6 +2533,14 @@ class OneClickRepository(context: Context) {
             Result.failure(e)
         }
     }
+
+    suspend fun deleteCustomerDocument(doc: CustomerDocumentItem): Result<Unit> =
+        deleteCustomerDocument(
+            docId = doc.id,
+            userId = doc.userId,
+            fileUrl = doc.documentUrl,
+            storagePath = doc.storagePath
+        )
 
     private data class EncodedDocumentPayload(
         val dataUrl: String,

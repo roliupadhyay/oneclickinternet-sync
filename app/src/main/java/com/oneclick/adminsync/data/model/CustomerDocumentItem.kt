@@ -15,6 +15,8 @@ data class CustomerDocumentItem(
     val source: String = "Customer App",
     val uploadedBy: String = "",
     val notes: String = "",
+    val storagePath: String = "",
+    val visibleToCustomer: Boolean = true,
     val timestamp: Timestamp = Timestamp.now()
 ) {
     val isPdf: Boolean
@@ -52,20 +54,23 @@ data class CustomerDocumentItem(
         get() = when {
             isDataUri && fileName.isNotBlank() -> fileName
             isDataUri -> if (isPdf) "Attached PDF Document" else "Attached KYC Image"
-            safeHttpOrDataUrl.isNotBlank() -> safeHttpOrDataUrl
+            fileName.isNotBlank() && storagePath.isNotBlank() -> fileName
+            safeHttpOrDataUrl.isNotBlank() -> fileName.ifBlank { safeHttpOrDataUrl }
             else -> "Pending URL"
         }
 
     companion object {
         val KYC_DOCUMENT_TYPES = listOf(
+            "Aadhaar",
+            "PAN",
+            "CAF",
+            "Other PDF",
             "Aadhaar Card (Front)",
             "Aadhaar Card (Back)",
-            "PAN Card",
             "Electricity Bill",
             "Voter ID / Passport",
             "Customer Photo / Selfie",
-            "Rental Agreement",
-            "Other KYC Document"
+            "Rental Agreement"
         )
     }
 }

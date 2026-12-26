@@ -67,6 +67,9 @@ fun UnifiedFilePreviewDialog(
     saveAsTestTag: String = "preview_save_as_button",
     saveToDownloadsTestTag: String = "preview_download_button",
     shareTestTag: String = "preview_share_button",
+    deleteTestTag: String = "preview_delete_button",
+    onDelete: (() -> Unit)? = null,
+    isDeleting: Boolean = false,
     extraBottomActions: (@Composable ColumnScope.(LoadedPreviewFile, Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -78,6 +81,7 @@ fun UnifiedFilePreviewDialog(
     var currentPageIndex by remember(source) { mutableIntStateOf(0) }
     var pdfPageBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
     var isActionBusy by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember(source) { mutableStateOf(false) }
 
     var zoomScale by remember(source) { mutableFloatStateOf(1f) }
     var panOffset by remember(source) { mutableStateOf(Offset.Zero) }
@@ -548,7 +552,7 @@ fun UnifiedFilePreviewDialog(
                                         .testTag(saveAsTestTag)
                                 ) {
                                     Text(
-                                        text = "💾 Save As",
+                                        text = "⬇️ Save As",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
@@ -617,12 +621,70 @@ fun UnifiedFilePreviewDialog(
                                 }
                             }
 
+                            if (onDelete != null) {
+                                OutlinedButton(
+                                    enabled = !isActionBusy && !isDeleting,
+                                    onClick = { showDeleteConfirm = true },
+                                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.7f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFFCA5A5)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag(deleteTestTag)
+                                ) {
+                                    if (isDeleting) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color(0xFFFCA5A5)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Deleting...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("🗑️ Delete", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
                             extraBottomActions?.invoke(this, current, isActionBusy)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeleting) showDeleteConfirm = false },
+            title = { Text("Delete Document?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("This permanently removes \"${source.title}\" from the shared Cloud PDF Vault across Website, AdminSync, and Customer App.")
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDeleting,
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !isDeleting, onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -114,6 +115,7 @@ fun CustomerDocumentVaultScreen(
     onBack: () -> Unit,
     onHome: () -> Unit = onBack,
     onOpenInvoice: (TransactionItem) -> Unit,
+    onOpenSmartPdfLoader: () -> Unit = {},
     onUploadDocument: suspend (
         userId: String,
         customerName: String,
@@ -121,7 +123,7 @@ fun CustomerDocumentVaultScreen(
         documentType: String,
         uri: Uri
     ) -> Result<CustomerDocumentItem>,
-    onDeleteDocument: suspend (docId: String) -> Result<Unit>
+    onDeleteDocument: suspend (doc: CustomerDocumentItem) -> Result<Unit>
 ) {
     BackHandler { onBack() }
 
@@ -139,19 +141,24 @@ fun CustomerDocumentVaultScreen(
     var uploadError by remember { mutableStateOf<String?>(null) }
     var deletingDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Merge live customer_documents with any embedded KYC docs inside customers/bookings (deduplicated)
+    // Merge shared customers/{userId}.documents arrays + customer_documents + legacy flat KYC fields (deduplicated)
     val mergedDocuments = remember(customerDocuments, customerEntries) {
         val seenKeys = mutableSetOf<String>()
         val combined = mutableListOf<CustomerDocumentItem>()
+        customerEntries.forEach { entry ->
+            entry.documents.forEach { d ->
+                val urlKey = d.documentUrl.ifBlank { d.id }.trim().lowercase()
+                if (seenKeys.add(urlKey)) combined.add(d)
+            }
+        }
         customerDocuments.forEach { d ->
-            val key = "${d.userId.trim().lowercase()}|${d.documentType.trim().lowercase()}|${d.documentUrl.take(48)}"
-            seenKeys.add(key)
-            combined.add(d)
+            val urlKey = d.documentUrl.ifBlank { d.id }.trim().lowercase()
+            if (seenKeys.add(urlKey)) combined.add(d)
         }
         customerEntries.filter { it.kycDocumentUrl.isNotBlank() }.forEach { entry ->
             val docType = entry.kycDocumentType.ifBlank { "KYC Proof" }
-            val key = "${entry.userId.trim().lowercase()}|${docType.trim().lowercase()}|${entry.kycDocumentUrl.take(48)}"
-            if (seenKeys.add(key)) {
+            val urlKey = entry.kycDocumentUrl.trim().lowercase()
+            if (seenKeys.add(urlKey)) {
                 combined.add(
                     CustomerDocumentItem(
                         id = "entry_${entry.collection}_${entry.id}",
@@ -350,6 +357,51 @@ fun CustomerDocumentVaultScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Smart PDF Customer List Import Action Banner
+            item(key = "vault_smart_pdf_loader_banner") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "📥 Smart PDF Customer Loader",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "Import ISP customer list .pdf -> customers/{userId}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenSmartPdfLoader,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("vault_open_smart_pdf_loader_button")
+                        ) {
+                            Text("Import PDF", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
             // Instant Search Bar (Find by User ID or Mobile Number)
             item(key = "vault_search_bar") {
                 OutlinedTextField(
@@ -532,22 +584,23 @@ fun CustomerDocumentVaultScreen(
                 }
             } else {
                 items(filteredDocuments, key = { "kyc_${it.collection}_${it.id}" }) { doc ->
+                    val canDelete = !doc.id.startsWith("entry_")
                     VaultKycDocumentCard(
                         doc = doc,
                         isDeleting = deletingDocIds.contains(doc.id),
                         onView = { viewerDoc = doc },
-                        onDelete = if (doc.collection == "customer_documents") {
+                        onDelete = if (canDelete) {
                             {
                                 deletingDocIds = deletingDocIds + doc.id
                                 scope.launch {
-                                    val res = onDeleteDocument(doc.id)
+                                    val res = onDeleteDocument(doc)
                                     deletingDocIds = deletingDocIds - doc.id
                                     res.fold(
                                         onSuccess = {
-                                            Toast.makeText(context, "KYC document removed", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Document removed from Cloud Vault", Toast.LENGTH_SHORT).show()
                                         },
                                         onFailure = { err ->
-                                            Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
                                         }
                                     )
                                 }
@@ -630,9 +683,29 @@ fun CustomerDocumentVaultScreen(
     }
 
     if (viewerDoc != null) {
+        val activeDoc = viewerDoc!!
         DocumentViewerDialog(
-            doc = viewerDoc!!,
-            onDismiss = { viewerDoc = null }
+            doc = activeDoc,
+            onDismiss = { viewerDoc = null },
+            isDeleting = deletingDocIds.contains(activeDoc.id),
+            onDelete = if (!activeDoc.id.startsWith("entry_")) {
+                {
+                    deletingDocIds = deletingDocIds + activeDoc.id
+                    scope.launch {
+                        val res = onDeleteDocument(activeDoc)
+                        deletingDocIds = deletingDocIds - activeDoc.id
+                        res.fold(
+                            onSuccess = {
+                                viewerDoc = null
+                                Toast.makeText(context, "Document deleted from Cloud Vault", Toast.LENGTH_SHORT).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        )
+                    }
+                }
+            } else null
         )
     }
 

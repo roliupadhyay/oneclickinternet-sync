@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.core.content.ContextCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -134,6 +135,7 @@ fun DashboardScreen(
     var showNoticeCreator by remember { mutableStateOf(false) }
     var customerDocuments by remember { mutableStateOf<List<CustomerDocumentItem>>(emptyList()) }
     var showDocumentVault by remember { mutableStateOf(false) }
+    var showSmartPdfLoader by remember { mutableStateOf(false) }
     var customerLogs by remember { mutableStateOf<List<CustomerLogItem>>(emptyList()) }
     var promoBannerConfig by remember { mutableStateOf(PromoBannerConfig()) }
     var promoBannerSynced by remember { mutableStateOf(false) }
@@ -1034,6 +1036,23 @@ fun DashboardScreen(
         return
     }
 
+    if (showSmartPdfLoader) {
+        SmartPdfCustomerLoaderScreen(
+            repository = repository,
+            onBack = { showSmartPdfLoader = false },
+            onHome = {
+                showSmartPdfLoader = false
+                activeSection = "home"
+            },
+            onLoadCompleted = {
+                showSmartPdfLoader = false
+                showDocumentVault = false
+                activeSection = "customers"
+            }
+        )
+        return
+    }
+
     if (showDocumentVault) {
         CustomerDocumentVaultScreen(
             customerDocuments = customerDocuments,
@@ -1045,6 +1064,7 @@ fun DashboardScreen(
                 activeSection = "home"
             },
             onOpenInvoice = { txn -> previewInvoiceItem = txn },
+            onOpenSmartPdfLoader = { showSmartPdfLoader = true },
             onUploadDocument = { uid, name, mobile, docType, uri ->
                 repository.uploadCustomerDocument(
                     context = context,
@@ -1055,7 +1075,7 @@ fun DashboardScreen(
                     sourceUri = uri
                 )
             },
-            onDeleteDocument = { docId -> repository.deleteCustomerDocument(docId) }
+            onDeleteDocument = { doc -> repository.deleteCustomerDocument(doc) }
         )
         if (previewInvoiceItem != null) {
             InvoicePreviewDialog(
@@ -1964,6 +1984,55 @@ fun DashboardScreen(
                             ) {
                                 Text(
                                     text = "⚠️ Delete All Customers",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "cust_smart_pdf_loader_bar") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "📥 Smart PDF Customer Loader",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Auto-parse ISP list .pdf & merge into customers/{userId}",
+                                    fontSize = 10.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { showSmartPdfLoader = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("customers_smart_pdf_loader_button")
+                            ) {
+                                Text(
+                                    text = "Load .PDF",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1

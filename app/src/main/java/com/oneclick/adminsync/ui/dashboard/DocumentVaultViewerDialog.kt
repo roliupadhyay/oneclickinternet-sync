@@ -41,7 +41,9 @@ import java.io.File
 @Composable
 fun DocumentViewerDialog(
     doc: CustomerDocumentItem,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDelete: (() -> Unit)? = null,
+    isDeleting: Boolean = false
 ) {
     val source = PreviewFileSource.RemoteOrDataUrl(
         url = doc.safeHttpOrDataUrl,
@@ -66,7 +68,10 @@ fun DocumentViewerDialog(
         statusBadgeColor = Color(0xFF0284C7),
         saveAsTestTag = "viewer_save_as_button",
         saveToDownloadsTestTag = "viewer_download_button",
-        shareTestTag = "viewer_share_button"
+        shareTestTag = "viewer_share_button",
+        deleteTestTag = "viewer_delete_button",
+        onDelete = onDelete,
+        isDeleting = isDeleting
     )
 }
 
@@ -188,7 +193,7 @@ fun AttachKycDocumentDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Synced directly to (default) Firestore DB customer_documents & customers.",
+                    text = "Uploaded to shared Firebase Storage (customer_docs/{userId}/...) & synced in 0s to customers/{userId}.documents across Website, AdminSync & Customer App.",
                     fontSize = 11.5.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

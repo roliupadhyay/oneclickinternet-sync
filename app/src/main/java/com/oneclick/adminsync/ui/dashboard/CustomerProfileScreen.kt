@@ -63,13 +63,14 @@ fun CustomerProfileScreen(
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
 
     var previewSource by remember { mutableStateOf<PreviewFileSource?>(null) }
+    var previewingDoc by remember { mutableStateOf<CustomerDocumentItem?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var isDeletingCustomer by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf<String?>(null) }
 
     var isTogglingKyc by remember { mutableStateOf(false) }
     var showUploadTypeSheet by remember { mutableStateOf(false) }
-    var selectedDocType by remember { mutableStateOf("Aadhaar Card") }
+    var selectedDocType by remember { mutableStateOf("Aadhaar") }
     var isUploadingDoc by remember { mutableStateOf(false) }
     var docUploadStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var deletingDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -77,14 +78,24 @@ fun CustomerProfileScreen(
     val entryUidLower = remember(entry.userId) { entry.userId.trim().lowercase(Locale.ROOT) }
     val entryMobile10 = remember(entry.mobile) { entry.safePhoneDigits.takeLast(10) }
 
-    // Match all uploaded KYC / PDF documents belonging to this customer
-    val matchedDocs = remember(allDocuments, entryUidLower, entryMobile10) {
+    // Merge embedded customers/{userId}.documents (0-sec shared vault) + customer_documents collection (deduplicated)
+    val matchedDocs = remember(entry.documents, allDocuments, entryUidLower, entryMobile10) {
+        val seenKeys = mutableSetOf<String>()
+        val combined = mutableListOf<CustomerDocumentItem>()
+        entry.documents.forEach { doc ->
+            val key = doc.documentUrl.ifBlank { doc.id }.trim().lowercase(Locale.ROOT)
+            if (seenKeys.add(key)) combined.add(doc)
+        }
         allDocuments.filter { doc ->
             val docUid = doc.userId.trim().lowercase(Locale.ROOT)
             val docMob10 = doc.mobileNumber.filter { it.isDigit() }.takeLast(10)
             (entryUidLower.isNotBlank() && docUid.isNotBlank() && docUid == entryUidLower) ||
                 (entryMobile10.length >= 10 && docMob10.length >= 10 && docMob10 == entryMobile10)
+        }.forEach { doc ->
+            val key = doc.documentUrl.ifBlank { doc.id }.trim().lowercase(Locale.ROOT)
+            if (seenKeys.add(key)) combined.add(doc)
         }
+        combined.sortedByDescending { it.timestamp.seconds }
     }
 
     // Match all payments / bookings / renewals / UTR history belonging to this customer
@@ -443,6 +454,9 @@ fun CustomerProfileScreen(
                             ).joinToString(" • ").ifBlank { "Not assigned" }
                         )
                         ProfileInfoRow(Icons.Default.Paid, "Payment Status", entry.paymentStatus.ifBlank { "Pending" })
+                        if (entry.expiryDate.isNotBlank()) {
+                            ProfileInfoRow(Icons.Default.Event, "Expiry Date", entry.expiryDate)
+                        }
                         if (entry.accountStatus.isNotBlank()) {
                             ProfileInfoRow(Icons.Default.ToggleOn, "Account Status", entry.accountStatus)
                         }
@@ -541,7 +555,7 @@ fun CustomerProfileScreen(
                         }
 
                         if (showUploadTypeSheet) {
-                            val docTypes = listOf("Aadhaar Card", "PAN Card", "Address Proof", "CAF / Form", "Invoice PDF", "Other")
+                            val docTypes = listOf("Aadhaar", "PAN", "CAF", "Other PDF", "Address Proof", "Invoice PDF")
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = "Select document type, then pick PDF or image:",
@@ -617,7 +631,7 @@ fun CustomerProfileScreen(
                             )
                         }
 
-                        // Documents from customer_documents collection
+                        // Documents from shared customers/{userId}.documents & customer_documents collection
                         matchedDocs.forEach { doc ->
                             val isDeleting = doc.id in deletingDocIds
                             ProfileDocRowCard(
@@ -630,6 +644,7 @@ fun CustomerProfileScreen(
                                 isDeleting = isDeleting,
                                 canDelete = true,
                                 onPreview = {
+                                    previewingDoc = doc
                                     previewSource = PreviewFileSource.RemoteOrDataUrl(
                                         url = doc.documentUrl,
                                         title = doc.documentType.ifBlank { doc.fileName.ifBlank { "Document" } },
@@ -644,10 +659,14 @@ fun CustomerProfileScreen(
                                 onDelete = {
                                     deletingDocIds = deletingDocIds + doc.id
                                     scope.launch {
-                                        val res = repository.deleteCustomerDocument(doc.id)
+                                        val res = repository.deleteCustomerDocument(doc)
                                         deletingDocIds = deletingDocIds - doc.id
                                         res.fold(
                                             onSuccess = {
+                                                if (previewingDoc?.id == doc.id) {
+                                                    previewingDoc = null
+                                                    previewSource = null
+                                                }
                                                 Toast.makeText(context, "Document deleted.", Toast.LENGTH_SHORT).show()
                                             },
                                             onFailure = { err ->
@@ -776,15 +795,40 @@ fun CustomerProfileScreen(
         }
     }
 
-    // Full-screen in-app PDF/Image Preview Dialog with Save As + Downloads + Share
+    // Full-screen in-app PDF/Image Preview Dialog with Save As + Downloads + Share + Delete
     if (previewSource != null) {
+        val activeDoc = previewingDoc
         UnifiedFilePreviewDialog(
             source = previewSource!!,
-            onDismiss = { previewSource = null },
+            onDismiss = {
+                previewSource = null
+                previewingDoc = null
+            },
             onHome = {
                 previewSource = null
+                previewingDoc = null
                 onHome()
-            }
+            },
+            isDeleting = activeDoc != null && activeDoc.id in deletingDocIds,
+            onDelete = if (activeDoc != null) {
+                {
+                    deletingDocIds = deletingDocIds + activeDoc.id
+                    scope.launch {
+                        val res = repository.deleteCustomerDocument(activeDoc)
+                        deletingDocIds = deletingDocIds - activeDoc.id
+                        res.fold(
+                            onSuccess = {
+                                previewSource = null
+                                previewingDoc = null
+                                Toast.makeText(context, "Document deleted from Cloud Vault.", Toast.LENGTH_SHORT).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(context, "Delete failed: ${err.message}", Toast.LENGTH_LONG).show()
+                            }
+                        )
+                    }
+                }
+            } else null
         )
     }
 

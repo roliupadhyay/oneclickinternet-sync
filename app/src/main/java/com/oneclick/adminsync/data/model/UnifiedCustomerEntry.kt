@@ -30,7 +30,9 @@ data class UnifiedCustomerEntry(
     val otpVerified: Boolean = false,
     val otpLocked: Boolean = false,
     val kycStatus: String = "KYC Pending",
-    val accountStatus: String = ""
+    val accountStatus: String = "",
+    val expiryDate: String = "",
+    val documents: List<CustomerDocumentItem> = emptyList()
 ) {
     val isFiberApp: Boolean
         get() {
