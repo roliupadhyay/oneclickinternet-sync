@@ -32,7 +32,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 object AdminAlertNotifier {
-    const val CHANNEL_ID = "oneclick_admin_urgent_v2"
+    const val CHANNEL_ID = "oneclick_urgent_alerts"
     const val MONITOR_CHANNEL_ID = "admin_sync_monitor_channel"
 
     private const val CHANNEL_NAME = "Admin Instant Alerts"

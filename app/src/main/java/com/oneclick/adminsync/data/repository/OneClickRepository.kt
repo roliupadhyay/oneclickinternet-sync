@@ -86,10 +86,10 @@ class OneClickRepository(context: Context) {
     private val expiredDeleteLock = Any()
     private val inFlightExpiredDeleteKeys = mutableSetOf<String>()
 
-    private val collections = listOf("payments", "bookings", "renewals", "tickets", "iptv_activations")
+    private val collections = listOf("payments", "bookings", "renewals", "tickets", "support_tickets", "iptv_activations")
 
     companion object {
-        const val REALTIME_QUERY_LIMIT = 60L
+        const val REALTIME_QUERY_LIMIT = 500L
     }
 
     private fun deleteExpiredTestDocsInBackground(collection: String, docIds: List<String>) {
