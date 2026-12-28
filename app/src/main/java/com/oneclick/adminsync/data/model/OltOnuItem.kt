@@ -3,13 +3,16 @@ package com.oneclick.adminsync.data.model
 import java.util.Locale
 
 data class OltOnuItem(
+    val id: String = "",
     val olt: String = "",
+    val ponPort: String = "",
     val onuId: String = "",
     val status: String = "",
     val mac: String = "",
     val description: String = "N/A",
     val rxPowerRaw: String = "",
-    val rxPowerDbm: Double? = null
+    val rxPowerDbm: Double? = null,
+    val updatedAt: String = ""
 ) {
     val isOnline: Boolean
         get() {
@@ -41,8 +44,28 @@ data class OltOnuItem(
             return if (trimmed.contains("dbm", ignoreCase = true)) trimmed else "$trimmed dBm"
         }
 
+    val portLabel: String
+        get() = listOf(olt.trim(), ponPort.trim())
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString(" • ")
+
+    fun matchesPortQuery(queryOrChip: String): Boolean {
+        val target = queryOrChip.trim().lowercase(Locale.ROOT)
+        if (target.isBlank() || target == "all") return true
+        return olt.lowercase(Locale.ROOT).contains(target) ||
+            ponPort.lowercase(Locale.ROOT).contains(target) ||
+            portLabel.lowercase(Locale.ROOT).contains(target) ||
+            onuId.lowercase(Locale.ROOT).contains(target)
+    }
+
     val uniqueKey: String
-        get() = listOf(olt, onuId, mac).filter { it.isNotBlank() }.joinToString("_").ifBlank { hashCode().toString() }
+        get() = id.ifBlank {
+            listOf(olt, ponPort, onuId, mac)
+                .filter { it.isNotBlank() }
+                .joinToString("_")
+                .ifBlank { hashCode().toString() }
+        }
 }
 
 data class OltOnuResponse(

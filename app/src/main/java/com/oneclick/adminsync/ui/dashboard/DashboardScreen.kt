@@ -270,7 +270,7 @@ fun DashboardScreen(
             isLoadingOltOnus = true
             oltOnuError = null
             scope.launch {
-                val res = repository.fetchOltOnus()
+                val res = repository.fetchOltOnusFromFirestore()
                 isLoadingOltOnus = false
                 res.fold(
                     onSuccess = { data ->
@@ -278,7 +278,7 @@ fun DashboardScreen(
                         oltOnuError = null
                     },
                     onFailure = { err ->
-                        oltOnuError = err.localizedMessage ?: "Failed to fetch live ONUs from OLT API."
+                        oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus from Firestore."
                     }
                 )
             }
@@ -286,7 +286,7 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(activeSection) {
-        if (activeSection == "olt_monitor") {
+        if (activeSection == "olt_monitor" && oltOnuResponse == null) {
             refreshOltOnus()
         }
     }
@@ -711,6 +711,21 @@ fun DashboardScreen(
     LaunchedEffect(Unit) {
         repository.observeExtraBills().collectLatest { list ->
             extraBills = list
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        repository.observeOltOnus().collectLatest { res ->
+            isLoadingOltOnus = false
+            res.fold(
+                onSuccess = { data ->
+                    oltOnuResponse = data
+                    oltOnuError = null
+                },
+                onFailure = { err ->
+                    oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus from Firestore."
+                }
+            )
         }
     }
 
@@ -1603,8 +1618,8 @@ fun DashboardScreen(
                         "referrals_back_button"
                     )
                     "olt_monitor" -> Triple(
-                        "📡 Live OLT Monitor",
-                        "ONUs, Rx Optical Power & MAC Linking",
+                        "📡 Live OLT & Signal Monitor",
+                        "Firestore olt_onus • Zero IP Exposure",
                         "olt_monitor_back_button"
                     )
                     else -> Triple("Home", null, "section_back_button")

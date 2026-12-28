@@ -63,7 +63,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -4882,81 +4881,130 @@ class OneClickRepository(context: Context) {
         }
     }
 
-    /**
-     * Fetches the live ONU list from the local OLT monitor endpoint:
-     * GET http://45.195.129.231:8000/api/onus
-     */
-    suspend fun fetchOltOnus(): Result<OltOnuResponse> = withContext(Dispatchers.IO) {
-        try {
-            val request = Request.Builder()
-                .url("http://45.195.129.231:8000/api/onus")
-                .get()
-                .header("Accept", "application/json")
-                .header("Cache-Control", "no-cache")
-                .build()
-
-            notifyHttpClient.newCall(request).execute().use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException("OLT API HTTP ${resp.code}: ${rawBody.take(160).ifBlank { resp.message }}")
-                    )
+    private fun extractScalarString(data: Map<String, Any?>, vararg keys: String): String {
+        for (k in keys) {
+            when (val v = data[k]) {
+                is String -> {
+                    val trimmed = v.trim()
+                    if (trimmed.isNotBlank() && !trimmed.equals("null", ignoreCase = true)) return trimmed
                 }
-                val root = JSONObject(rawBody)
-                val total = root.optInt("total", 0)
-                val lastUpdated = root.optString("lastUpdated", "").let {
-                    if (it.equals("null", ignoreCase = true)) "" else it.trim()
-                }
-                val array = root.optJSONArray("data") ?: JSONArray()
-                val items = buildList(array.length()) {
-                    for (i in 0 until array.length()) {
-                        val obj = array.optJSONObject(i) ?: continue
-                        val olt = obj.optString("olt", "").let { if (it.equals("null", ignoreCase = true)) "" else it.trim() }
-                        val onuId = obj.opt("onuId")?.let { raw ->
-                            if (raw == JSONObject.NULL) "" else raw.toString().trim()
-                        }.orEmpty()
-                        val status = obj.optString("status", "").let { if (it.equals("null", ignoreCase = true)) "" else it.trim() }
-                        val mac = obj.optString("mac", "").let { if (it.equals("null", ignoreCase = true)) "" else it.trim() }
-                        val description = obj.optString("description", "N/A").let {
-                            val trimmed = it.trim()
-                            if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) "N/A" else trimmed
-                        }
-                        val rxRawAny = obj.opt("rxPower")
-                        val rxRawStr = when {
-                            rxRawAny == null || rxRawAny == JSONObject.NULL -> ""
-                            else -> rxRawAny.toString().trim().let {
-                                if (it.equals("null", ignoreCase = true)) "" else it
-                            }
-                        }
-                        val rxNumeric = when (rxRawAny) {
-                            is Number -> rxRawAny.toDouble().takeIf { it.isFinite() }
-                            else -> Regex("-?\\d+(?:\\.\\d+)?").find(rxRawStr)?.value?.toDoubleOrNull()
-                        }
-                        add(
-                            OltOnuItem(
-                                olt = olt,
-                                onuId = onuId,
-                                status = status,
-                                mac = mac,
-                                description = description,
-                                rxPowerRaw = rxRawStr,
-                                rxPowerDbm = rxNumeric
-                            )
-                        )
+                is Number -> {
+                    val num = v.toDouble()
+                    if (num.isFinite()) {
+                        return if (num % 1.0 == 0.0) v.toLong().toString() else num.toString()
                     }
                 }
-                Result.success(
-                    OltOnuResponse(
-                        total = if (total > 0) total else items.size,
-                        lastUpdated = lastUpdated,
-                        data = items
-                    )
-                )
             }
+        }
+        return ""
+    }
+
+    private fun mapDocumentToOltOnu(doc: DocumentSnapshot): OltOnuItem? {
+        val data = doc.data ?: return null
+        val olt = extractScalarString(data, "olt", "oltName", "oltId", "oltPort", "olt_port")
+        val ponPort = extractScalarString(
+            data,
+            "ponPort",
+            "pon_port",
+            "pon",
+            "port",
+            "ponId",
+            "pon_id",
+            "gponPort",
+            "interface"
+        )
+        val onuId = extractScalarString(data, "onuId", "onu_id", "onu", "ontId", "ont_id")
+        val status = extractScalarString(data, "status", "onuStatus", "onu_status", "ponStatus", "state")
+        val mac = extractScalarString(data, "mac", "onuMac", "onu_mac", "macAddress", "mac_address")
+        val description = extractScalarString(data, "description", "desc", "customerName", "name", "label")
+            .ifBlank { "N/A" }
+
+        val rxRawField = data["rxPower"] ?: data["rx_power"] ?: data["rxDbm"] ?: data["opticalRx"]
+        val rxRawStr = when (rxRawField) {
+            null -> ""
+            is Number -> String.format(Locale.US, "%.2f", rxRawField.toDouble())
+                .trimEnd('0')
+                .trimEnd('.')
+            else -> rxRawField.toString().trim().let {
+                if (it.equals("null", ignoreCase = true)) "" else it
+            }
+        }
+        val rxNumeric = when (rxRawField) {
+            is Number -> rxRawField.toDouble().takeIf { it.isFinite() }
+            else -> Regex("-?\\d+(?:\\.\\d+)?").find(rxRawStr)?.value?.toDoubleOrNull()
+        }
+        val updatedAtStr = formatRawTimestampField(
+            data["updatedAt"] ?: data["lastUpdated"] ?: data["powerUpdatedAt"] ?: data["timestamp"] ?: data["syncedAt"]
+        )
+
+        return OltOnuItem(
+            id = doc.id,
+            olt = olt,
+            ponPort = ponPort,
+            onuId = onuId,
+            status = status,
+            mac = mac,
+            description = description,
+            rxPowerRaw = rxRawStr,
+            rxPowerDbm = rxNumeric,
+            updatedAt = updatedAtStr
+        )
+    }
+
+    private fun buildOltOnuResponse(docs: List<DocumentSnapshot>): OltOnuResponse {
+        val items = docs.mapNotNull(::mapDocumentToOltOnu)
+            .sortedWith(
+                compareBy<OltOnuItem>(
+                    { it.olt.uppercase(Locale.ROOT) },
+                    { it.ponPort.uppercase(Locale.ROOT) },
+                    { it.onuId.toIntOrNull() ?: Int.MAX_VALUE },
+                    { it.onuId.uppercase(Locale.ROOT) },
+                    { it.mac.uppercase(Locale.ROOT) }
+                )
+            )
+        val latestUpdated = items.firstOrNull { it.updatedAt.isNotBlank() }?.updatedAt.orEmpty()
+        return OltOnuResponse(
+            total = items.size,
+            lastUpdated = latestUpdated,
+            data = items
+        )
+    }
+
+    /**
+     * Real-time listener reading directly from Firestore `(default)` DB collection `olt_onus`
+     * with zero OLT or VPS IP exposure. Does not filter via orderBy so docs without timestamp fields
+     * are still streamed reliably.
+     */
+    fun observeOltOnus(): Flow<Result<OltOnuResponse>> = callbackFlow {
+        val registration = db.collection("olt_onus")
+            .limit(1000L)
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    Log.w("OneClickRepo", "observeOltOnus error: ${error.message}")
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    trySend(Result.success(buildOltOnuResponse(snapshot.documents)))
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * Manual refresh fetching latest `olt_onus` snapshot directly from Firestore `(default)` DB.
+     */
+    suspend fun fetchOltOnusFromFirestore(): Result<OltOnuResponse> = withContext(Dispatchers.IO) {
+        try {
+            val snap = db.collection("olt_onus")
+                .limit(1000L)
+                .get()
+                .await()
+            Result.success(buildOltOnuResponse(snap.documents))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
-            Log.e("OneClickRepo", "fetchOltOnus failed", e)
+            Log.e("OneClickRepo", "fetchOltOnusFromFirestore failed", e)
             Result.failure(e)
         }
     }
@@ -4989,6 +5037,7 @@ class OneClickRepository(context: Context) {
             )
             if (onu != null) {
                 if (onu.olt.isNotBlank()) payload["oltPort"] = onu.olt
+                if (onu.ponPort.isNotBlank()) payload["ponPort"] = onu.ponPort
                 if (onu.onuId.isNotBlank()) payload["onuId"] = onu.onuId
             }
 
