@@ -52,6 +52,7 @@ fun CompactHomeDashboardContent(
     onOpenGateways: () -> Unit,
     onOpenExtraBill: () -> Unit,
     onOpenCustomers: () -> Unit,
+    onOpenCreateCustomer: () -> Unit = {},
     onOpenRequests: () -> Unit,
     onOpenReferrals: () -> Unit = {},
     onOpenOperatorSettings: () -> Unit = {},
@@ -231,6 +232,80 @@ fun CompactHomeDashboardContent(
                         color = Color.White,
                         maxLines = 1,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+
+        // Prominent "Create Customer ID (By Admin)" Card
+        val createAccent = Color(0xFF059669)
+        Surface(
+            onClick = onOpenCreateCustomer,
+            shape = RoundedCornerShape(14.dp),
+            color = createAccent.copy(alpha = 0.12f),
+            border = BorderStroke(1.2.dp, createAccent.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 60.dp)
+                .testTag("home_card_create_customer_id")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(createAccent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PersonAdd,
+                            contentDescription = "Create Customer ID",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Create Customer ID",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "By Admin • Paid Collection + Instant A4 PDF Receipt",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF047857),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = createAccent,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "+ Create →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }

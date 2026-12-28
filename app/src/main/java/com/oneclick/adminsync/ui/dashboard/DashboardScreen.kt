@@ -44,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.R
 import com.oneclick.adminsync.data.model.BilingualNotice
+import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
+import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerActivityItem
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
 import com.oneclick.adminsync.data.model.CustomerLogItem
@@ -172,6 +174,14 @@ fun DashboardScreen(
 
     var showAddDialog by remember { mutableStateOf(false) }
     var showCustomBillDialog by remember { mutableStateOf(false) }
+    var editingBillTarget by remember { mutableStateOf<TransactionItem?>(null) }
+    var extraBills by remember { mutableStateOf<List<TransactionItem>>(emptyList()) }
+    var isSavingExtraBill by remember { mutableStateOf(false) }
+    var deleteLeadTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
+    var isDeletingLead by remember { mutableStateOf(false) }
+    var showCreateCustomerDialog by remember { mutableStateOf(false) }
+    var isCreatingCustomer by remember { mutableStateOf(false) }
+    var availablePlans by remember { mutableStateOf<List<BroadbandPlanOption>>(BroadbandPlanCatalog.DEFAULT_PLANS) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
@@ -656,6 +666,38 @@ fun DashboardScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        availablePlans = repository.fetchActiveBroadbandPlans()
+    }
+
+    LaunchedEffect(Unit) {
+        repository.observeExtraBills().collectLatest { list ->
+            extraBills = list
+        }
+    }
+
+    val manualAndExtraBills = remember(extraBills, transactions, searchQuery) {
+        val merged = LinkedHashMap<String, TransactionItem>()
+        extraBills.forEach { merged["${it.collection}_${it.id}"] = it }
+        transactions.filter { it.isCustomBill || it.isExtraBill }.forEach {
+            merged.putIfAbsent("${it.collection}_${it.id}", it)
+        }
+        val q = searchQuery.trim()
+        merged.values
+            .filter { bill ->
+                q.isBlank() ||
+                    bill.customerName.contains(q, ignoreCase = true) ||
+                    bill.mobileNumber.contains(q, ignoreCase = true) ||
+                    bill.userId.contains(q, ignoreCase = true) ||
+                    bill.displayInvoiceNo.contains(q, ignoreCase = true) ||
+                    bill.planType.contains(q, ignoreCase = true)
+            }
+            .sortedWith(
+                compareByDescending<TransactionItem> { it.timestamp.seconds }
+                    .thenByDescending { it.timestamp.nanoseconds }
+            )
+    }
+
     val transactionStats = remember(transactions) {
         val dayCal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -693,6 +735,9 @@ fun DashboardScreen(
         transactions.forEach { item ->
             if (item.isTicket) {
                 ticketList.add(item)
+            } else if (!item.countsTowardCollection) {
+                // Extra Bills (extra_bills / isExtraBill: true / excludeFromCollection: true)
+                // are strictly excluded from Today Collection & Month Collection totals.
             } else if (item.isPaid) {
                 successful++
                 val ms = item.timestamp.seconds * 1000L + item.timestamp.nanoseconds / 1_000_000L
@@ -701,13 +746,15 @@ fun DashboardScreen(
             } else if (!item.status.equals("Failed", ignoreCase = true) && classifyTransactionTab(item) != "Not Processed") {
                 pending++
             }
-            when (classifyTransactionTab(item)) {
-                "Paid" -> paid++
-                "In Process" -> inProcess++
-                "Not Processed" -> notProcessed++
-                "Failed" -> failed++
-                "Unpaid" -> unpaid++
-                "Refunded" -> refunded++
+            if (item.countsTowardCollection || item.isTicket) {
+                when (classifyTransactionTab(item)) {
+                    "Paid" -> paid++
+                    "In Process" -> inProcess++
+                    "Not Processed" -> notProcessed++
+                    "Failed" -> failed++
+                    "Unpaid" -> unpaid++
+                    "Refunded" -> refunded++
+                }
             }
         }
         DashboardTransactionStats(
@@ -773,6 +820,9 @@ fun DashboardScreen(
         transactions = remainingTransactions
         customerEntries = customerEntries.filterNot { it.collection == "customers" }
         customerLogs = emptyList()
+        extraBills = emptyList()
+        editingBillTarget = null
+        deleteLeadTarget = null
         selectedCustomerProfile = null
         previewInvoiceItem = null
         activePaymentSuccessAlert = null
@@ -1904,6 +1954,7 @@ fun DashboardScreen(
                         onOpenGateways = { showGatewayManager = true },
                         onOpenExtraBill = { showCustomBillDialog = true },
                         onOpenCustomers = { activeSection = "customers" },
+                        onOpenCreateCustomer = { showCreateCustomerDialog = true },
                         onOpenRequests = { activeSection = "requests" },
                         onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },
@@ -2325,7 +2376,8 @@ fun DashboardScreen(
                             mobileNumber = entry.mobile,
                             planOrIssue = entry.planType.ifBlank { "₹300 New Connection" }
                         )
-                    }
+                    },
+                    onDeleteLead = { entry -> deleteLeadTarget = entry }
                 )
             } else if (activeSection == "requests") {
                 item(key = "req_search_bar") {
@@ -2555,6 +2607,16 @@ fun DashboardScreen(
                 }
             }
 
+            // Generated Manual & Extra Bills section (with Edit & A4 PDF regeneration)
+            generatedExtraBillsItems(
+                bills = manualAndExtraBills,
+                onEditBill = { bill ->
+                    editingBillTarget = bill
+                    showCustomBillDialog = true
+                },
+                onOpenPdf = { bill -> previewInvoiceItem = bill }
+            )
+
             // Section Header
             item(key = "payments_live_feed_header") {
                 Row(
@@ -2633,32 +2695,179 @@ fun DashboardScreen(
         }
     }
 
-    if (showCustomBillDialog) {
-        CreateCustomBillDialog(
-            customerEntries = customerEntries,
-            existingTransactions = transactions,
-            onDismiss = { showCustomBillDialog = false },
-            onCreateBill = { newBill ->
+    if (showCreateCustomerDialog) {
+        CreateCustomerByAdminDialog(
+            plans = availablePlans,
+            isSaving = isCreatingCustomer,
+            onDismiss = { if (!isCreatingCustomer) showCreateCustomerDialog = false },
+            onSubmit = { name, uid, mobile, address, plan, mode ->
+                isCreatingCustomer = true
                 scope.launch {
-                    val res = repository.addTransaction(newBill)
+                    val res = repository.createCustomerByAdmin(
+                        customerName = name,
+                        userId = uid,
+                        mobile = mobile,
+                        address = address,
+                        plan = plan,
+                        paymentMode = mode
+                    )
+                    isCreatingCustomer = false
                     res.fold(
-                        onSuccess = { savedBill ->
-                            showCustomBillDialog = false
-                            previewInvoiceItem = savedBill
+                        onSuccess = { savedTxn ->
+                            showCreateCustomerDialog = false
+                            previewInvoiceItem = savedTxn
                             Toast.makeText(
                                 context,
-                                "Custom bill saved & synced! Opening PDF receipt...",
+                                "Customer ID created & counted in Collection! Opening A4 PDF receipt...",
                                 Toast.LENGTH_SHORT
                             ).show()
                         },
                         onFailure = { err ->
                             Toast.makeText(
                                 context,
-                                "Failed to create bill: ${err.message}",
+                                "Failed to create Customer ID: ${err.message}",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
                     )
+                }
+            }
+        )
+    }
+
+    if (showCustomBillDialog) {
+        val currentEditTarget = editingBillTarget
+        CreateCustomBillDialog(
+            customerEntries = customerEntries,
+            existingTransactions = transactions,
+            plans = availablePlans,
+            editingBill = currentEditTarget,
+            isSaving = isSavingExtraBill,
+            onDismiss = {
+                if (!isSavingExtraBill) {
+                    showCustomBillDialog = false
+                    editingBillTarget = null
+                }
+            },
+            onCreateBill = { billData ->
+                isSavingExtraBill = true
+                scope.launch {
+                    val res = if (currentEditTarget != null) {
+                        repository.updateExtraOrCustomBill(billData)
+                    } else {
+                        repository.createExtraBill(billData)
+                    }
+                    isSavingExtraBill = false
+                    res.fold(
+                        onSuccess = { savedBill ->
+                            showCustomBillDialog = false
+                            editingBillTarget = null
+                            previewInvoiceItem = savedBill
+                            Toast.makeText(
+                                context,
+                                if (currentEditTarget != null) {
+                                    "Bill updated in Firestore! Regenerating A4 PDF receipt..."
+                                } else {
+                                    "Extra Bill saved to extra_bills (excluded from Collections). Opening A4 PDF..."
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(
+                                context,
+                                if (currentEditTarget != null) {
+                                    "Failed to update bill: ${err.message}"
+                                } else {
+                                    "Failed to create Extra Bill: ${err.message}"
+                                },
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (deleteLeadTarget != null) {
+        val target = deleteLeadTarget!!
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingLead) deleteLeadTarget = null },
+            title = {
+                Text(
+                    text = "Delete Lead?",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Text(
+                    text = "Permanently delete lead \"${target.name}\" (${target.mobile.ifBlank { target.id }}) from Firestore (${target.collection})? This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDeletingLead,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("confirm_delete_lead_button"),
+                    onClick = {
+                        isDeletingLead = true
+                        scope.launch {
+                            val res = repository.deleteLead(
+                                docId = target.id,
+                                collection = target.collection
+                            )
+                            isDeletingLead = false
+                            res.fold(
+                                onSuccess = {
+                                    deleteLeadTarget = null
+                                    customerEntries = customerEntries.filterNot {
+                                        it.collection == target.collection && it.id == target.id
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        "Lead permanently deleted from Firestore.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(
+                                        context,
+                                        "Failed to delete lead: ${err.message}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    if (isDeletingLead) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Deleting...")
+                    } else {
+                        Text("Delete Permanently", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingLead,
+                    onClick = { deleteLeadTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
                 }
             }
         )

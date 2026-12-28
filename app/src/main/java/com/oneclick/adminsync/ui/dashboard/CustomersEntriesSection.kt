@@ -38,7 +38,8 @@ fun LazyListScope.allCustomersAndEntriesItems(
     onFilterChange: (String) -> Unit,
     onOpenProfile: (UnifiedCustomerEntry) -> Unit = {},
     onAssignTechnician: (UnifiedCustomerEntry) -> Unit = {},
-    onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit = {}
+    onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit = {},
+    onDeleteLead: (UnifiedCustomerEntry) -> Unit = {}
 ) {
     val websiteCount = entries.count { !it.isFiberApp }
     val appCount = entries.count { it.isFiberApp }
@@ -227,7 +228,8 @@ fun LazyListScope.allCustomersAndEntriesItems(
                 entry = entry,
                 onOpenProfile = { onOpenProfile(entry) },
                 onAssignTechnician = { onAssignTechnician(entry) },
-                onOpenOtpVerify = { onOpenOtpVerify(entry) }
+                onOpenOtpVerify = { onOpenOtpVerify(entry) },
+                onDeleteLead = { onDeleteLead(entry) }
             )
         }
     }
@@ -268,7 +270,8 @@ private fun UnifiedCustomerEntryCard(
     entry: UnifiedCustomerEntry,
     onOpenProfile: () -> Unit,
     onAssignTechnician: () -> Unit,
-    onOpenOtpVerify: () -> Unit
+    onOpenOtpVerify: () -> Unit,
+    onDeleteLead: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
@@ -575,6 +578,37 @@ private fun UnifiedCustomerEntryCard(
                     onAssignTechnician = onAssignTechnician,
                     onOpenOtpVerify = onOpenOtpVerify
                 )
+            }
+            val isLeadEntry = entry.collection == "partial_leads" ||
+                (entry.collection == "bookings" && !entry.isPaid && !entry.isKycVerified)
+            if (isLeadEntry) {
+                OutlinedButton(
+                    onClick = onDeleteLead,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("delete_lead_btn_${entry.collection}_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete Lead",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Delete Lead",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
     }

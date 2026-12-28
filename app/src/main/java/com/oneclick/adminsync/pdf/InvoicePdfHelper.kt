@@ -155,12 +155,16 @@ object InvoicePdfHelper {
     }
 
     fun resolveServiceStartDate(item: TransactionItem): String {
-        if (item.serviceStartDate.isNotBlank()) return item.serviceStartDate
+        if (item.serviceStartDate.isNotBlank()) {
+            return com.oneclick.adminsync.data.model.BroadbandPlanCatalog.formatDisplayDate(item.serviceStartDate)
+        }
         return formatShortDate(item)
     }
 
     fun resolveServiceEndDate(item: TransactionItem): String {
-        if (item.serviceEndDate.isNotBlank()) return item.serviceEndDate
+        if (item.serviceEndDate.isNotBlank()) {
+            return com.oneclick.adminsync.data.model.BroadbandPlanCatalog.formatDisplayDate(item.serviceEndDate)
+        }
         val days = item.inferValidityDays()
         if (days <= 0) {
             return if (item.isBooking || item.isCustomBill || item.isTicket) {
@@ -170,11 +174,10 @@ object InvoicePdfHelper {
             }
         }
         return try {
-            val cal = Calendar.getInstance().apply {
-                time = item.timestamp.toDate()
-                add(Calendar.DAY_OF_YEAR, (days - 1).coerceAtLeast(1))
-            }
-            shortDateFormat.format(cal.time)
+            val baseCal = com.oneclick.adminsync.data.model.BroadbandPlanCatalog.parseToCalendar(item.serviceStartDate)
+                ?: Calendar.getInstance().apply { time = item.timestamp.toDate() }
+            baseCal.add(Calendar.DAY_OF_YEAR, days.coerceAtLeast(1))
+            shortDateFormat.format(baseCal.time)
         } catch (_: Exception) {
             "$days Days"
         }
@@ -731,11 +734,11 @@ object InvoicePdfHelper {
             color = COLOR_BORDER_LIGHT
             strokeWidth = 0.8f
         })
-        canvas.drawText("Service Start Date", MARGIN + cellPad, serviceBlockTop + 6f, labelPaint)
+        canvas.drawText("Activation Date", MARGIN + cellPad, serviceBlockTop + 6f, labelPaint)
         canvas.drawText(":", MARGIN + cellPad + labelColW, serviceBlockTop + 6f, labelPaint)
         canvas.drawText(resolveServiceStartDate(item), MARGIN + cellPad + labelColW + 7f, serviceBlockTop + 6f, valueBlueBoldPaint)
 
-        canvas.drawText("Service End Date", MARGIN + cellPad, serviceBlockTop + 23f, labelPaint)
+        canvas.drawText("Expiry Date", MARGIN + cellPad, serviceBlockTop + 23f, labelPaint)
         canvas.drawText(":", MARGIN + cellPad + labelColW, serviceBlockTop + 23f, labelPaint)
         canvas.drawText(resolveServiceEndDate(item), MARGIN + cellPad + labelColW + 7f, serviceBlockTop + 23f, valueBlueBoldPaint)
 

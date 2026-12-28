@@ -8,6 +8,8 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
 import com.oneclick.adminsync.data.model.BilingualNotice
+import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
+import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerActivityItem
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
 import com.oneclick.adminsync.data.model.CustomerLogItem
@@ -1065,6 +1067,12 @@ class OneClickRepository(context: Context) {
                 operatorId = extractString(data, "operatorId", "verifiedBy").ifBlank { "oneclicknet" },
                 billCategory = catVal,
                 isCustomBill = isCustom,
+                isExtraBill = (data["isExtraBill"] as? Boolean) == true ||
+                    col == "extra_bills" ||
+                    col == "extra_customer_bills",
+                excludeFromCollection = (data["excludeFromCollection"] as? Boolean) == true ||
+                    col == "extra_bills" ||
+                    col == "extra_customer_bills",
                 isTest = isTestVal,
                 gateway = gwName.ifBlank { payMethodVal },
                 trackId = trackIdVal,
@@ -1080,8 +1088,8 @@ class OneClickRepository(context: Context) {
                 customerEmail = extractString(data, "email", "customerEmail", "emailAddress", "mail"),
                 pinCode = extractString(data, "pinCode", "pincode", "postalCode", "zip", "zipCode"),
                 discountAmount = extractDouble(data["discount"] ?: data["discountAmount"] ?: data["discountNet"]),
-                serviceStartDate = extractString(data, "serviceStartDate", "startDate", "planStartDate", "activatedAt"),
-                serviceEndDate = extractString(data, "serviceEndDate", "endDate", "expiryDate", "validTill", "planEndDate"),
+                serviceStartDate = extractString(data, "serviceStartDate", "activationDate", "startDate", "planStartDate", "activatedAt"),
+                serviceEndDate = extractString(data, "serviceEndDate", "expiryDate", "expiry_date", "endDate", "validTill", "planEndDate"),
                 expiresAtMs = expiresAtMsVal,
                 createdAtMs = createdAtMsVal
             )
@@ -1956,6 +1964,8 @@ class OneClickRepository(context: Context) {
                 "operatorId" to item.operatorId,
                 "billCategory" to item.billCategory,
                 "isCustomBill" to item.isCustomBill,
+                "isExtraBill" to item.isExtraBill,
+                "excludeFromCollection" to item.excludeFromCollection,
                 "source" to item.source
             )
             val docRef = db.collection(item.collection).add(payload).await()
@@ -1984,6 +1994,452 @@ class OneClickRepository(context: Context) {
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetches active broadband plans from Firestore `(default)` DB (`plans` / `broadband_plans`)
+     * when present, falling back to `BroadbandPlanCatalog.DEFAULT_PLANS` so plan dropdowns
+     * are always populated with speed, validity days, and amount.
+     */
+    suspend fun fetchActiveBroadbandPlans(): List<BroadbandPlanOption> = withContext(Dispatchers.IO) {
+        for (col in listOf("plans", "broadband_plans")) {
+            try {
+                val snap = db.collection(col).get().await()
+                if (!snap.isEmpty) {
+                    val mapped = snap.documents.mapNotNull { doc ->
+                        val data = doc.data ?: return@mapNotNull null
+                        val active = (data["active"] as? Boolean)
+                            ?: (data["isActive"] as? Boolean)
+                            ?: true
+                        if (!active) return@mapNotNull null
+                        val name = extractString(data, "name", "planName", "plan_name", "title").ifBlank { doc.id }
+                        val speed = extractString(data, "speed", "speedLabel").ifBlank {
+                            val mbps = extractDouble(data["speedMbps"] ?: data["mbps"]).toInt()
+                            if (mbps > 0) "$mbps Mbps" else ""
+                        }
+                        val validity = extractDouble(data["validityDays"] ?: data["validity_days"] ?: data["validity"] ?: data["days"]).toInt()
+                            .takeIf { it > 0 } ?: 30
+                        val amount = extractDouble(data["amount"] ?: data["price"] ?: data["monthlyPrice"] ?: data["rate"])
+                        if (amount <= 0.0) return@mapNotNull null
+                        BroadbandPlanOption(
+                            id = doc.id,
+                            name = name,
+                            speed = speed.ifBlank { "Broadband" },
+                            validityDays = validity,
+                            amount = amount,
+                            active = true
+                        )
+                    }.sortedWith(compareBy<BroadbandPlanOption> { it.amount }.thenBy { it.validityDays })
+                    if (mapped.isNotEmpty()) return@withContext mapped
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Fall through to next source / default catalog
+            }
+        }
+        BroadbandPlanCatalog.DEFAULT_PLANS
+    }
+
+    /**
+     * Home Dashboard — "Create Customer ID (By Admin)" workflow:
+     * 1) Saves customer in Firestore `customers` with BOTH camelCase & snake_case fields
+     *    (`userId`/`user_id`, `customerName`/`customer_name`, `mobile`, `address`,
+     *    `planName`/`plan_name`, `expiryDate`/`expiry_date`, `createdBy: "admin"`).
+     * 2) Saves the paid transaction in Firestore `payments` with `status: "completed"`,
+     *    `paymentStatus: "Paid"`, `isExtraBill: false`, `excludeFromCollection: false`
+     *    so it IS counted in Today & Month Collection totals and syncs live to Website & Customer App.
+     * Returns the saved `TransactionItem` ready for immediate A4 PDF Receipt generation & sharing.
+     */
+    suspend fun createCustomerByAdmin(
+        customerName: String,
+        userId: String,
+        mobile: String,
+        address: String,
+        plan: BroadbandPlanOption,
+        paymentMode: String
+    ): Result<TransactionItem> = withContext(Dispatchers.IO) {
+        try {
+            val cleanName = customerName.trim()
+            val cleanUserId = userId.trim().replace("/", "_")
+            val cleanMobile = mobile.filter { it.isDigit() }.takeLast(10)
+            val cleanAddress = address.trim()
+            val cleanMode = paymentMode.trim().ifBlank { "UPI" }
+
+            if (cleanName.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Customer Name is required."))
+            }
+            if (cleanUserId.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("User ID is required."))
+            }
+            if (cleanMobile.length != 10) {
+                return@withContext Result.failure(IllegalArgumentException("Enter a valid 10-digit Mobile Number."))
+            }
+            if (cleanAddress.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Full Address is required."))
+            }
+
+            val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val cal = Calendar.getInstance()
+            val startDateStr = dateFmt.format(cal.time)
+            cal.add(Calendar.DAY_OF_YEAR, plan.validityDays.coerceAtLeast(1))
+            val expiryDateStr = dateFmt.format(cal.time)
+
+            val nowMs = System.currentTimeMillis()
+            val nowTs = Timestamp.now()
+            val invoiceNumber = generateUniqueInvoiceNo()
+            val suffix = invoiceNumber.filter { it.isLetterOrDigit() }.takeLast(5).ifBlank { (10000..99999).random().toString() }
+            val trackId = "NEW/$suffix"
+            val refId = "${cleanMode.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+
+            val customerPayload = hashMapOf<String, Any>(
+                "userId" to cleanUserId,
+                "user_id" to cleanUserId,
+                "customerId" to cleanUserId,
+                "customerName" to cleanName,
+                "customer_name" to cleanName,
+                "name" to cleanName,
+                "mobile" to cleanMobile,
+                "mobileNumber" to cleanMobile,
+                "phone" to cleanMobile,
+                "address" to cleanAddress,
+                "fullAddress" to cleanAddress,
+                "planName" to plan.name,
+                "plan_name" to plan.name,
+                "planType" to plan.name,
+                "speed" to plan.speed,
+                "speedOrValidity" to plan.speedAndValidityLabel,
+                "validityDays" to plan.validityDays,
+                "amount" to plan.amount,
+                "expiryDate" to expiryDateStr,
+                "expiry_date" to expiryDateStr,
+                "serviceStartDate" to startDateStr,
+                "serviceEndDate" to expiryDateStr,
+                "paymentMode" to cleanMode,
+                "paymentMethod" to cleanMode,
+                "accountStatus" to "Active",
+                "status" to "Active",
+                "createdBy" to "admin",
+                "source" to "AdminSync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "timestamp" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to nowMs
+            )
+
+            val paymentDocRef = db.collection("payments").document()
+            val paymentPayload = hashMapOf<String, Any>(
+                "invoiceNo" to invoiceNumber,
+                "receiptNo" to invoiceNumber,
+                "trackId" to trackId,
+                "userId" to cleanUserId,
+                "user_id" to cleanUserId,
+                "customerName" to cleanName,
+                "customer_name" to cleanName,
+                "mobile" to cleanMobile,
+                "mobileNumber" to cleanMobile,
+                "customerAddress" to cleanAddress,
+                "address" to cleanAddress,
+                "planName" to plan.name,
+                "plan_name" to plan.name,
+                "planType" to plan.name,
+                "itemName" to plan.name,
+                "speed" to plan.speed,
+                "speedOrValidity" to plan.speedAndValidityLabel,
+                "validityDays" to plan.validityDays,
+                "amount" to plan.amount,
+                "serviceStartDate" to startDateStr,
+                "serviceEndDate" to expiryDateStr,
+                "expiryDate" to expiryDateStr,
+                "expiry_date" to expiryDateStr,
+                "paymentMethod" to cleanMode,
+                "paymentMode" to cleanMode,
+                "gateway" to cleanMode,
+                "utrId" to refId,
+                "utr" to refId,
+                "bankUtr" to refId,
+                "bankRefNo" to refId,
+                "transactionId" to refId,
+                "status" to "completed",
+                "paymentStatus" to "Paid",
+                "isExtraBill" to false,
+                "excludeFromCollection" to false,
+                "isCustomBill" to false,
+                "isTestPayment" to false,
+                "isTest" to false,
+                "createdBy" to "admin",
+                "operatorId" to "oneclicknet",
+                "billCategory" to "New Customer ID (Admin)",
+                "source" to "AdminSync",
+                "gstApplicable" to false,
+                "gstNote" to "GST: Not Applicable (No Extra GST)",
+                "timestamp" to nowTs,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to nowMs
+            )
+
+            val batch = db.batch()
+            val customerRef = db.collection("customers").document(cleanUserId)
+            batch.set(customerRef, customerPayload, SetOptions.merge())
+            batch.set(paymentDocRef, paymentPayload)
+            batch.commit().await()
+
+            val savedTxn = TransactionItem(
+                id = paymentDocRef.id,
+                collection = "payments",
+                customerName = cleanName,
+                mobileNumber = cleanMobile,
+                userId = cleanUserId,
+                customerAddress = cleanAddress,
+                planType = plan.name,
+                description = "Admin Created Customer ID • Valid till $expiryDateStr",
+                speedOrValidity = plan.speedAndValidityLabel,
+                validityDays = plan.validityDays,
+                amount = plan.amount,
+                paymentMethod = cleanMode,
+                gateway = cleanMode,
+                utrId = refId,
+                invoiceNo = invoiceNumber,
+                trackId = trackId,
+                timestamp = nowTs,
+                status = "completed",
+                paymentStatus = "Paid",
+                operatorId = "oneclicknet",
+                billCategory = "New Customer ID (Admin)",
+                isCustomBill = false,
+                isExtraBill = false,
+                excludeFromCollection = false,
+                isTest = false,
+                source = "AdminSync",
+                serviceStartDate = startDateStr,
+                serviceEndDate = expiryDateStr,
+                createdAtMs = nowMs
+            )
+
+            triggerReceiptAlertInBackground(
+                eventType = "payment_paid",
+                customerName = savedTxn.customerName,
+                userId = savedTxn.userId,
+                mobileNumber = savedTxn.mobileNumber,
+                invoiceNo = savedTxn.displayInvoiceNo,
+                amount = savedTxn.amount,
+                planName = savedTxn.planType,
+                gateway = savedTxn.displayGatewayMode,
+                utr = savedTxn.utrId,
+                trackId = savedTxn.displayTrackId,
+                status = "Paid"
+            )
+
+            Result.success(savedTxn)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "createCustomerByAdmin failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Extra Bill Dialog — Non-Collection A4 PDF Only:
+     * Saves strictly into Firestore `extra_bills` collection with
+     * `isExtraBill: true` and `excludeFromCollection: true` so Today Collection
+     * and Month Collection totals strictly exclude Extra Bills.
+     */
+    suspend fun createExtraBill(item: TransactionItem): Result<TransactionItem> = withContext(Dispatchers.IO) {
+        try {
+            val nowMs = System.currentTimeMillis()
+            val refId = item.utrId.trim().ifBlank {
+                "EXTRA-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+            }
+            val invoiceNumber = generateUniqueInvoiceNo(preferred = item.invoiceNo)
+            val suffix = invoiceNumber.filter { it.isLetterOrDigit() }.takeLast(5).ifBlank { (10000..99999).random().toString() }
+            val trackId = item.trackId.ifBlank { "EXTRA/$suffix" }
+            val statusLabel = item.status.ifBlank { "Paid" }
+
+            val payload = hashMapOf<String, Any>(
+                "invoiceNo" to invoiceNumber,
+                "receiptNo" to invoiceNumber,
+                "trackId" to trackId,
+                "customerName" to item.customerName,
+                "customer_name" to item.customerName,
+                "mobileNumber" to item.mobileNumber,
+                "mobile" to item.mobileNumber,
+                "userId" to item.userId,
+                "user_id" to item.userId,
+                "customerAddress" to item.customerAddress,
+                "address" to item.customerAddress,
+                "planType" to item.planType,
+                "planName" to item.planType,
+                "plan_name" to item.planType,
+                "itemName" to item.planType,
+                "description" to item.description,
+                "speedOrValidity" to item.displayValidity,
+                "validityDays" to item.validityDays,
+                "amount" to item.amount,
+                "serviceStartDate" to item.serviceStartDate,
+                "activationDate" to item.serviceStartDate,
+                "startDate" to item.serviceStartDate,
+                "serviceEndDate" to item.serviceEndDate,
+                "expiryDate" to item.serviceEndDate,
+                "expiry_date" to item.serviceEndDate,
+                "endDate" to item.serviceEndDate,
+                "gstApplicable" to false,
+                "gstNote" to "GST: Not Applicable (No Extra GST)",
+                "paymentMethod" to item.paymentMethod,
+                "paymentMode" to item.paymentMethod,
+                "gateway" to item.paymentMethod,
+                "utrId" to refId,
+                "utr" to refId,
+                "bankUtr" to refId,
+                "bankRefNo" to refId,
+                "transactionId" to refId,
+                "timestamp" to item.timestamp,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to nowMs,
+                "status" to statusLabel,
+                "paymentStatus" to statusLabel,
+                "operatorId" to item.operatorId,
+                "createdBy" to "admin",
+                "billCategory" to item.billCategory.ifBlank { "Extra Bill" },
+                "isCustomBill" to true,
+                "isExtraBill" to true,
+                "excludeFromCollection" to true,
+                "collection" to "extra_bills",
+                "source" to "AdminSync"
+            )
+
+            val docRef = db.collection("extra_bills").add(payload).await()
+            val saved = item.copy(
+                id = docRef.id,
+                collection = "extra_bills",
+                invoiceNo = invoiceNumber,
+                trackId = trackId,
+                utrId = refId,
+                gateway = item.paymentMethod,
+                speedOrValidity = item.displayValidity,
+                status = statusLabel,
+                paymentStatus = statusLabel,
+                isCustomBill = true,
+                isExtraBill = true,
+                excludeFromCollection = true,
+                source = "AdminSync",
+                createdAtMs = nowMs
+            )
+            Result.success(saved)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "createExtraBill failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Real-time listener for generated manual/extra bills stored in `extra_bills`
+     * inside the (default) Firestore DB of project oneclick-internet.
+     */
+    fun observeExtraBills(): Flow<List<TransactionItem>> = callbackFlow {
+        val cleanup = attachDescLimitedListener(
+            collection = "extra_bills",
+            orderFields = listOf("createdAt", "timestamp"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
+            val items = snapshot.documents
+                .mapNotNull { doc -> mapDocumentToTransaction(doc, "extra_bills") }
+                .sortedWith(
+                    compareByDescending<TransactionItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+            trySend(items)
+        }
+        awaitClose { cleanup() }
+    }
+
+    /**
+     * Updates an existing generated manual/extra bill (`extra_bills` or custom invoice in `payments`)
+     * in the (default) Firestore DB and returns the updated `TransactionItem` for A4 PDF regeneration.
+     */
+    suspend fun updateExtraOrCustomBill(item: TransactionItem): Result<TransactionItem> = withContext(Dispatchers.IO) {
+        val targetCol = item.collection.trim().ifBlank { "extra_bills" }
+        val docId = item.id.trim()
+        if (docId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Cannot edit bill without a valid Firestore document ID."))
+        }
+        try {
+            val nowMs = System.currentTimeMillis()
+            val refId = item.utrId.trim().ifBlank {
+                "EXTRA-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+            }
+            val isExtra = item.isExtraBill || targetCol == "extra_bills" || targetCol == "extra_customer_bills"
+            val excludeCol = item.excludeFromCollection || targetCol == "extra_bills" || targetCol == "extra_customer_bills"
+            val statusLabel = item.status.ifBlank { "Paid" }
+
+            val updates = hashMapOf<String, Any>(
+                "customerName" to item.customerName.trim(),
+                "customer_name" to item.customerName.trim(),
+                "userId" to item.userId.trim(),
+                "user_id" to item.userId.trim(),
+                "mobileNumber" to item.mobileNumber.trim(),
+                "mobile" to item.mobileNumber.trim(),
+                "customerAddress" to item.customerAddress.trim(),
+                "address" to item.customerAddress.trim(),
+                "planType" to item.planType.trim(),
+                "planName" to item.planType.trim(),
+                "plan_name" to item.planType.trim(),
+                "itemName" to item.planType.trim(),
+                "description" to item.description.trim(),
+                "speedOrValidity" to item.displayValidity,
+                "validityDays" to item.validityDays,
+                "amount" to item.amount,
+                "paymentMethod" to item.paymentMethod,
+                "paymentMode" to item.paymentMethod,
+                "gateway" to item.paymentMethod,
+                "utrId" to refId,
+                "utr" to refId,
+                "bankUtr" to refId,
+                "bankRefNo" to refId,
+                "transactionId" to refId,
+                "status" to statusLabel,
+                "paymentStatus" to statusLabel,
+                "serviceStartDate" to item.serviceStartDate.trim(),
+                "activationDate" to item.serviceStartDate.trim(),
+                "startDate" to item.serviceStartDate.trim(),
+                "serviceEndDate" to item.serviceEndDate.trim(),
+                "expiryDate" to item.serviceEndDate.trim(),
+                "expiry_date" to item.serviceEndDate.trim(),
+                "endDate" to item.serviceEndDate.trim(),
+                "billCategory" to item.billCategory.ifBlank { if (isExtra) "Extra Bill" else "Custom Bill" },
+                "isCustomBill" to true,
+                "isExtraBill" to isExtra,
+                "excludeFromCollection" to excludeCol,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to nowMs
+            )
+
+            db.collection(targetCol)
+                .document(docId)
+                .set(updates, SetOptions.merge())
+                .await()
+
+            Result.success(
+                item.copy(
+                    collection = targetCol,
+                    utrId = refId,
+                    gateway = item.paymentMethod,
+                    speedOrValidity = item.displayValidity,
+                    status = statusLabel,
+                    paymentStatus = statusLabel,
+                    isCustomBill = true,
+                    isExtraBill = isExtra,
+                    excludeFromCollection = excludeCol
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "updateExtraOrCustomBill failed for $targetCol/$docId", e)
             Result.failure(e)
         }
     }
@@ -2537,7 +2993,10 @@ class OneClickRepository(context: Context) {
             "customer_logs",
             "leads",
             "complaints",
-            "referrals"
+            "referrals",
+            "extra_bills",
+            "extra_customer_bills",
+            "customer_activities"
         )
         try {
             val counts = linkedMapOf<String, Int>()
@@ -2603,6 +3062,33 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "Failed to delete single customer entry $cleanCol/$cleanId", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Permanently deletes a lead document from `partial_leads` (or specified lead collection)
+     * in the (default) Firestore DB of project oneclick-internet.
+     */
+    suspend fun deleteLead(
+        docId: String,
+        collection: String = "partial_leads"
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val allowedLeadCollections = setOf("partial_leads", "leads", "bookings")
+        val cleanCol = collection.trim().ifBlank { "partial_leads" }
+        val cleanId = docId.trim()
+        if (cleanCol !in allowedLeadCollections || cleanId.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Invalid lead target ($cleanCol/$cleanId).")
+            )
+        }
+        try {
+            db.collection(cleanCol).document(cleanId).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to delete lead $cleanCol/$cleanId", e)
             Result.failure(e)
         }
     }

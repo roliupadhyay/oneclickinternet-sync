@@ -26,6 +26,8 @@ data class TransactionItem(
     val operatorId: String = "oneclicknet",
     val billCategory: String = "",
     val isCustomBill: Boolean = false,
+    val isExtraBill: Boolean = false,
+    val excludeFromCollection: Boolean = false,
     val isTest: Boolean = false,
     val gateway: String = "",
     val trackId: String = "",
@@ -49,6 +51,12 @@ data class TransactionItem(
     val isTicket: Boolean get() = collection == "tickets"
     val isIptvActivation: Boolean get() = collection == "iptv_activations" || planType.contains("iptv", ignoreCase = true) || billCategory.contains("iptv", ignoreCase = true)
     val isBookingOrTicket: Boolean get() = collection == "bookings" || collection == "tickets"
+    val countsTowardCollection: Boolean
+        get() = !isTicket &&
+            !isExtraBill &&
+            !excludeFromCollection &&
+            collection != "extra_bills" &&
+            collection != "extra_customer_bills"
 
     val isTestPayment: Boolean
         get() = isTest ||

@@ -1,0 +1,337 @@
+package com.oneclick.adminsync.ui.dashboard
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
+import com.oneclick.adminsync.data.model.BroadbandPlanOption
+import com.oneclick.adminsync.ui.components.TopLeftBackButton
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+@Composable
+fun CreateCustomerByAdminDialog(
+    plans: List<BroadbandPlanOption>,
+    isSaving: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (
+        customerName: String,
+        userId: String,
+        mobile: String,
+        address: String,
+        plan: BroadbandPlanOption,
+        paymentMode: String
+    ) -> Unit
+) {
+    val activePlans = remember(plans) {
+        plans.ifEmpty { BroadbandPlanCatalog.DEFAULT_PLANS }
+    }
+    var customerName by remember { mutableStateOf("") }
+    var userId by remember { mutableStateOf("") }
+    var mobile by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var selectedPlan by remember(activePlans) { mutableStateOf(activePlans.first()) }
+    var planDropdownExpanded by remember { mutableStateOf(false) }
+    var selectedPaymentMode by remember { mutableStateOf(BroadbandPlanCatalog.PAYMENT_MODES.first()) }
+    var modeDropdownExpanded by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    val computedExpiryPreview = remember(selectedPlan) {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, selectedPlan.validityDays.coerceAtLeast(1))
+        SimpleDateFormat("dd MMM yyyy", Locale.US).format(cal.time)
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        title = {
+            BackHandler(enabled = !isSaving) { onDismiss() }
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TopLeftBackButton(
+                    onClick = { if (!isSaving) onDismiss() },
+                    testTag = "create_customer_back_button"
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PersonAdd,
+                        contentDescription = null,
+                        tint = Color(0xFF059669)
+                    )
+                    Column {
+                        Text(
+                            text = "Create Customer ID (By Admin)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp
+                        )
+                        Text(
+                            text = "Adds to customers + paid collection + A4 PDF Receipt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF059669)
+                        )
+                    }
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = customerName,
+                    onValueChange = { customerName = it; errorText = null },
+                    label = { Text("Customer Name *") },
+                    singleLine = true,
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_customer_name_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = userId,
+                        onValueChange = { userId = it.trimStart(); errorText = null },
+                        label = { Text("User ID *") },
+                        placeholder = { Text("e.g. rahul101") },
+                        singleLine = true,
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_customer_userid_input")
+                    )
+                    OutlinedTextField(
+                        value = mobile,
+                        onValueChange = { raw ->
+                            mobile = raw.filter { it.isDigit() }.take(10)
+                            errorText = null
+                        },
+                        label = { Text("Mobile (10-digit) *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("create_customer_mobile_input")
+                    )
+                }
+
+                OutlinedTextField(
+                    value = address,
+                    onValueChange = { address = it; errorText = null },
+                    label = { Text("Full Address *") },
+                    maxLines = 2,
+                    enabled = !isSaving,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_customer_address_input")
+                )
+
+                // Broadband Plan Dropdown
+                Text(
+                    text = "Broadband Plan *",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { if (!isSaving) planDropdownExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("create_customer_plan_dropdown")
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedPlan.name,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${selectedPlan.speed} • ${selectedPlan.validityDays} Days • ₹${selectedPlan.amount.toInt()} • Exp: $computedExpiryPreview",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Broadband Plan")
+                    }
+                    DropdownMenu(
+                        expanded = planDropdownExpanded,
+                        onDismissRequest = { planDropdownExpanded = false }
+                    ) {
+                        activePlans.forEach { plan ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = plan.name,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${plan.speed} • ${plan.validityDays} Days • ₹${plan.amount.toInt()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    selectedPlan = plan
+                                    planDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Payment Mode Dropdown
+                Text(
+                    text = "Payment Mode *",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { if (!isSaving) modeDropdownExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("create_customer_payment_mode_dropdown")
+                    ) {
+                        Text(
+                            text = selectedPaymentMode,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Payment Mode")
+                    }
+                    DropdownMenu(
+                        expanded = modeDropdownExpanded,
+                        onDismissRequest = { modeDropdownExpanded = false }
+                    ) {
+                        BroadbandPlanCatalog.PAYMENT_MODES.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode, fontWeight = FontWeight.Medium) },
+                                onClick = {
+                                    selectedPaymentMode = mode
+                                    modeDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF059669).copy(alpha = 0.1f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "✓ Counts in Today & Month Collection • Status: Paid (completed) • Syncs live to Website & Customer App",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF047857),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+
+                if (errorText != null) {
+                    Text(
+                        text = errorText!!,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !isSaving,
+                onClick = {
+                    when {
+                        customerName.isBlank() -> errorText = "Customer Name is required."
+                        userId.isBlank() -> errorText = "User ID is required."
+                        mobile.length != 10 -> errorText = "Enter a valid 10-digit Mobile Number."
+                        address.isBlank() -> errorText = "Full Address is required."
+                        else -> {
+                            onSubmit(
+                                customerName.trim(),
+                                userId.trim(),
+                                mobile,
+                                address.trim(),
+                                selectedPlan,
+                                selectedPaymentMode
+                            )
+                        }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF059669),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("submit_create_customer_button")
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Creating...")
+                } else {
+                    Text("Create ID & PDF Receipt", fontWeight = FontWeight.Bold)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !isSaving,
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}

@@ -449,10 +449,10 @@ fun ResetAllDataConfirmDialog(
                     text = "This action permanently deletes EVERY document in:\n" +
                         "• customers (all customers & uploaded PDF doc records)\n" +
                         "• payments (Paid, Unpaid, Failed, Refunded & all ₹10 / TEST / roshandemo transactions)\n" +
-                        "• bookings, renewals & new_connections\n" +
-                        "• customer_logs & leads\n" +
+                        "• bookings, renewals, new_connections, extra_bills & extra_customer_bills\n" +
+                        "• customer_logs, leads & customer_activities\n" +
                         "• complaints (support tickets) & referrals (+1 Month FREE rewards)\n\n" +
-                        "ONLY app_config (gateway keys, operator password, app update version, promo banners) is preserved.",
+                        "ONLY app_config & operators are preserved.",
                     style = MaterialTheme.typography.bodySmall,
                     lineHeight = 17.sp
                 )

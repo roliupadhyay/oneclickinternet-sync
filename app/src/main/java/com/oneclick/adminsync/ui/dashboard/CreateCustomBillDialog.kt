@@ -1,5 +1,6 @@
 package com.oneclick.adminsync.ui.dashboard
 
+import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -11,20 +12,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.firebase.Timestamp
+import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
+import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
-import com.google.firebase.Timestamp
+import java.util.Calendar
+import java.util.Locale
 
 private data class CustomerPickOption(
     val displayName: String,
@@ -40,72 +49,196 @@ private data class CustomBillPreset(
 )
 
 private val BILL_PRESETS = listOf(
+    CustomBillPreset("Broadband Plan", "", "30"),
     CustomBillPreset("Router / ONT Device", "1200", "0"),
     CustomBillPreset("Connection Shifting", "500", "0"),
     CustomBillPreset("Extra Fiber Cable", "300", "0"),
-    CustomBillPreset("Custom Broadband Plan", "699", "30"),
     CustomBillPreset("Custom Item", "", "0")
 )
+
+private fun openIsoDatePicker(
+    context: android.content.Context,
+    currentIso: String,
+    onPicked: (String) -> Unit
+) {
+    val cal = BroadbandPlanCatalog.parseToCalendar(currentIso) ?: Calendar.getInstance()
+    DatePickerDialog(
+        context,
+        { _, year, month, dayOfMonth ->
+            val pickedIso = String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, dayOfMonth)
+            onPicked(pickedIso)
+        },
+        cal.get(Calendar.YEAR),
+        cal.get(Calendar.MONTH),
+        cal.get(Calendar.DAY_OF_MONTH)
+    ).show()
+}
 
 @Composable
 fun CreateCustomBillDialog(
     customerEntries: List<UnifiedCustomerEntry>,
     existingTransactions: List<TransactionItem>,
+    plans: List<BroadbandPlanOption> = BroadbandPlanCatalog.DEFAULT_PLANS,
+    editingBill: TransactionItem? = null,
+    isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onCreateBill: (TransactionItem) -> Unit
 ) {
-    val customerOptions = remember(customerEntries, existingTransactions) {
-        val map = LinkedHashMap<String, CustomerPickOption>()
-        customerEntries.forEach { e ->
-            val key = (e.mobile.ifBlank { e.userId.ifBlank { e.name } }).lowercase()
-            if (e.name.isNotBlank() && !map.containsKey(key)) {
-                map[key] = CustomerPickOption(
-                    displayName = e.name,
-                    mobile = e.mobile,
-                    userId = e.userId.ifBlank { "OC-${e.id.takeLast(5).uppercase()}" },
-                    address = listOf(e.fullAddress, e.area).filter { it.isNotBlank() }.distinct().joinToString(", ")
-                )
-            }
+    val context = LocalContext.current
+    val isEditMode = editingBill != null
+
+    val activePlans = remember(plans) {
+        val merged = LinkedHashMap<String, BroadbandPlanOption>()
+        plans.forEach { p ->
+            val key = "${p.speed.lowercase(Locale.ROOT).trim()}_${p.validityDays}"
+            merged[key] = p
         }
-        existingTransactions.forEach { t ->
-            val key = (t.mobileNumber.ifBlank { t.userId.ifBlank { t.customerName } }).lowercase()
-            if (t.customerName.isNotBlank() && !map.containsKey(key)) {
-                map[key] = CustomerPickOption(
-                    displayName = t.customerName,
-                    mobile = t.mobileNumber,
-                    userId = t.userId,
-                    address = t.customerAddress
-                )
-            }
+        BroadbandPlanCatalog.DEFAULT_PLANS.forEach { p ->
+            val key = "${p.speed.lowercase(Locale.ROOT).trim()}_${p.validityDays}"
+            if (!merged.containsKey(key)) merged[key] = p
         }
-        map.values.toList()
+        merged.values.sortedWith(
+            compareBy<BroadbandPlanOption> {
+                it.speed.filter { ch -> ch.isDigit() }.toIntOrNull() ?: Int.MAX_VALUE
+            }.thenBy { it.validityDays }
+        )
     }
 
-    var customerDropdownExpanded by remember { mutableStateOf(false) }
-    var selectedPreset by remember { mutableStateOf(BILL_PRESETS.first().label) }
-    var customerName by remember { mutableStateOf("") }
-    var mobileNumber by remember { mutableStateOf("") }
-    var userId by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
-    var itemTitle by remember { mutableStateOf(BILL_PRESETS.first().label) }
-    var customDescription by remember { mutableStateOf("") }
-    var amount by remember { mutableStateOf(BILL_PRESETS.first().defaultAmount) }
-    var validityDays by remember { mutableStateOf(BILL_PRESETS.first().defaultValidityDays) }
-    var paymentMethod by remember { mutableStateOf("Cash") }
-    var refId by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Paid") }
-    var errorText by remember { mutableStateOf<String?>(null) }
+    // STRICTLY registered subscribers from the `customers` collection ONLY.
+    // Excludes `partial_leads`, `bookings`, and any unverified leads completely.
+    val customerOptions = remember(customerEntries) {
+        val map = LinkedHashMap<String, CustomerPickOption>()
+        customerEntries
+            .filter { it.collection == "customers" }
+            .forEach { e ->
+                val cleanName = e.name.trim()
+                val key = (e.userId.ifBlank { e.mobile.ifBlank { e.id } }).lowercase(Locale.ROOT)
+                if (cleanName.isNotBlank() && !map.containsKey(key)) {
+                    map[key] = CustomerPickOption(
+                        displayName = cleanName,
+                        mobile = e.mobile,
+                        userId = e.userId.ifBlank { e.id },
+                        address = listOf(e.fullAddress, e.area)
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString(", ")
+                    )
+                }
+            }
+        map.values.sortedBy { it.displayName.lowercase(Locale.ROOT) }
+    }
+
+    val initialPlan = remember(editingBill, activePlans) {
+        if (editingBill != null) {
+            activePlans.firstOrNull {
+                it.name.equals(editingBill.planType, ignoreCase = true) ||
+                    (it.validityDays == editingBill.validityDays &&
+                        editingBill.speedOrValidity.contains(it.speed, ignoreCase = true))
+            }
+        } else {
+            activePlans.firstOrNull()
+        }
+    }
+
+    val initialActivationIso = remember(editingBill) {
+        if (editingBill != null && editingBill.serviceStartDate.isNotBlank()) {
+            BroadbandPlanCatalog.toIsoDate(editingBill.serviceStartDate, fallbackToday = true)
+        } else {
+            BroadbandPlanCatalog.todayIsoDate()
+        }
+    }
+
+    val initialValidityDaysInt = remember(editingBill, initialPlan) {
+        when {
+            editingBill != null && editingBill.validityDays > 0 -> editingBill.validityDays
+            editingBill != null -> editingBill.inferValidityDays().takeIf { it > 0 } ?: 0
+            else -> initialPlan?.validityDays ?: 30
+        }
+    }
+
+    val initialExpiryIso = remember(editingBill, initialActivationIso, initialValidityDaysInt) {
+        when {
+            editingBill != null && editingBill.serviceEndDate.isNotBlank() ->
+                BroadbandPlanCatalog.toIsoDate(editingBill.serviceEndDate, fallbackToday = false)
+            initialValidityDaysInt > 0 ->
+                BroadbandPlanCatalog.calculateExpiryDate(initialActivationIso, initialValidityDaysInt)
+            else -> ""
+        }
+    }
+
+    var customerDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
+    var planDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
+    var modeDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
+
+    var selectedPlan by remember(editingBill?.id, activePlans) { mutableStateOf(initialPlan) }
+    var selectedPreset by remember(editingBill?.id) {
+        mutableStateOf(
+            when {
+                editingBill == null -> "Broadband Plan"
+                initialPlan != null -> "Broadband Plan"
+                editingBill.billCategory.isNotBlank() && BILL_PRESETS.any { it.label == editingBill.billCategory } -> editingBill.billCategory
+                else -> "Custom Item"
+            }
+        )
+    }
+
+    var customerName by remember(editingBill?.id) { mutableStateOf(editingBill?.customerName ?: "") }
+    var mobileNumber by remember(editingBill?.id) { mutableStateOf(editingBill?.mobileNumber ?: "") }
+    var userId by remember(editingBill?.id) { mutableStateOf(editingBill?.userId ?: "") }
+    var address by remember(editingBill?.id) { mutableStateOf(editingBill?.customerAddress ?: "") }
+    var itemTitle by remember(editingBill?.id) {
+        mutableStateOf(editingBill?.planType ?: initialPlan?.name ?: "")
+    }
+    var customDescription by remember(editingBill?.id) { mutableStateOf(editingBill?.description ?: "") }
+    var amount by remember(editingBill?.id) {
+        mutableStateOf(
+            editingBill?.let {
+                if (it.amount % 1.0 == 0.0) it.amount.toLong().toString() else it.amount.toString()
+            } ?: initialPlan?.amount?.toLong()?.toString() ?: ""
+        )
+    }
+    var validityDays by remember(editingBill?.id) {
+        mutableStateOf(initialValidityDaysInt.toString())
+    }
+    var speedLabel by remember(editingBill?.id) {
+        mutableStateOf(
+            initialPlan?.speed ?: editingBill?.speedOrValidity?.substringBefore("•")?.trim().orEmpty()
+        )
+    }
+    var activationDateIso by remember(editingBill?.id) { mutableStateOf(initialActivationIso) }
+    var expiryDateIso by remember(editingBill?.id) { mutableStateOf(initialExpiryIso) }
+
+    var paymentMethod by remember(editingBill?.id) {
+        mutableStateOf(
+            editingBill?.paymentMethod?.takeIf { pm ->
+                BroadbandPlanCatalog.PAYMENT_MODES.any { it.equals(pm, ignoreCase = true) }
+            }?.let { pm ->
+                BroadbandPlanCatalog.PAYMENT_MODES.first { it.equals(pm, ignoreCase = true) }
+            } ?: BroadbandPlanCatalog.PAYMENT_MODES.first()
+        )
+    }
+    var refId by remember(editingBill?.id) { mutableStateOf(editingBill?.utrId ?: "") }
+    var status by remember(editingBill?.id) {
+        mutableStateOf(
+            if (editingBill?.isPaid == false && editingBill.status.equals("Pending", ignoreCase = true)) {
+                "Pending"
+            } else {
+                "Paid"
+            }
+        )
+    }
+    var errorText by remember(editingBill?.id) { mutableStateOf<String?>(null) }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSaving) onDismiss() },
         title = {
-            BackHandler { onDismiss() }
+            BackHandler(enabled = !isSaving) { onDismiss() }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TopLeftBackButton(
-                    onClick = onDismiss,
+                    onClick = { if (!isSaving) onDismiss() },
                     testTag = "custom_bill_back_button"
                 )
                 Row(
@@ -113,20 +246,24 @@ fun CreateCustomBillDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        imageVector = if (isEditMode) Icons.Default.Edit else Icons.AutoMirrored.Filled.ReceiptLong,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = Color(0xFF0D9488)
                     )
                     Column {
                         Text(
-                            text = "Create Extra / Custom Bill",
+                            text = if (isEditMode) "Edit Manual / Extra Bill" else "Extra Bill (A4 PDF Only)",
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
                         Text(
-                            text = "OneClickAdmin_Sync Exclusive • Syncs to Customer View Bill",
+                            text = if (isEditMode) {
+                                "Invoice: ${editingBill?.displayInvoiceNo} • Updates Firestore & PDF"
+                            } else {
+                                "Saved to extra_bills • Excluded from Collection Totals"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            color = Color(0xFF0D9488)
                         )
                     }
                 }
@@ -139,10 +276,29 @@ fun CreateCustomBillDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = Color(0xFF0D9488).copy(alpha = 0.1f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isEditMode) {
+                            "Edit details below. Saving updates Firestore (${editingBill?.collection}) and regenerates the A4 PDF receipt with Activation & Expiry Dates."
+                        } else {
+                            "Non-Collection Bill: Generates A4 PDF invoice & saves in Firestore extra_bills (isExtraBill: true, excludeFromCollection: true). Today & Month Collections are NOT affected."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF0F766E),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+
+                // Registered Users Only Customer Picker (`customers` collection strictly; leads excluded)
                 if (customerOptions.isNotEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
-                            onClick = { customerDropdownExpanded = true },
+                            onClick = { if (!isSaving) customerDropdownExpanded = true },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -150,18 +306,22 @@ fun CreateCustomBillDialog(
                                 .testTag("custom_bill_customer_picker")
                         ) {
                             Text(
-                                text = if (customerName.isNotBlank()) "Selected: $customerName" else "Pick Existing Customer (${customerOptions.size})",
+                                text = if (customerName.isNotBlank()) {
+                                    "Registered: $customerName"
+                                } else {
+                                    "Pick Registered Customer (${customerOptions.size})"
+                                },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = "Pick Registered Customer")
                         }
                         DropdownMenu(
                             expanded = customerDropdownExpanded,
                             onDismissRequest = { customerDropdownExpanded = false }
                         ) {
-                            customerOptions.take(30).forEach { opt ->
+                            customerOptions.take(50).forEach { opt ->
                                 DropdownMenuItem(
                                     text = {
                                         Column {
@@ -186,13 +346,20 @@ fun CreateCustomBillDialog(
                             }
                         }
                     }
+                } else {
+                    Text(
+                        text = "No registered customers found in 'customers' (partial & unverified leads excluded).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 OutlinedTextField(
                     value = customerName,
                     onValueChange = { customerName = it; errorText = null },
-                    label = { Text("Customer Name *") },
+                    label = { Text("Name *") },
                     singleLine = true,
+                    enabled = !isSaving,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("custom_bill_name")
@@ -203,40 +370,213 @@ fun CreateCustomBillDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedTextField(
-                        value = mobileNumber,
-                        onValueChange = { mobileNumber = it; errorText = null },
-                        label = { Text("Mobile *") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_bill_mobile")
-                    )
-                    OutlinedTextField(
                         value = userId,
                         onValueChange = { userId = it },
                         label = { Text("User ID") },
                         placeholder = { Text("Enter User ID") },
                         singleLine = true,
+                        enabled = !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("custom_bill_user_id")
+                    )
+                    OutlinedTextField(
+                        value = mobileNumber,
+                        onValueChange = { mobileNumber = it; errorText = null },
+                        label = { Text("Mobile *") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        singleLine = true,
+                        enabled = !isSaving,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("custom_bill_mobile")
                     )
                 }
 
                 OutlinedTextField(
                     value = address,
                     onValueChange = { address = it },
-                    label = { Text("Full Address (421306)") },
+                    label = { Text("Address") },
                     singleLine = false,
                     maxLines = 2,
+                    enabled = !isSaving,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("custom_bill_address")
                 )
 
+                // Broadband Plan Dropdown (all 20 plans: 50/100/200/300/500 Mbps x 30/180/365/730 days)
                 Text(
-                    text = "Bill Item Preset",
+                    text = "Broadband Plan (${activePlans.size} Plans)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { if (!isSaving) planDropdownExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("custom_bill_plan_dropdown")
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedPlan?.name ?: "Select a Broadband Plan",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = selectedPlan?.let {
+                                    "${it.speed} • ${it.validityDays} Days • ₹${it.amount.toInt()}"
+                                } ?: "Tap to pick from all 20 active plans",
+                                fontSize = 10.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Broadband Plan")
+                    }
+                    DropdownMenu(
+                        expanded = planDropdownExpanded,
+                        onDismissRequest = { planDropdownExpanded = false }
+                    ) {
+                        activePlans.forEach { plan ->
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = plan.name,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${plan.speed} • ${plan.validityDays} Days • ₹${plan.amount.toInt()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    selectedPlan = plan
+                                    selectedPreset = "Broadband Plan"
+                                    itemTitle = plan.name
+                                    amount = plan.amount.toLong().toString()
+                                    validityDays = plan.validityDays.toString()
+                                    speedLabel = plan.speed
+                                    expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(
+                                        activationDateIso,
+                                        plan.validityDays
+                                    )
+                                    errorText = null
+                                    planDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                // Activation Date Picker + Auto-Calculated Expiry Date
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Activation Date *",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (!isSaving) {
+                                    openIsoDatePicker(context, activationDateIso) { picked ->
+                                        activationDateIso = picked
+                                        val days = validityDays.toIntOrNull() ?: 0
+                                        if (days > 0) {
+                                            expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(picked, days)
+                                        }
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("custom_bill_activation_date_picker")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Pick Activation Date",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = BroadbandPlanCatalog.formatDisplayDate(activationDateIso),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Expiry Date (Auto)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (!isSaving) {
+                                    openIsoDatePicker(
+                                        context,
+                                        expiryDateIso.ifBlank { activationDateIso }
+                                    ) { picked ->
+                                        expiryDateIso = picked
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("custom_bill_expiry_date_picker")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = "Pick Expiry Date",
+                                modifier = Modifier.size(16.dp),
+                                tint = Color(0xFF0D9488)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (expiryDateIso.isNotBlank()) {
+                                    BroadbandPlanCatalog.formatDisplayDate(expiryDateIso)
+                                } else {
+                                    "One-Time"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F766E),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Text(
+                    text = "Or Quick Item Preset",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -248,11 +588,44 @@ fun CreateCustomBillDialog(
                         FilterChip(
                             selected = selectedPreset == preset.label,
                             onClick = {
-                                selectedPreset = preset.label
-                                itemTitle = if (preset.label == "Custom Item") "" else preset.label
-                                if (preset.defaultAmount.isNotBlank()) amount = preset.defaultAmount
-                                validityDays = preset.defaultValidityDays
-                                errorText = null
+                                if (!isSaving) {
+                                    selectedPreset = preset.label
+                                    when (preset.label) {
+                                        "Broadband Plan" -> {
+                                            val p = selectedPlan ?: activePlans.firstOrNull()
+                                            selectedPlan = p
+                                            p?.let {
+                                                itemTitle = it.name
+                                                amount = it.amount.toLong().toString()
+                                                validityDays = it.validityDays.toString()
+                                                speedLabel = it.speed
+                                                expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(
+                                                    activationDateIso,
+                                                    it.validityDays
+                                                )
+                                            }
+                                        }
+                                        "Custom Item" -> {
+                                            selectedPlan = null
+                                            itemTitle = ""
+                                            validityDays = "0"
+                                            speedLabel = ""
+                                            expiryDateIso = ""
+                                        }
+                                        else -> {
+                                            selectedPlan = null
+                                            itemTitle = preset.label
+                                            if (preset.defaultAmount.isNotBlank()) amount = preset.defaultAmount
+                                            validityDays = preset.defaultValidityDays
+                                            speedLabel = ""
+                                            val d = preset.defaultValidityDays.toIntOrNull() ?: 0
+                                            expiryDateIso = if (d > 0) {
+                                                BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, d)
+                                            } else ""
+                                        }
+                                    }
+                                    errorText = null
+                                }
                             },
                             label = { Text(preset.label, fontSize = 11.sp, maxLines = 1) }
                         )
@@ -262,9 +635,10 @@ fun CreateCustomBillDialog(
                 OutlinedTextField(
                     value = itemTitle,
                     onValueChange = { itemTitle = it; errorText = null },
-                    label = { Text("Item / Service Name *") },
-                    placeholder = { Text("e.g. Dual Band ONT Router") },
+                    label = { Text("Plan / Item Name *") },
+                    placeholder = { Text("e.g. 100 Mbps Unlimited Fiber") },
                     singleLine = true,
+                    enabled = !isSaving,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("custom_bill_item")
@@ -273,9 +647,10 @@ fun CreateCustomBillDialog(
                 OutlinedTextField(
                     value = customDescription,
                     onValueChange = { customDescription = it },
-                    label = { Text("Extra Description / Speed Detail") },
+                    label = { Text("Extra Description / Note") },
                     placeholder = { Text("Optional notes shown on PDF bill") },
                     maxLines = 2,
+                    enabled = !isSaving,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -289,39 +664,70 @@ fun CreateCustomBillDialog(
                         label = { Text("Amount (₹) *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
+                        enabled = !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("custom_bill_amount")
                     )
                     OutlinedTextField(
                         value = validityDays,
-                        onValueChange = { validityDays = it },
+                        onValueChange = { raw ->
+                            val clean = raw.filter { it.isDigit() }
+                            validityDays = clean
+                            val days = clean.toIntOrNull() ?: 0
+                            expiryDateIso = if (days > 0) {
+                                BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, days)
+                            } else {
+                                ""
+                            }
+                        },
                         label = { Text("Validity Days") },
                         placeholder = { Text("0 = One-Time") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
+                        enabled = !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("custom_bill_validity")
                     )
                 }
 
+                // Payment Mode Dropdown (UPI, Cash, NetBanking, Debit Card, Credit Card)
                 Text(
-                    text = "Payment Mode",
+                    text = "Payment Mode *",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf("Cash", "UPI", "PayU").forEach { mode ->
-                        FilterChip(
-                            selected = paymentMethod == mode,
-                            onClick = { paymentMethod = mode },
-                            label = { Text(mode, fontSize = 12.sp, maxLines = 1) },
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { if (!isSaving) modeDropdownExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("custom_bill_payment_mode_dropdown")
+                    ) {
+                        Text(
+                            text = paymentMethod,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f)
                         )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Payment Mode")
+                    }
+                    DropdownMenu(
+                        expanded = modeDropdownExpanded,
+                        onDismissRequest = { modeDropdownExpanded = false }
+                    ) {
+                        BroadbandPlanCatalog.PAYMENT_MODES.forEach { mode ->
+                            DropdownMenuItem(
+                                text = { Text(mode, fontWeight = FontWeight.Medium) },
+                                onClick = {
+                                    paymentMethod = mode
+                                    modeDropdownExpanded = false
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -329,8 +735,9 @@ fun CreateCustomBillDialog(
                     value = refId,
                     onValueChange = { refId = it },
                     label = { Text("Bank UTR / Ref No. (Optional)") },
-                    placeholder = { Text("Enter UTR / Cash Ref (auto if blank)") },
+                    placeholder = { Text("Auto-generated if left blank") },
                     singleLine = true,
+                    enabled = !isSaving,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("custom_bill_utr_input")
@@ -349,7 +756,7 @@ fun CreateCustomBillDialog(
                     listOf("Paid", "Pending").forEach { st ->
                         FilterChip(
                             selected = status == st,
-                            onClick = { status = st },
+                            onClick = { if (!isSaving) status = st },
                             label = { Text(st, fontSize = 12.sp) }
                         )
                     }
@@ -373,14 +780,15 @@ fun CreateCustomBillDialog(
         },
         confirmButton = {
             Button(
+                enabled = !isSaving,
                 onClick = {
                     val parsedAmount = amount.toDoubleOrNull()
                     if (customerName.isBlank() || mobileNumber.isBlank()) {
-                        errorText = "Customer Name and Mobile are required."
+                        errorText = "Name and Mobile are required."
                         return@Button
                     }
                     if (itemTitle.isBlank()) {
-                        errorText = "Please enter an item or service description."
+                        errorText = "Please select a Broadband Plan or enter an item name."
                         return@Button
                     }
                     if (parsedAmount == null || parsedAmount <= 0.0) {
@@ -388,37 +796,100 @@ fun CreateCustomBillDialog(
                         return@Button
                     }
                     val vDays = validityDays.toIntOrNull() ?: 0
-                    val invoiceNo = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
-                    val newBill = TransactionItem(
-                        collection = "payments",
-                        customerName = customerName.trim(),
-                        mobileNumber = mobileNumber.trim(),
-                        userId = userId.trim().ifEmpty { "OC-${(10000..99999).random()}" },
-                        customerAddress = address.trim(),
-                        planType = itemTitle.trim(),
-                        description = customDescription.trim(),
-                        validityDays = vDays,
-                        speedOrValidity = if (vDays > 0) "$vDays Days Validity" else "One-Time Charge",
-                        amount = parsedAmount,
-                        paymentMethod = paymentMethod,
-                        utrId = refId.trim(),
-                        invoiceNo = invoiceNo,
-                        timestamp = Timestamp.now(),
-                        status = status,
-                        operatorId = "oneclicknet",
-                        billCategory = selectedPreset,
-                        isCustomBill = true,
-                        source = "AdminSync"
-                    )
-                    onCreateBill(newBill)
+                    val computedExpiry = when {
+                        expiryDateIso.isNotBlank() -> expiryDateIso
+                        vDays > 0 -> BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, vDays)
+                        else -> ""
+                    }
+                    val computedSpeedOrValidity = when {
+                        speedLabel.isNotBlank() && vDays > 0 -> "$speedLabel • $vDays Days"
+                        vDays > 0 -> "$vDays Days Validity"
+                        speedLabel.isNotBlank() -> speedLabel
+                        else -> "One-Time Charge"
+                    }
+                    val resultingBill = if (editingBill != null) {
+                        editingBill.copy(
+                            customerName = customerName.trim(),
+                            mobileNumber = mobileNumber.trim(),
+                            userId = userId.trim().ifEmpty { editingBill.userId },
+                            customerAddress = address.trim(),
+                            planType = itemTitle.trim(),
+                            description = customDescription.trim(),
+                            validityDays = vDays,
+                            speedOrValidity = computedSpeedOrValidity,
+                            amount = parsedAmount,
+                            paymentMethod = paymentMethod,
+                            gateway = paymentMethod,
+                            utrId = refId.trim(),
+                            status = status,
+                            paymentStatus = status,
+                            billCategory = if (selectedPreset == "Broadband Plan") "Extra Bill (Plan)" else selectedPreset,
+                            serviceStartDate = activationDateIso,
+                            serviceEndDate = computedExpiry,
+                            isCustomBill = true
+                        )
+                    } else {
+                        val invoiceNo = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
+                        TransactionItem(
+                            collection = "extra_bills",
+                            customerName = customerName.trim(),
+                            mobileNumber = mobileNumber.trim(),
+                            userId = userId.trim().ifEmpty { "OC-${(10000..99999).random()}" },
+                            customerAddress = address.trim(),
+                            planType = itemTitle.trim(),
+                            description = customDescription.trim(),
+                            validityDays = vDays,
+                            speedOrValidity = computedSpeedOrValidity,
+                            amount = parsedAmount,
+                            paymentMethod = paymentMethod,
+                            gateway = paymentMethod,
+                            utrId = refId.trim(),
+                            invoiceNo = invoiceNo,
+                            timestamp = Timestamp.now(),
+                            status = status,
+                            paymentStatus = status,
+                            operatorId = "oneclicknet",
+                            billCategory = if (selectedPreset == "Broadband Plan") "Extra Bill (Plan)" else selectedPreset,
+                            isCustomBill = true,
+                            isExtraBill = true,
+                            excludeFromCollection = true,
+                            source = "AdminSync",
+                            serviceStartDate = activationDateIso,
+                            serviceEndDate = computedExpiry
+                        )
+                    }
+                    onCreateBill(resultingBill)
                 },
-                modifier = Modifier.testTag("submit_custom_bill_button")
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF0D9488),
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("submit_custom_bill_button")
             ) {
-                Text("Generate Bill & PDF", fontWeight = FontWeight.Bold)
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Saving...")
+                } else {
+                    Text(
+                        text = if (isEditMode) "Save & Regenerate PDF" else "Generate Extra Bill PDF",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                enabled = !isSaving,
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
                 Text("Cancel")
             }
         }
