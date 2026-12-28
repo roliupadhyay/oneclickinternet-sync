@@ -40,6 +40,7 @@ data class UnifiedCustomerEntry(
     val pppoeUsername: String = "",
     val pppoePassword: String = "",
     val pppoeServiceName: String = "",
+    val onuMac: String = "",
     val documents: List<CustomerDocumentItem> = emptyList()
 ) {
     val isFiberApp: Boolean

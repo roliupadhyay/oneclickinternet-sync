@@ -16,6 +16,8 @@ import com.oneclick.adminsync.data.model.CustomerLogItem
 import com.oneclick.adminsync.data.model.GatewayModesState
 import com.oneclick.adminsync.data.model.NoticeConstants
 import com.oneclick.adminsync.data.model.NoticeType
+import com.oneclick.adminsync.data.model.OltOnuItem
+import com.oneclick.adminsync.data.model.OltOnuResponse
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
@@ -61,6 +63,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -510,6 +513,7 @@ class OneClickRepository(context: Context) {
             pppoeUsername = extractString(data, "pppoeUsername", "pppoe_username", "pppoeUser"),
             pppoePassword = extractString(data, "pppoePassword", "pppoe_password", "pppoePass"),
             pppoeServiceName = extractString(data, "pppoeServiceName", "pppoe_service_name", "serviceName"),
+            onuMac = extractString(data, "onuMac", "onu_mac", "macAddress", "mac"),
             documents = embeddedDocs
         )
     }
@@ -4874,6 +4878,130 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "Failed to finalize gateway test attempt", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Fetches the live ONU list from the local OLT monitor endpoint:
+     * GET http://45.195.129.231:8000/api/onus
+     */
+    suspend fun fetchOltOnus(): Result<OltOnuResponse> = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url("http://45.195.129.231:8000/api/onus")
+                .get()
+                .header("Accept", "application/json")
+                .header("Cache-Control", "no-cache")
+                .build()
+
+            notifyHttpClient.newCall(request).execute().use { resp ->
+                val rawBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException("OLT API HTTP ${resp.code}: ${rawBody.take(160).ifBlank { resp.message }}")
+                    )
+                }
+                val root = JSONObject(rawBody)
+                val total = root.optInt("total", 0)
+                val lastUpdated = root.optString("lastUpdated", "").let {
+                    if (it.equals("null", ignoreCase = true)) "" else it.trim()
+                }
+                val array = root.optJSONArray("data") ?: JSONArray()
+                val items = buildList(array.length()) {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val olt = obj.optString("olt", "").let { if (it.equals("null", ignoreCase = true)) "" else it.trim() }
+                        val onuId = obj.opt("onuId")?.let { raw ->
+                            if (raw == JSONObject.NULL) "" else raw.toString().trim()
+                        }.orEmpty()
+                        val status = obj.optString("status", "").let { if (it.equals("null", ignoreCase = true)) "" else it.trim() }
+                        val mac = obj.optString("mac", "").let { if (it.equals("null", ignoreCase = true)) "" else it.trim() }
+                        val description = obj.optString("description", "N/A").let {
+                            val trimmed = it.trim()
+                            if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) "N/A" else trimmed
+                        }
+                        val rxRawAny = obj.opt("rxPower")
+                        val rxRawStr = when {
+                            rxRawAny == null || rxRawAny == JSONObject.NULL -> ""
+                            else -> rxRawAny.toString().trim().let {
+                                if (it.equals("null", ignoreCase = true)) "" else it
+                            }
+                        }
+                        val rxNumeric = when (rxRawAny) {
+                            is Number -> rxRawAny.toDouble().takeIf { it.isFinite() }
+                            else -> Regex("-?\\d+(?:\\.\\d+)?").find(rxRawStr)?.value?.toDoubleOrNull()
+                        }
+                        add(
+                            OltOnuItem(
+                                olt = olt,
+                                onuId = onuId,
+                                status = status,
+                                mac = mac,
+                                description = description,
+                                rxPowerRaw = rxRawStr,
+                                rxPowerDbm = rxNumeric
+                            )
+                        )
+                    }
+                }
+                Result.success(
+                    OltOnuResponse(
+                        total = if (total > 0) total else items.size,
+                        lastUpdated = lastUpdated,
+                        data = items
+                    )
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "fetchOltOnus failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Links an ONU MAC address into the selected registered customer's `onuMac` field
+     * inside Firestore `(default)` DB `customers` collection.
+     */
+    suspend fun linkOnuMacToCustomer(
+        customer: UnifiedCustomerEntry,
+        mac: String,
+        onu: OltOnuItem? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cleanMac = mac.trim()
+            if (cleanMac.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("ONU MAC address is empty."))
+            }
+            val docId = customer.id.trim().ifBlank { customer.userId.trim() }
+            if (docId.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Customer document ID is missing."))
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "onuMac" to cleanMac,
+                "onu_mac" to cleanMac,
+                "macUpdatedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "admin"
+            )
+            if (onu != null) {
+                if (onu.olt.isNotBlank()) payload["oltPort"] = onu.olt
+                if (onu.onuId.isNotBlank()) payload["onuId"] = onu.onuId
+            }
+
+            db.collection("customers")
+                .document(docId)
+                .set(payload, SetOptions.merge())
+                .await()
+
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "linkOnuMacToCustomer failed for ${customer.id}", e)
             Result.failure(e)
         }
     }

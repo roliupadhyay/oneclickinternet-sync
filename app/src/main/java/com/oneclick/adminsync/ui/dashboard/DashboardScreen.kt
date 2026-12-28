@@ -49,6 +49,8 @@ import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerActivityItem
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
 import com.oneclick.adminsync.data.model.CustomerLogItem
+import com.oneclick.adminsync.data.model.OltOnuItem
+import com.oneclick.adminsync.data.model.OltOnuResponse
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
@@ -183,6 +185,15 @@ fun DashboardScreen(
     var showCreateCustomerDialog by remember { mutableStateOf(false) }
     var isCreatingCustomer by remember { mutableStateOf(false) }
     var availablePlans by remember { mutableStateOf<List<BroadbandPlanOption>>(BroadbandPlanCatalog.DEFAULT_PLANS) }
+    var oltOnuResponse by remember { mutableStateOf<OltOnuResponse?>(null) }
+    var isLoadingOltOnus by remember { mutableStateOf(false) }
+    var oltOnuError by remember { mutableStateOf<String?>(null) }
+    var oltSearchQuery by remember { mutableStateOf("") }
+    var oltSelectedFilter by remember { mutableStateOf("All") }
+    var oltSelectedPort by remember { mutableStateOf("All") }
+    var linkMacTargetOnu by remember { mutableStateOf<OltOnuItem?>(null) }
+    var isSavingOnuMac by remember { mutableStateOf(false) }
+    var linkMacError by remember { mutableStateOf<String?>(null) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
@@ -248,9 +259,35 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster") {
+        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster" || initialTab == "olt_monitor") {
             activeSection = initialTab
             onTabHandled()
+        }
+    }
+
+    val refreshOltOnus: () -> Unit = {
+        if (!isLoadingOltOnus) {
+            isLoadingOltOnus = true
+            oltOnuError = null
+            scope.launch {
+                val res = repository.fetchOltOnus()
+                isLoadingOltOnus = false
+                res.fold(
+                    onSuccess = { data ->
+                        oltOnuResponse = data
+                        oltOnuError = null
+                    },
+                    onFailure = { err ->
+                        oltOnuError = err.localizedMessage ?: "Failed to fetch live ONUs from OLT API."
+                    }
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(activeSection) {
+        if (activeSection == "olt_monitor") {
+            refreshOltOnus()
         }
     }
 
@@ -1565,6 +1602,11 @@ fun DashboardScreen(
                         "+1 Month FREE Approval Counter • referrals",
                         "referrals_back_button"
                     )
+                    "olt_monitor" -> Triple(
+                        "📡 Live OLT Monitor",
+                        "ONUs, Rx Optical Power & MAC Linking",
+                        "olt_monitor_back_button"
+                    )
                     else -> Triple("Home", null, "section_back_button")
                 }
                 SubSectionBackHeader(
@@ -1957,6 +1999,7 @@ fun DashboardScreen(
                         onOpenExtraBill = { showCustomBillDialog = true },
                         onOpenCustomers = { activeSection = "customers" },
                         onOpenCreateCustomer = { showCreateCustomerDialog = true },
+                        onOpenOltMonitor = { activeSection = "olt_monitor" },
                         onOpenRequests = { activeSection = "requests" },
                         onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },
@@ -2499,6 +2542,25 @@ fun DashboardScreen(
                     onFilterChange = { referralFilter = it },
                     onRequestApprove = { ref -> approveReferralTarget = ref },
                     onRequestReject = { ref -> rejectReferralTarget = ref }
+                )
+            } else if (activeSection == "olt_monitor") {
+                val registeredCustomers = customerEntries.filter { it.collection == "customers" }
+                liveOltMonitorItems(
+                    response = oltOnuResponse,
+                    isLoading = isLoadingOltOnus,
+                    errorMessage = oltOnuError,
+                    searchQuery = oltSearchQuery,
+                    selectedFilter = oltSelectedFilter,
+                    selectedOltPort = oltSelectedPort,
+                    registeredCustomers = registeredCustomers,
+                    onSearchQueryChange = { oltSearchQuery = it },
+                    onSelectFilter = { oltSelectedFilter = it },
+                    onSelectOltPort = { oltSelectedPort = it },
+                    onRefresh = { refreshOltOnus() },
+                    onLinkCustomerClick = { onu ->
+                        linkMacError = null
+                        linkMacTargetOnu = onu
+                    }
                 )
             } else {
             // Compact Payments Action Row (Create Extra Bill + Add UTR)
@@ -3242,6 +3304,51 @@ fun DashboardScreen(
                             ).show()
                         }
                     )
+                }
+            }
+        )
+    }
+
+    linkMacTargetOnu?.let { targetOnu ->
+        val registeredCustomers = remember(customerEntries) {
+            customerEntries.filter { it.collection == "customers" }
+        }
+        LinkCustomerMacDialog(
+            onu = targetOnu,
+            registeredCustomers = registeredCustomers,
+            isSaving = isSavingOnuMac,
+            errorText = linkMacError,
+            onDismiss = {
+                if (!isSavingOnuMac) {
+                    linkMacTargetOnu = null
+                    linkMacError = null
+                }
+            },
+            onConfirmLink = { customer ->
+                if (!isSavingOnuMac) {
+                    isSavingOnuMac = true
+                    linkMacError = null
+                    scope.launch {
+                        val res = repository.linkOnuMacToCustomer(
+                            customer = customer,
+                            mac = targetOnu.mac,
+                            onu = targetOnu
+                        )
+                        isSavingOnuMac = false
+                        res.fold(
+                            onSuccess = {
+                                linkMacTargetOnu = null
+                                Toast.makeText(
+                                    context,
+                                    "✅ Linked ${targetOnu.mac} to ${customer.name} (onuMac saved)!",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                linkMacError = err.localizedMessage ?: "Failed to save onuMac in Firestore."
+                            }
+                        )
+                    }
                 }
             }
         )
