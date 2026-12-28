@@ -4971,13 +4971,11 @@ class OneClickRepository(context: Context) {
     }
 
     /**
-     * Real-time listener reading directly from Firestore `(default)` DB collection `olt_onus`
-     * with zero OLT or VPS IP exposure. Does not filter via orderBy so docs without timestamp fields
-     * are still streamed reliably.
+     * Real-time listener reading ALL documents directly from Firestore `(default)` DB collection
+     * `olt_onus` with zero `.limit()` cap and zero OLT or VPS IP exposure.
      */
     fun observeOltOnus(): Flow<Result<OltOnuResponse>> = callbackFlow {
         val registration = db.collection("olt_onus")
-            .limit(1000L)
             .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.w("OneClickRepo", "observeOltOnus error: ${error.message}")
@@ -4992,12 +4990,12 @@ class OneClickRepository(context: Context) {
     }
 
     /**
-     * Manual refresh fetching latest `olt_onus` snapshot directly from Firestore `(default)` DB.
+     * Manual refresh fetching ALL `olt_onus` documents directly from Firestore `(default)` DB
+     * with no `.limit()` cap.
      */
     suspend fun fetchOltOnusFromFirestore(): Result<OltOnuResponse> = withContext(Dispatchers.IO) {
         try {
             val snap = db.collection("olt_onus")
-                .limit(1000L)
                 .get()
                 .await()
             Result.success(buildOltOnuResponse(snap.documents))

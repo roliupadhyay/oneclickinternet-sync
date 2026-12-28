@@ -14,17 +14,20 @@ data class OltOnuItem(
     val rxPowerDbm: Double? = null,
     val updatedAt: String = ""
 ) {
+    /**
+     * Online strictly when status.trim().equals("Online", ignoreCase = true).
+     */
     val isOnline: Boolean
-        get() {
-            val s = status.trim().lowercase(Locale.ROOT)
-            return s == "online" || s == "up" || s == "active" || s == "working"
-        }
+        get() = status.trim().equals("Online", ignoreCase = true)
 
+    /**
+     * Offline whenever status is not "Online".
+     */
     val isOffline: Boolean
         get() = !isOnline
 
     /**
-     * Low Signal alert when Rx Power is numerically worse than -25.0 dBm (e.g. -25.1, -28.4).
+     * Low Signal alert when Rx Power numeric value is worse (less) than -25.0 dBm (e.g. -26.5).
      */
     val isLowSignal: Boolean
         get() = rxPowerDbm != null && rxPowerDbm < -25.0
@@ -53,10 +56,11 @@ data class OltOnuItem(
     fun matchesPortQuery(queryOrChip: String): Boolean {
         val target = queryOrChip.trim().lowercase(Locale.ROOT)
         if (target.isBlank() || target == "all") return true
-        return olt.lowercase(Locale.ROOT).contains(target) ||
-            ponPort.lowercase(Locale.ROOT).contains(target) ||
-            portLabel.lowercase(Locale.ROOT).contains(target) ||
-            onuId.lowercase(Locale.ROOT).contains(target)
+        val compactTarget = target.replace("-", "").replace(" ", "")
+        val fields = listOf(olt, ponPort, portLabel, onuId).map { it.lowercase(Locale.ROOT) }
+        return fields.any { f ->
+            f.contains(target) || f.replace("-", "").replace(" ", "").contains(compactTarget)
+        }
     }
 
     val uniqueKey: String
@@ -74,7 +78,7 @@ data class OltOnuResponse(
     val data: List<OltOnuItem> = emptyList()
 ) {
     val resolvedTotal: Int
-        get() = if (total > 0 || data.isEmpty()) total else data.size
+        get() = data.size
 
     val onlineCount: Int
         get() = data.count { it.isOnline }

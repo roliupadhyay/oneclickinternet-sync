@@ -89,10 +89,7 @@ fun LazyListScope.liveOltMonitorItems(
         } else {
             onu.description.lowercase(Locale.ROOT).contains(q) ||
                 onu.mac.lowercase(Locale.ROOT).contains(q) ||
-                onu.olt.lowercase(Locale.ROOT).contains(q) ||
-                onu.ponPort.lowercase(Locale.ROOT).contains(q) ||
-                onu.portLabel.lowercase(Locale.ROOT).contains(q) ||
-                onu.onuId.lowercase(Locale.ROOT).contains(q) ||
+                onu.matchesPortQuery(q) ||
                 onu.status.lowercase(Locale.ROOT).contains(q) ||
                 (linkedCust?.name?.lowercase(Locale.ROOT)?.contains(q) == true) ||
                 (linkedCust?.userId?.lowercase(Locale.ROOT)?.contains(q) == true)
@@ -479,12 +476,34 @@ fun LazyListScope.liveOltMonitorItems(
         }
     } else {
         item(key = "olt_results_count_row") {
-            Text(
-                text = "Showing ${filteredOnus.size} of ${allOnus.size} ONUs",
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Showing ${filteredOnus.size} of ${allOnus.size} ONUs",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (selectedFilter != "All" || selectedOltPort != "All" || searchQuery.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            onSearchQueryChange("")
+                            onSelectFilter("All")
+                            onSelectOltPort("All")
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text(
+                            text = "Show All ONUs",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
         }
         items(
             items = filteredOnus,

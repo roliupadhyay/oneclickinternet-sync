@@ -286,8 +286,13 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(activeSection) {
-        if (activeSection == "olt_monitor" && oltOnuResponse == null) {
-            refreshOltOnus()
+        if (activeSection == "olt_monitor") {
+            oltSearchQuery = ""
+            oltSelectedFilter = "All"
+            oltSelectedPort = "All"
+            if (oltOnuResponse == null) {
+                refreshOltOnus()
+            }
         }
     }
 
