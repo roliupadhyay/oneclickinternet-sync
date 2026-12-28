@@ -74,6 +74,7 @@ fun CustomerProfileScreen(
     var isUploadingDoc by remember { mutableStateOf(false) }
     var docUploadStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var deletingDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showOntProvisionDialog by remember { mutableStateOf(false) }
 
     val entryUidLower = remember(entry.userId) { entry.userId.trim().lowercase(Locale.ROOT) }
     val entryMobile10 = remember(entry.mobile) { entry.safePhoneDigits.takeLast(10) }
@@ -398,6 +399,83 @@ fun CustomerProfileScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Maps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
+                        }
+                    }
+                }
+            }
+
+            // 1B. ONT Optical Power & Router Auto-Provisioning Card (No VLAN)
+            item(key = "profile_ont_provisioning") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OntOpticalPowerSummaryStrip(
+                            entry = entry,
+                            modifier = Modifier.testTag("profile_ont_power_strip")
+                        )
+                        if (entry.pppoeUsername.isNotBlank() || entry.pppoeServiceName.isNotBlank() || entry.ontSerial.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    if (entry.ontSerial.isNotBlank()) {
+                                        Text(
+                                            text = "ONT Serial: ${entry.ontSerial}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    if (entry.pppoeUsername.isNotBlank()) {
+                                        Text(
+                                            text = "PPPoE User: ${entry.pppoeUsername}",
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                    if (entry.pppoeServiceName.isNotBlank()) {
+                                        Text(
+                                            text = "Service Name: ${entry.pppoeServiceName} (No VLAN)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Button(
+                            onClick = { showOntProvisionDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF0284C7),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("profile_push_ont_config_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Router,
+                                contentDescription = "ONT & Router Config",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Router Config (ONT & PPPoE)",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -833,6 +911,14 @@ fun CustomerProfileScreen(
     }
 
     // Single Customer Delete Confirmation Dialog
+    if (showOntProvisionDialog) {
+        OntProvisioningDialog(
+            entry = entry,
+            repository = repository,
+            onDismiss = { showOntProvisionDialog = false }
+        )
+    }
+
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { if (!isDeletingCustomer) showDeleteConfirm = false },

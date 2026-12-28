@@ -39,7 +39,8 @@ fun LazyListScope.allCustomersAndEntriesItems(
     onOpenProfile: (UnifiedCustomerEntry) -> Unit = {},
     onAssignTechnician: (UnifiedCustomerEntry) -> Unit = {},
     onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit = {},
-    onDeleteLead: (UnifiedCustomerEntry) -> Unit = {}
+    onDeleteLead: (UnifiedCustomerEntry) -> Unit = {},
+    onOpenOntProvisioning: (UnifiedCustomerEntry) -> Unit = {}
 ) {
     val websiteCount = entries.count { !it.isFiberApp }
     val appCount = entries.count { it.isFiberApp }
@@ -229,7 +230,8 @@ fun LazyListScope.allCustomersAndEntriesItems(
                 onOpenProfile = { onOpenProfile(entry) },
                 onAssignTechnician = { onAssignTechnician(entry) },
                 onOpenOtpVerify = { onOpenOtpVerify(entry) },
-                onDeleteLead = { onDeleteLead(entry) }
+                onDeleteLead = { onDeleteLead(entry) },
+                onOpenOntProvisioning = { onOpenOntProvisioning(entry) }
             )
         }
     }
@@ -271,7 +273,8 @@ private fun UnifiedCustomerEntryCard(
     onOpenProfile: () -> Unit,
     onAssignTechnician: () -> Unit,
     onOpenOtpVerify: () -> Unit,
-    onDeleteLead: () -> Unit = {}
+    onDeleteLead: () -> Unit = {},
+    onOpenOntProvisioning: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
@@ -345,14 +348,31 @@ private fun UnifiedCustomerEntryCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        text = entry.paymentStatus.uppercase(),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusFg,
-                        fontWeight = FontWeight.Bold
-                    )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            text = entry.paymentStatus.uppercase(),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusFg,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (entry.collection == "partial_leads") {
+                        IconButton(
+                            onClick = onDeleteLead,
+                            modifier = Modifier.testTag("delete_lead_icon_btn_${entry.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete Lead",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             }
 
@@ -578,6 +598,29 @@ private fun UnifiedCustomerEntryCard(
                     onAssignTechnician = onAssignTechnician,
                     onOpenOtpVerify = onOpenOtpVerify
                 )
+            }
+            if (entry.collection == "customers") {
+                OntOpticalPowerSummaryStrip(entry = entry)
+                FilledTonalButton(
+                    onClick = onOpenOntProvisioning,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("ont_provision_btn_${entry.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Router,
+                        contentDescription = "ONT & Router Auto-Provisioning",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Router Config",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
             val isLeadEntry = entry.collection == "partial_leads" ||
                 (entry.collection == "bookings" && !entry.isPaid && !entry.isKycVerified)

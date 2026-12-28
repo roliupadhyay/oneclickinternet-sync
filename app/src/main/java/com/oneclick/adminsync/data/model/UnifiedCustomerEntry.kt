@@ -32,6 +32,14 @@ data class UnifiedCustomerEntry(
     val kycStatus: String = "KYC Pending",
     val accountStatus: String = "",
     val expiryDate: String = "",
+    val rxPower: String = "",
+    val txPower: String = "",
+    val ponStatus: String = "",
+    val powerUpdatedAt: String = "",
+    val ontSerial: String = "",
+    val pppoeUsername: String = "",
+    val pppoePassword: String = "",
+    val pppoeServiceName: String = "",
     val documents: List<CustomerDocumentItem> = emptyList()
 ) {
     val isFiberApp: Boolean
@@ -74,6 +82,36 @@ data class UnifiedCustomerEntry(
         get() {
             val k = kycStatus.trim().lowercase()
             return k == "kyc verified" || k == "verified" || k == "approved" || k == "active"
+        }
+
+    val rxPowerNumeric: Double?
+        get() = Regex("-?\\d+(?:\\.\\d+)?").find(rxPower)?.value?.toDoubleOrNull()
+
+    val isPonLos: Boolean
+        get() = ponStatus.trim().equals("LOS", ignoreCase = true) ||
+            ponStatus.contains("los", ignoreCase = true) ||
+            ponStatus.contains("offline", ignoreCase = true)
+
+    val isPonOnline: Boolean
+        get() = ponStatus.trim().equals("Online", ignoreCase = true) ||
+            ponStatus.trim().equals("Up", ignoreCase = true) ||
+            ponStatus.trim().equals("Active", ignoreCase = true)
+
+    val hasOpticalTelemetry: Boolean
+        get() = rxPower.isNotBlank() || txPower.isNotBlank() || ponStatus.isNotBlank() || powerUpdatedAt.isNotBlank()
+
+    val formattedRxPower: String
+        get() {
+            val trimmed = rxPower.trim()
+            if (trimmed.isBlank()) return "—"
+            return if (trimmed.contains("dbm", ignoreCase = true)) trimmed else "$trimmed dBm"
+        }
+
+    val formattedTxPower: String
+        get() {
+            val trimmed = txPower.trim()
+            if (trimmed.isBlank()) return "—"
+            return if (trimmed.contains("dbm", ignoreCase = true)) trimmed else "$trimmed dBm"
         }
 
     val safeDocumentUrl: String

@@ -179,6 +179,7 @@ fun DashboardScreen(
     var isSavingExtraBill by remember { mutableStateOf(false) }
     var deleteLeadTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
     var isDeletingLead by remember { mutableStateOf(false) }
+    var ontProvisioningTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
     var showCreateCustomerDialog by remember { mutableStateOf(false) }
     var isCreatingCustomer by remember { mutableStateOf(false) }
     var availablePlans by remember { mutableStateOf<List<BroadbandPlanOption>>(BroadbandPlanCatalog.DEFAULT_PLANS) }
@@ -823,6 +824,7 @@ fun DashboardScreen(
         extraBills = emptyList()
         editingBillTarget = null
         deleteLeadTarget = null
+        ontProvisioningTarget = null
         selectedCustomerProfile = null
         previewInvoiceItem = null
         activePaymentSuccessAlert = null
@@ -2377,7 +2379,8 @@ fun DashboardScreen(
                             planOrIssue = entry.planType.ifBlank { "₹300 New Connection" }
                         )
                     },
-                    onDeleteLead = { entry -> deleteLeadTarget = entry }
+                    onDeleteLead = { entry -> deleteLeadTarget = entry },
+                    onOpenOntProvisioning = { entry -> ontProvisioningTarget = entry }
                 )
             } else if (activeSection == "requests") {
                 item(key = "req_search_bar") {
@@ -2700,7 +2703,7 @@ fun DashboardScreen(
             plans = availablePlans,
             isSaving = isCreatingCustomer,
             onDismiss = { if (!isCreatingCustomer) showCreateCustomerDialog = false },
-            onSubmit = { name, uid, mobile, address, plan, mode ->
+            onSubmit = { name, uid, mobile, address, plan, mode, actDate, expDate ->
                 isCreatingCustomer = true
                 scope.launch {
                     val res = repository.createCustomerByAdmin(
@@ -2709,7 +2712,9 @@ fun DashboardScreen(
                         mobile = mobile,
                         address = address,
                         plan = plan,
-                        paymentMode = mode
+                        paymentMode = mode,
+                        activationDateIso = actDate,
+                        expiryDateIso = expDate
                     )
                     isCreatingCustomer = false
                     res.fold(
@@ -2787,6 +2792,20 @@ fun DashboardScreen(
                     )
                 }
             }
+        )
+    }
+
+    if (ontProvisioningTarget != null) {
+        val currentTarget = ontProvisioningTarget!!
+        val liveEntry = remember(customerEntries, currentTarget.collection, currentTarget.id) {
+            customerEntries.firstOrNull {
+                it.collection == currentTarget.collection && it.id == currentTarget.id
+            } ?: currentTarget
+        }
+        OntProvisioningDialog(
+            entry = liveEntry,
+            repository = repository,
+            onDismiss = { ontProvisioningTarget = null }
         )
     }
 

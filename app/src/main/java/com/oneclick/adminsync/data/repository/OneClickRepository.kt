@@ -498,8 +498,204 @@ class OneClickRepository(context: Context) {
             kycStatus = resolvedKycStatus,
             accountStatus = resolvedAccountStatus,
             expiryDate = resolvedExpiryDate,
+            rxPower = extractString(data, "rxPower", "rx_power", "opticalRx", "rxDbm").ifBlank {
+                extractOptionalDouble(data["rxPower"] ?: data["rx_power"])?.toString().orEmpty()
+            },
+            txPower = extractString(data, "txPower", "tx_power", "opticalTx", "txDbm").ifBlank {
+                extractOptionalDouble(data["txPower"] ?: data["tx_power"])?.toString().orEmpty()
+            },
+            ponStatus = extractString(data, "ponStatus", "pon_status", "ontStatus", "opticalStatus"),
+            powerUpdatedAt = formatRawTimestampField(data["powerUpdatedAt"] ?: data["power_updated_at"]),
+            ontSerial = extractString(data, "ontSerial", "ont_serial", "serialNumber", "onuSerial", "sn"),
+            pppoeUsername = extractString(data, "pppoeUsername", "pppoe_username", "pppoeUser"),
+            pppoePassword = extractString(data, "pppoePassword", "pppoe_password", "pppoePass"),
+            pppoeServiceName = extractString(data, "pppoeServiceName", "pppoe_service_name", "serviceName"),
             documents = embeddedDocs
         )
+    }
+
+    private fun formatRawTimestampField(raw: Any?): String {
+        val fmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+        return when (raw) {
+            null -> ""
+            is Timestamp -> runCatching { fmt.format(raw.toDate()) }.getOrDefault("")
+            is Date -> runCatching { fmt.format(raw) }.getOrDefault("")
+            is Number -> runCatching {
+                val ms = raw.toLong().let { if (it in 1L..9_999_999_999L) it * 1000L else it }
+                if (ms > 0L) fmt.format(Date(ms)) else ""
+            }.getOrDefault("")
+            is String -> raw.trim()
+            else -> ""
+        }
+    }
+
+    data class RouterCommandStatus(
+        val id: String,
+        val action: String,
+        val status: String,
+        val triggerMode: String,
+        val ontSerial: String,
+        val pppoeServiceName: String,
+        val createdAtLabel: String
+    )
+
+    /**
+     * Saves ONT Serial and PPPoE WAN credentials (PPPoE Service Name — no VLAN required)
+     * into `(default)` Firestore DB `customers/{docId}`.
+     */
+    suspend fun saveOntProvisioningConfig(
+        customerDocId: String,
+        userId: String,
+        ontSerial: String,
+        pppoeUsername: String,
+        pppoePassword: String,
+        pppoeServiceName: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanDocId = customerDocId.trim().ifBlank { userId.trim() }.replace("/", "_")
+        val cleanUserId = userId.trim().ifBlank { cleanDocId }
+        if (cleanDocId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Customer document ID is required."))
+        }
+        val payload = hashMapOf<String, Any>(
+            "userId" to cleanUserId,
+            "user_id" to cleanUserId,
+            "ontSerial" to ontSerial.trim(),
+            "ont_serial" to ontSerial.trim(),
+            "pppoeUsername" to pppoeUsername.trim(),
+            "pppoe_username" to pppoeUsername.trim(),
+            "pppoePassword" to pppoePassword,
+            "pppoe_password" to pppoePassword,
+            "pppoeServiceName" to pppoeServiceName.trim(),
+            "pppoe_service_name" to pppoeServiceName.trim(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "updatedAtMs" to System.currentTimeMillis()
+        )
+        try {
+            db.collection("customers")
+                .document(cleanDocId)
+                .set(payload, SetOptions.merge())
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "saveOntProvisioningConfig failed for $cleanDocId", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically saves ONT Serial + PPPoE Service-Name WAN credentials (no VLAN)
+     * to Firestore `customers/{docId}` AND queues a `router_commands` document
+     * (`action: "provision_wan"`, `status: "pending"`) for our OLT/TR-069 sync bridge.
+     */
+    suspend fun pushAutoConfigToRouter(
+        customerDocId: String,
+        userId: String,
+        ontSerial: String,
+        pppoeUsername: String,
+        pppoePassword: String,
+        pppoeServiceName: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanDocId = customerDocId.trim().ifBlank { userId.trim() }.replace("/", "_")
+        val cleanUserId = userId.trim().ifBlank { cleanDocId }
+        val cleanSerial = ontSerial.trim()
+        val cleanPppoeUser = pppoeUsername.trim()
+        val cleanServiceName = pppoeServiceName.trim()
+
+        if (cleanDocId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Customer User ID is required."))
+        }
+        if (cleanSerial.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("ONT Serial Number is required."))
+        }
+        if (cleanPppoeUser.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("PPPoE Username is required."))
+        }
+        if (pppoePassword.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("PPPoE Password is required."))
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val customerUpdates = hashMapOf<String, Any>(
+            "userId" to cleanUserId,
+            "user_id" to cleanUserId,
+            "ontSerial" to cleanSerial,
+            "ont_serial" to cleanSerial,
+            "pppoeUsername" to cleanPppoeUser,
+            "pppoe_username" to cleanPppoeUser,
+            "pppoePassword" to pppoePassword,
+            "pppoe_password" to pppoePassword,
+            "pppoeServiceName" to cleanServiceName,
+            "pppoe_service_name" to cleanServiceName,
+            "lastProvisionedAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp(),
+            "updatedAtMs" to nowMs
+        )
+
+        val commandDocRef = db.collection("router_commands").document()
+        val commandPayload = hashMapOf<String, Any>(
+            "userId" to cleanUserId,
+            "ontSerial" to cleanSerial,
+            "action" to "provision_wan",
+            "triggerMode" to "manual_admin_confirm",
+            "pppoeUsername" to cleanPppoeUser,
+            "pppoePassword" to pppoePassword,
+            "pppoeServiceName" to cleanServiceName,
+            "status" to "pending",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+
+        try {
+            val batch = db.batch()
+            batch.set(db.collection("customers").document(cleanDocId), customerUpdates, SetOptions.merge())
+            batch.set(commandDocRef, commandPayload)
+            batch.commit().await()
+            Result.success(commandDocRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "pushAutoConfigToRouter failed for $cleanUserId", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Observes the latest `router_commands` entry for a given customer `userId`.
+     */
+    fun observeLatestRouterCommand(userId: String): Flow<RouterCommandStatus?> = callbackFlow {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) {
+            trySend(null)
+            awaitClose { }
+            return@callbackFlow
+        }
+        val registration = db.collection("router_commands")
+            .whereEqualTo("userId", cleanUid)
+            .limit(10)
+            .addSnapshotListener(firestoreIoExecutor) { snapshot, error ->
+                if (error != null || snapshot == null) {
+                    trySend(null)
+                    return@addSnapshotListener
+                }
+                val latestDoc = snapshot.documents.maxByOrNull { doc ->
+                    val ts = extractTimestamp(doc.data ?: emptyMap())
+                    ts.seconds * 1000L + ts.nanoseconds / 1_000_000L
+                }
+                val statusObj = latestDoc?.data?.let { d ->
+                    RouterCommandStatus(
+                        id = latestDoc.id,
+                        action = extractString(d, "action").ifBlank { "provision_wan" },
+                        status = extractString(d, "status").ifBlank { "pending" },
+                        triggerMode = extractString(d, "triggerMode").ifBlank { "manual_admin_confirm" },
+                        ontSerial = extractString(d, "ontSerial"),
+                        pppoeServiceName = extractString(d, "pppoeServiceName"),
+                        createdAtLabel = formatRawTimestampField(d["createdAt"])
+                    )
+                }
+                trySend(statusObj)
+            }
+        awaitClose { registration.remove() }
     }
 
     private fun parseEmbeddedCustomerDocuments(
@@ -2059,7 +2255,9 @@ class OneClickRepository(context: Context) {
         mobile: String,
         address: String,
         plan: BroadbandPlanOption,
-        paymentMode: String
+        paymentMode: String,
+        activationDateIso: String = BroadbandPlanCatalog.todayIsoDate(),
+        expiryDateIso: String = ""
     ): Result<TransactionItem> = withContext(Dispatchers.IO) {
         try {
             val cleanName = customerName.trim()
@@ -2081,11 +2279,14 @@ class OneClickRepository(context: Context) {
                 return@withContext Result.failure(IllegalArgumentException("Full Address is required."))
             }
 
-            val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val cal = Calendar.getInstance()
-            val startDateStr = dateFmt.format(cal.time)
-            cal.add(Calendar.DAY_OF_YEAR, plan.validityDays.coerceAtLeast(1))
-            val expiryDateStr = dateFmt.format(cal.time)
+            val startDateStr = BroadbandPlanCatalog.toIsoDate(activationDateIso, fallbackToday = true)
+            val expiryDateStr = if (expiryDateIso.isNotBlank()) {
+                BroadbandPlanCatalog.toIsoDate(expiryDateIso, fallbackToday = false)
+            } else {
+                BroadbandPlanCatalog.calculateExpiryDate(startDateStr, plan.validityDays)
+            }.ifBlank {
+                BroadbandPlanCatalog.calculateExpiryDate(startDateStr, plan.validityDays)
+            }
 
             val nowMs = System.currentTimeMillis()
             val nowTs = Timestamp.now()
