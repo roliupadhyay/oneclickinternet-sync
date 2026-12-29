@@ -146,12 +146,20 @@ data class TransactionItem(
 
     val displayTrackId: String
         get() {
-            if (trackId.isNotBlank()) return trackId.uppercase(Locale.ROOT)
+            if (trackId.isNotBlank()) {
+                val raw = trackId.trim().uppercase(Locale.ROOT)
+                return if (raw.startsWith("EXTRA/")) {
+                    "BB/" + raw.removePrefix("EXTRA/")
+                } else {
+                    raw
+                }
+            }
             val prefix = when {
                 isTestPayment -> "TEST"
                 isIptvActivation -> "IPTV"
                 isTicket -> "COMP"
                 isBooking -> "NEW"
+                isExtraBill || collection == "extra_bills" || collection == "extra_customer_bills" -> "BB"
                 else -> "RENEW"
             }
             val suffix = displayInvoiceNo
@@ -166,7 +174,14 @@ data class TransactionItem(
         }
 
     val displayRefId: String
-        get() = utrId.ifBlank { id.ifBlank { displayInvoiceNo } }
+        get() {
+            val raw = utrId.ifBlank { id.ifBlank { displayInvoiceNo } }.trim()
+            return if (raw.startsWith("EXTRA-", ignoreCase = true)) {
+                "OCF-" + raw.substring(6)
+            } else {
+                raw
+            }
+        }
 
     val displayGatewayMode: String
         get() = gateway.ifBlank { paymentMethod }.ifBlank { "Online / UPI" }
@@ -202,7 +217,14 @@ data class TransactionItem(
         get() = when {
             isIptvActivation -> "IPTV Services"
             isBooking -> "New Connection"
-            isCustomBill -> billCategory.ifBlank { "Service Charge" }
+            isCustomBill || isExtraBill || collection == "extra_bills" || collection == "extra_customer_bills" -> {
+                val cleaned = sanitizeInvoiceLabel(billCategory)
+                when {
+                    cleaned.isBlank() || cleaned.equals("Broadband Internet Subscription", ignoreCase = true) || cleaned.equals("Custom Bill", ignoreCase = true) ->
+                        "Broadband Service"
+                    else -> cleaned
+                }
+            }
             isTicket -> "Support Service"
             else -> "Broadband"
         }
@@ -237,18 +259,37 @@ data class TransactionItem(
 
     val displayDescription: String
         get() {
-            val base = planType.ifBlank {
-                when {
-                    isBooking -> "New FTTH Connection Booking"
-                    isRenewal -> "Broadband Plan Renewal"
-                    isCustomBill -> billCategory.ifBlank { "Custom Service Charge" }
-                    else -> "Broadband Service"
+            val base = sanitizeInvoiceLabel(
+                planType.ifBlank {
+                    when {
+                        isBooking -> "New FTTH Connection Booking"
+                        isRenewal -> "Broadband Plan Renewal"
+                        isCustomBill || isExtraBill -> sanitizeInvoiceLabel(billCategory).ifBlank { "Broadband Internet Subscription" }
+                        else -> "Broadband Service"
+                    }
                 }
-            }
-            return if (description.isNotBlank() && !description.equals(base, ignoreCase = true)) {
-                "$base — $description"
+            ).ifBlank { "Broadband Internet Subscription" }
+            val cleanDesc = sanitizeInvoiceLabel(description)
+            return if (cleanDesc.isNotBlank() && !cleanDesc.equals(base, ignoreCase = true)) {
+                "$base — $cleanDesc"
             } else {
                 base
             }
         }
+
+    companion object {
+        fun sanitizeInvoiceLabel(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return ""
+            return trimmed
+                .replace(Regex("(?i)\\(\\s*no\\s+extra\\s+gst\\s*\\)"), "(All-Inclusive)")
+                .replace(Regex("(?i)no\\s+extra\\s+gst"), "Zero GST")
+                .replace(Regex("(?i)\\bextra\\s+bill\\s*\\(\\s*plan\\s*\\)"), "Broadband Internet Subscription")
+                .replace(Regex("(?i)\\bextra\\s+bill\\b"), "Broadband Internet Subscription")
+                .replace(Regex("(?i)\\bextra\\s+fiber\\s+cable\\b"), "Additional Fiber Cable")
+                .replace(Regex("(?i)\\bextra\\b"), "Additional")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+        }
+    }
 }

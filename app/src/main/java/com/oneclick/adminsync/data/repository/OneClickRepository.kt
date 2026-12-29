@@ -2216,7 +2216,7 @@ class OneClickRepository(context: Context) {
                 "validityDays" to item.validityDays,
                 "amount" to item.amount,
                 "gstApplicable" to false,
-                "gstNote" to "GST: Not Applicable (No Extra GST)",
+                "gstNote" to "GST: Not Applicable (All-Inclusive)",
                 "paymentMethod" to item.paymentMethod,
                 "paymentMode" to item.paymentMethod,
                 "utrId" to refId,
@@ -2450,7 +2450,7 @@ class OneClickRepository(context: Context) {
                 "billCategory" to "New Customer ID (Admin)",
                 "source" to "AdminSync",
                 "gstApplicable" to false,
-                "gstNote" to "GST: Not Applicable (No Extra GST)",
+                "gstNote" to "GST: Not Applicable (All-Inclusive)",
                 "timestamp" to nowTs,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "createdAtMs" to nowMs
@@ -2537,11 +2537,11 @@ class OneClickRepository(context: Context) {
         try {
             val nowMs = System.currentTimeMillis()
             val refId = item.utrId.trim().ifBlank {
-                "EXTRA-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+                "OCF-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
             }
             val invoiceNumber = generateUniqueInvoiceNo(preferred = item.invoiceNo)
             val suffix = invoiceNumber.filter { it.isLetterOrDigit() }.takeLast(5).ifBlank { (10000..99999).random().toString() }
-            val trackId = item.trackId.ifBlank { "EXTRA/$suffix" }
+            val trackId = item.trackId.ifBlank { "BB/$suffix" }
             val statusLabel = item.status.ifBlank { "Paid" }
 
             val payload = hashMapOf<String, Any>(
@@ -2572,7 +2572,7 @@ class OneClickRepository(context: Context) {
                 "expiry_date" to item.serviceEndDate,
                 "endDate" to item.serviceEndDate,
                 "gstApplicable" to false,
-                "gstNote" to "GST: Not Applicable (No Extra GST)",
+                "gstNote" to "GST: Not Applicable (All-Inclusive)",
                 "paymentMethod" to item.paymentMethod,
                 "paymentMode" to item.paymentMethod,
                 "gateway" to item.paymentMethod,
@@ -2588,7 +2588,7 @@ class OneClickRepository(context: Context) {
                 "paymentStatus" to statusLabel,
                 "operatorId" to item.operatorId,
                 "createdBy" to "admin",
-                "billCategory" to item.billCategory.ifBlank { "Extra Bill" },
+                "billCategory" to TransactionItem.sanitizeInvoiceLabel(item.billCategory).ifBlank { "Broadband Internet Subscription" },
                 "isCustomBill" to true,
                 "isExtraBill" to true,
                 "excludeFromCollection" to true,
@@ -2663,7 +2663,7 @@ class OneClickRepository(context: Context) {
         try {
             val nowMs = System.currentTimeMillis()
             val refId = item.utrId.trim().ifBlank {
-                "EXTRA-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+                "OCF-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
             }
             val isExtra = item.isExtraBill || targetCol == "extra_bills" || targetCol == "extra_customer_bills"
             val excludeCol = item.excludeFromCollection || targetCol == "extra_bills" || targetCol == "extra_customer_bills"
@@ -2703,7 +2703,7 @@ class OneClickRepository(context: Context) {
                 "expiryDate" to item.serviceEndDate.trim(),
                 "expiry_date" to item.serviceEndDate.trim(),
                 "endDate" to item.serviceEndDate.trim(),
-                "billCategory" to item.billCategory.ifBlank { if (isExtra) "Extra Bill" else "Custom Bill" },
+                "billCategory" to TransactionItem.sanitizeInvoiceLabel(item.billCategory).ifBlank { "Broadband Internet Subscription" },
                 "isCustomBill" to true,
                 "isExtraBill" to isExtra,
                 "excludeFromCollection" to excludeCol,

@@ -52,7 +52,7 @@ private val BILL_PRESETS = listOf(
     CustomBillPreset("Broadband Plan", "", "30"),
     CustomBillPreset("Router / ONT Device", "1200", "0"),
     CustomBillPreset("Connection Shifting", "500", "0"),
-    CustomBillPreset("Extra Fiber Cable", "300", "0"),
+    CustomBillPreset("Additional Fiber Cable", "300", "0"),
     CustomBillPreset("Custom Item", "", "0")
 )
 
@@ -252,7 +252,7 @@ fun CreateCustomBillDialog(
                     )
                     Column {
                         Text(
-                            text = if (isEditMode) "Edit Manual / Extra Bill" else "Extra Bill (A4 PDF Only)",
+                            text = if (isEditMode) "Edit Broadband Invoice" else "Manual Broadband Invoice",
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
@@ -260,7 +260,7 @@ fun CreateCustomBillDialog(
                             text = if (isEditMode) {
                                 "Invoice: ${editingBill?.displayInvoiceNo} • Updates Firestore & PDF"
                             } else {
-                                "Saved to extra_bills • Excluded from Collection Totals"
+                                "Non-Collection A4 PDF • Excluded from Collection Totals"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF0D9488)
@@ -283,9 +283,9 @@ fun CreateCustomBillDialog(
                 ) {
                     Text(
                         text = if (isEditMode) {
-                            "Edit details below. Saving updates Firestore (${editingBill?.collection}) and regenerates the A4 PDF receipt with Activation & Expiry Dates."
+                            "Edit details below. Saving updates the bill record and regenerates the official A4 Broadband Tax Invoice with Activation & Expiry Dates."
                         } else {
-                            "Non-Collection Bill: Generates A4 PDF invoice & saves in Firestore extra_bills (isExtraBill: true, excludeFromCollection: true). Today & Month Collections are NOT affected."
+                            "Non-Collection Invoice: Generates a clean official A4 Broadband Tax Invoice PDF and excludes this amount from Today & Month Collection totals."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF0F766E),
@@ -647,8 +647,8 @@ fun CreateCustomBillDialog(
                 OutlinedTextField(
                     value = customDescription,
                     onValueChange = { customDescription = it },
-                    label = { Text("Extra Description / Note") },
-                    placeholder = { Text("Optional notes shown on PDF bill") },
+                    label = { Text("Description / Service Note") },
+                    placeholder = { Text("Optional notes shown on A4 PDF invoice") },
                     maxLines = 2,
                     enabled = !isSaving,
                     modifier = Modifier.fillMaxWidth()
@@ -763,7 +763,7 @@ fun CreateCustomBillDialog(
                 }
 
                 Text(
-                    text = "GST: Not Applicable (No Extra GST)",
+                    text = "GST: Not Applicable (All-Inclusive Tariff)",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Medium
@@ -823,7 +823,7 @@ fun CreateCustomBillDialog(
                             utrId = refId.trim(),
                             status = status,
                             paymentStatus = status,
-                            billCategory = if (selectedPreset == "Broadband Plan") "Extra Bill (Plan)" else selectedPreset,
+                            billCategory = if (selectedPreset == "Broadband Plan") "Broadband Internet Subscription" else selectedPreset,
                             serviceStartDate = activationDateIso,
                             serviceEndDate = computedExpiry,
                             isCustomBill = true
@@ -849,7 +849,7 @@ fun CreateCustomBillDialog(
                             status = status,
                             paymentStatus = status,
                             operatorId = "oneclicknet",
-                            billCategory = if (selectedPreset == "Broadband Plan") "Extra Bill (Plan)" else selectedPreset,
+                            billCategory = if (selectedPreset == "Broadband Plan") "Broadband Internet Subscription" else selectedPreset,
                             isCustomBill = true,
                             isExtraBill = true,
                             excludeFromCollection = true,
@@ -878,7 +878,7 @@ fun CreateCustomBillDialog(
                     Text("Saving...")
                 } else {
                     Text(
-                        text = if (isEditMode) "Save & Regenerate PDF" else "Generate Extra Bill PDF",
+                        text = if (isEditMode) "Save & Regenerate PDF" else "Generate Invoice A4 PDF",
                         fontWeight = FontWeight.Bold
                     )
                 }

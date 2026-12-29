@@ -136,11 +136,12 @@ object InvoicePdfHelper {
     }
 
     fun planPrimaryTitle(item: TransactionItem): String {
-        return item.planType.ifBlank { item.displayDescription }
+        val raw = item.planType.ifBlank { item.displayDescription }
+        return TransactionItem.sanitizeInvoiceLabel(raw).ifBlank { "Broadband Internet Subscription" }
     }
 
     fun planSubtitle(item: TransactionItem): String {
-        val desc = item.description.trim()
+        val desc = TransactionItem.sanitizeInvoiceLabel(item.description.trim())
         val primary = planPrimaryTitle(item).trim()
         return if (desc.isNotBlank() && !desc.equals(primary, ignoreCase = true)) {
             desc
@@ -148,7 +149,14 @@ object InvoicePdfHelper {
             when {
                 item.isIptvActivation -> "OneClick IPTV Entertainment"
                 item.isBooking -> "New FTTH Installation"
-                item.isCustomBill -> item.billCategory.ifBlank { "Service Charge" }
+                item.isCustomBill || item.isExtraBill || item.collection == "extra_bills" || item.collection == "extra_customer_bills" -> {
+                    val cat = TransactionItem.sanitizeInvoiceLabel(item.billCategory)
+                    when {
+                        cat.isBlank() || cat.equals("Custom Bill", ignoreCase = true) ->
+                            "Broadband Internet Subscription"
+                        else -> cat
+                    }
+                }
                 else -> "High-Speed Fiber Broadband"
             }
         }
@@ -553,10 +561,10 @@ object InvoicePdfHelper {
         }
         val docTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_PURPLE_TITLE
-            textSize = 12.6f
+            textSize = 11.4f
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
-            letterSpacing = 0.03f
+            letterSpacing = 0.025f
         }
         val boxHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = COLOR_INDIGO_LABEL
@@ -626,7 +634,7 @@ object InvoicePdfHelper {
         // =========================================================================
         // 2. TITLE ROW + SOLID STATUS PILL
         // =========================================================================
-        canvas.drawText("OFFICIAL INVOICE / PAYMENT RECEIPT", PAGE_WIDTH / 2f, 118.5f, docTitlePaint)
+        canvas.drawText("BROADBAND TAX INVOICE / PAYMENT RECEIPT", PAGE_WIDTH / 2f, 118.5f, docTitlePaint)
 
         val statusText = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT)
         val isFailed = statusText.contains("FAIL") || statusText.contains("CANCEL")
@@ -674,8 +682,14 @@ object InvoicePdfHelper {
         val rightColW = contentRight - midX
         val cellPad = 9f
 
+        val natureOfService = when {
+            item.isIptvActivation -> "IPTV Entertainment Services"
+            item.isCustomBill || item.isExtraBill || item.collection == "extra_bills" || item.collection == "extra_customer_bills" ->
+                "Broadband Internet Subscription"
+            else -> "Broadband Internet / IPTV Services"
+        }
         val leftPairs = listOf(
-            Triple("Nature of Service", "Broadband Internet / IPTV Services", valueBoldPaint),
+            Triple("Nature of Service", natureOfService, valueBoldPaint),
             Triple("Invoice Number", item.displayInvoiceNo, valueBlueBoldPaint),
             Triple("Invoice Date", formatShortDate(item), valuePaint),
             Triple("Customer User ID", item.userId.ifBlank { "-" }, valueBoldPaint),
@@ -867,7 +881,7 @@ object InvoicePdfHelper {
             listOf("Duration"),
             listOf("Plan Rate", "(₹)"),
             listOf("Discount", "(₹)"),
-            listOf("Extra GST"),
+            listOf("Tax / GST"),
             listOf("Total Amount", "(₹)")
         )
         val thHeight = 32f
@@ -955,9 +969,9 @@ object InvoicePdfHelper {
         canvas.drawText(formatPlainAmount(item.displayPlanRate), colStarts[3] + colWidths[3] / 2f, rowMidY + 3f, cellPaint)
         // Col 4: Discount (₹)
         canvas.drawText(formatPlainAmount(item.discountAmount.coerceAtLeast(0.0)), colStarts[4] + colWidths[4] / 2f, rowMidY + 3f, cellPaint)
-        // Col 5: Extra GST (No Extra GST / ₹0.00)
+        // Col 5: Tax / GST (Nil 0% / ₹0.00)
         canvas.drawText(
-            "No Extra GST",
+            "Nil (0%)",
             colStarts[5] + colWidths[5] / 2f,
             rowMidY - 2f,
             Paint(cellPaint).apply { color = COLOR_PAID_TEXT; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD); textSize = 8.0f }
@@ -1053,9 +1067,9 @@ object InvoicePdfHelper {
             strokeWidth = 0.85f
         })
         val statusHeadline = if (item.isPaid) {
-            "Payment Status: PAID  •  Final All-Inclusive Price (No Extra GST)"
+            "Payment Status: PAID  •  Final All-Inclusive Broadband Tariff"
         } else {
-            "Payment Status: ${item.status.uppercase(Locale.ROOT)}  •  Final All-Inclusive Price (No Extra GST)"
+            "Payment Status: ${item.status.uppercase(Locale.ROOT)}  •  Final All-Inclusive Broadband Tariff"
         }
         canvas.drawText(
             trimToWidth(statusHeadline, valueBlueBoldPaint, leftHalfW - 18f),
@@ -1771,7 +1785,7 @@ object InvoicePdfHelper {
                 appendLine("Invoice No: ${item.displayInvoiceNo}")
                 appendLine("Track ID: ${item.displayTrackId}")
                 appendLine("Plan: ${planPrimaryTitle(item)}")
-                appendLine("Amount: ${formatInr(item.amount)} (No Extra GST)")
+                appendLine("Amount: ${formatInr(item.amount)} (All-Inclusive)")
                 appendLine("Gateway: ${item.displayGatewayMode}")
                 appendLine("Bank UTR: ${item.displayRefId}")
                 appendLine("View / Download A4 Invoice:")
@@ -1809,12 +1823,12 @@ object InvoicePdfHelper {
     fun buildInvoiceShareCaption(item: TransactionItem): String = buildString {
         appendLine(COMPANY_FULL_ADDRESS)
         appendLine("Email: $COMPANY_EMAIL • Helpline: $COMPANY_PHONE")
-        appendLine("Official Invoice: ${item.displayInvoiceNo}")
+        appendLine("Official Broadband Invoice: ${item.displayInvoiceNo}")
         appendLine("Track ID: ${item.displayTrackId}")
         appendLine("Customer: ${item.customerName} (${item.userId})")
         appendLine("Service: ${planPrimaryTitle(item)}")
         appendLine("Duration: ${item.displayValidity}")
-        appendLine("Total Amount: ${formatInr(item.amount)} (No Extra GST)")
+        appendLine("Total Amount: ${formatInr(item.amount)} (All-Inclusive)")
         appendLine("Amount in Words: ${amountInWords(item.amount)}")
         appendLine("Gateway Mode: ${item.displayGatewayMode} • Status: ${item.status.uppercase(Locale.ROOT)}")
         appendLine("Bank UTR Number: ${item.displayRefId}")
