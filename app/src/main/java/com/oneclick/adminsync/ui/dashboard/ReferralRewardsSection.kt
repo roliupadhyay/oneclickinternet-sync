@@ -37,7 +37,8 @@ fun LazyListScope.referralRewardsItems(
     busyReferralIds: Set<String>,
     onFilterChange: (String) -> Unit,
     onRequestApprove: (ReferralRewardItem) -> Unit,
-    onRequestReject: (ReferralRewardItem) -> Unit
+    onRequestReject: (ReferralRewardItem) -> Unit,
+    onDeleteReferral: ((ReferralRewardItem) -> Unit)? = null
 ) {
     val pendingCount = referrals.count { it.isPending }
     val approvedCount = referrals.count { it.isApproved }
@@ -235,7 +236,8 @@ fun LazyListScope.referralRewardsItems(
                 referral = item,
                 isBusy = item.id in busyReferralIds,
                 onApprove = { onRequestApprove(item) },
-                onReject = { onRequestReject(item) }
+                onReject = { onRequestReject(item) },
+                onDelete = if (onDeleteReferral != null) ({ onDeleteReferral(item) }) else null
             )
         }
     }
@@ -246,7 +248,8 @@ private fun ReferralRewardCard(
     referral: ReferralRewardItem,
     isBusy: Boolean,
     onApprove: () -> Unit,
-    onReject: () -> Unit
+    onReject: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -344,15 +347,31 @@ private fun ReferralRewardCard(
                 }
 
                 Spacer(modifier = Modifier.width(6.dp))
-                Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        text = statusLabel,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusFg,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            text = statusLabel,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusFg,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("delete_referral_${referral.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete referral permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 

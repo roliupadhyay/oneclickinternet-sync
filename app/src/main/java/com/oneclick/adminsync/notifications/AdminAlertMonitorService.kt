@@ -73,7 +73,14 @@ class AdminAlertMonitorService : Service() {
                     }
                     list.forEach { item ->
                         val key = "${item.collection}:${item.id}"
-                        if (seenTransactionIds.add(key) && item.collection != "bookings") {
+                        if (seenTransactionIds.add(key) &&
+                            item.collection != "bookings" &&
+                            !item.deletedByAdmin &&
+                            !item.adminSeen &&
+                            !AlertStateStore.isDeleted(applicationContext, item.collection, item.id) &&
+                            !AlertStateStore.isDocSeen(applicationContext, item.collection, item.id) &&
+                            (item.isTicket || item.isStrictCompletedRealPayment)
+                        ) {
                             AdminAlertNotifier.notifyTransactionItem(applicationContext, item)
                         }
                     }

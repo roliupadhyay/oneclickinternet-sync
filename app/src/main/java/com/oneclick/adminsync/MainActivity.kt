@@ -357,13 +357,23 @@ class MainActivity : ComponentActivity() {
           // Top-level Real-time In-App Alert Notification Pop-Up
           val alertEvent by AdminAlertNotifier.currentAlertEventState.collectAsState()
           if (alertEvent != null) {
+            val currentAlert = alertEvent!!
+            val markCurrentAlertSeen = {
+              AdminAlertNotifier.markFirestoreDocSeenBestEffort(
+                context,
+                currentAlert.docCollection,
+                currentAlert.docId,
+                *currentAlert.extraSeenKeys.toTypedArray()
+              )
+              AdminAlertNotifier.currentAlertEventState.value = null
+            }
             AdminAlertNotificationDialog(
-              alert = alertEvent!!,
+              alert = currentAlert,
               isLoggedIn = isLoggedIn,
-              onDismiss = { AdminAlertNotifier.currentAlertEventState.value = null },
+              onDismiss = { markCurrentAlertSeen() },
               onOpenSection = { tab ->
                 requestedTabState.value = tab
-                AdminAlertNotifier.currentAlertEventState.value = null
+                markCurrentAlertSeen()
                 if (!isLoggedIn) {
                   Toast.makeText(
                     context,

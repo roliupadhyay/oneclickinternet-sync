@@ -44,7 +44,9 @@ data class TransactionItem(
     val serviceStartDate: String = "",
     val serviceEndDate: String = "",
     val expiresAtMs: Long = 0L,
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    val adminSeen: Boolean = false,
+    val deletedByAdmin: Boolean = false
 ) {
     val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && collection != "iptv_activations" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"
@@ -64,6 +66,14 @@ data class TransactionItem(
             billCategory.contains("test", ignoreCase = true) ||
             invoiceNo.startsWith("OCF-TEST-", ignoreCase = true) ||
             trackId.startsWith("TEST/", ignoreCase = true)
+
+    val isStrictCompletedRealPayment: Boolean
+        get() = com.oneclick.adminsync.notifications.AlertStateStore.isEligibleCompletedRealPayment(
+            status = status,
+            paymentStatus = paymentStatus,
+            isTest = isTest,
+            isTestPayment = isTestPayment
+        )
 
     val resolvedCreatedAtMs: Long
         get() = when {
@@ -105,7 +115,7 @@ data class TransactionItem(
     val isPaid: Boolean
         get() {
             val s = paymentStatus.ifBlank { status }.lowercase(Locale.ROOT)
-            return s == "paid" || s == "active" || s == "success" || s == "completed" || s == "verified" || s == "installed & active"
+            return s == "paid" || s == "active" || s == "success" || s == "completed" || s == "verified" || s == "installed & active" || s == "captured"
         }
 
     val isInstalledOrResolved: Boolean

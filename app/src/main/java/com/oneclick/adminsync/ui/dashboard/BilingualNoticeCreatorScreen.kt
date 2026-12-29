@@ -1602,19 +1602,32 @@ private fun LiveNoticeSwitchCard(
                 if (isBusy) {
                     CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 } else {
-                    Switch(
-                        checked = notice.active,
-                        onCheckedChange = { _ -> onTurnOffAndDelete() },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = NoticeEmerald
-                        ),
-                        modifier = Modifier
-                            .semantics {
-                                contentDescription = "Turn OFF to permanently delete notification"
-                            }
-                            .testTag("notice_toggle_switch_${notice.id}")
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(
+                            checked = notice.active,
+                            onCheckedChange = { _ -> onTurnOffAndDelete() },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = NoticeEmerald
+                            ),
+                            modifier = Modifier
+                                .semantics {
+                                    contentDescription = "Turn OFF to permanently delete notification"
+                                }
+                                .testTag("notice_toggle_switch_${notice.id}")
+                        )
+                        IconButton(
+                            onClick = onTurnOffAndDelete,
+                            modifier = Modifier.testTag("delete_notice_button_${notice.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete notification permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 

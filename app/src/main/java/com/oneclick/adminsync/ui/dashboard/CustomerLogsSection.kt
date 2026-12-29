@@ -37,7 +37,8 @@ fun LazyListScope.customerLogsItems(
     logs: List<CustomerLogItem>,
     searchQuery: String,
     logFilter: String,
-    onFilterChange: (String) -> Unit
+    onFilterChange: (String) -> Unit,
+    onDeleteLog: ((CustomerLogItem) -> Unit)? = null
 ) {
     val typingCount = logs.count { it.isTypingLead }
     val websiteCount = logs.count { !it.isFiberApp }
@@ -240,13 +241,19 @@ fun LazyListScope.customerLogsItems(
         }
     } else {
         items(filteredLogs, key = { "clog_${it.id}" }) { log ->
-            CustomerLogCard(log = log)
+            CustomerLogCard(
+                log = log,
+                onDelete = if (onDeleteLog != null) ({ onDeleteLog(log) }) else null
+            )
         }
     }
 }
 
 @Composable
-private fun CustomerLogCard(log: CustomerLogItem) {
+private fun CustomerLogCard(
+    log: CustomerLogItem,
+    onDelete: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault()) }
     val dateStr = remember(log.timestamp) {
@@ -333,6 +340,19 @@ private fun CustomerLogCard(log: CustomerLogItem) {
                                 fontSize = 9.5.sp,
                                 color = Color(0xFFFCD34D),
                                 fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_log_${log.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete log permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

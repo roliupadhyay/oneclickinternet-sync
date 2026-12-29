@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import com.oneclick.adminsync.notifications.AdminAlertMonitorService
 import com.oneclick.adminsync.notifications.AdminAlertNotifier
+import com.oneclick.adminsync.notifications.AlertStateStore
 import com.oneclick.adminsync.notifications.BatteryOptimizationHelper
 import com.oneclick.adminsync.pdf.InvoicePdfHelper
 import com.oneclick.adminsync.ui.components.SubSectionBackHeader
@@ -181,6 +182,8 @@ fun DashboardScreen(
     var isSavingExtraBill by remember { mutableStateOf(false) }
     var deleteLeadTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
     var isDeletingLead by remember { mutableStateOf(false) }
+    var deleteFeedTarget by remember { mutableStateOf<DeleteFeedItemTarget?>(null) }
+    var isDeletingFeedItem by remember { mutableStateOf(false) }
     var ontProvisioningTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
     var showCreateCustomerDialog by remember { mutableStateOf(false) }
     var isCreatingCustomer by remember { mutableStateOf(false) }
@@ -234,7 +237,6 @@ fun DashboardScreen(
         }
     }
 
-    var previousCount by remember { mutableIntStateOf(-1) }
     var isBatteryUnrestricted by remember {
         mutableStateOf(BatteryOptimizationHelper.isIgnoringBatteryOptimizations(context))
     }
@@ -493,34 +495,66 @@ fun DashboardScreen(
     LaunchedEffect(Unit) {
         triggerUpdateCheck(false)
 
-        // 1. Real-time Payments, Bookings & Renewals (+ Instant Paid Payment Success Alert on login & live)
+        // 1. Real-time Payments, Bookings & Renewals (+ Strictly Completed Real Payment Alert & Open Tickets Only)
         launch {
             var paidAlertBaselineLoaded = false
             val seenPaidPaymentIds = HashSet<String>()
+            val seenTicketKeys = HashSet<String>()
             repository.observeAllTransactions().collectLatest { list ->
-                val paidPayments = list
+                val safeList = list.filterNot {
+                    it.deletedByAdmin || AlertStateStore.isDeleted(context, it.collection, it.id)
+                }
+                val paidPayments = safeList
                     .filter {
                         it.collection == "payments" &&
-                            (it.paymentStatus.equals("Paid", ignoreCase = true) || it.isPaid)
+                            it.isStrictCompletedRealPayment &&
+                            !it.adminSeen &&
+                            !it.deletedByAdmin &&
+                            !AlertStateStore.isDocSeen(
+                                context,
+                                it.collection,
+                                it.id,
+                                "txn_${it.collection}_${it.id}",
+                                "track_${it.displayTrackId}",
+                                "inv_${it.displayInvoiceNo}"
+                            )
                     }
                     .sortedWith(
                         compareByDescending<TransactionItem> { it.timestamp.seconds }
                             .thenByDescending { it.timestamp.nanoseconds }
                     )
+                val openTickets = safeList.filter {
+                    it.isTicket &&
+                        !it.isInstalledOrResolved &&
+                        !it.adminSeen &&
+                        !it.deletedByAdmin
+                }
 
-                if (paidPayments.isEmpty()) {
-                    seenPaidPaymentIds.clear()
-                    paidAlertBaselineLoaded = true
-                } else if (!paidAlertBaselineLoaded) {
+                if (!paidAlertBaselineLoaded) {
                     paidAlertBaselineLoaded = true
                     paidPayments.forEach { if (it.id.isNotBlank()) seenPaidPaymentIds.add(it.id) }
+                    openTickets.forEach { if (it.id.isNotBlank()) seenTicketKeys.add("${it.collection}/${it.id}") }
                     val lastSeenPaidId = PaymentSuccessAlertPrefs.getLastSeenPaidPaymentId(context)
-                    val latestPaid = paidPayments.firstOrNull()
-                    if (latestPaid != null && latestPaid.id.isNotBlank() && latestPaid.id != lastSeenPaidId) {
+                    val nowMs = System.currentTimeMillis()
+                    val latestPaid = paidPayments.firstOrNull {
+                        it.id.isNotBlank() &&
+                            it.id != lastSeenPaidId &&
+                            (nowMs - it.resolvedCreatedAtMs) < 24L * 3_600_000L
+                    }
+                    if (latestPaid != null) {
+                        AdminAlertNotifier.markFirestoreDocSeenBestEffort(
+                            context,
+                            latestPaid.collection,
+                            latestPaid.id,
+                            "txn_${latestPaid.collection}_${latestPaid.id}",
+                            "track_${latestPaid.displayTrackId}",
+                            "inv_${latestPaid.displayInvoiceNo}"
+                        )
                         PaymentSuccessAlertPrefs.saveLastSeenPaidPayment(
                             context = context,
                             paymentId = latestPaid.id,
-                            timestampMs = latestPaid.timestamp.seconds * 1000L
+                            timestampMs = latestPaid.resolvedCreatedAtMs,
+                            collection = latestPaid.collection
                         )
                         AdminAlertNotifier.triggerSoundVibrationAndWake(context)
                         activePaymentSuccessAlert = latestPaid
@@ -532,66 +566,63 @@ fun DashboardScreen(
                         isNewInSession && paid.id != lastSeenPaidId
                     }
                     if (newlyArrivedPaid != null) {
+                        AdminAlertNotifier.notifyTransactionItem(context, newlyArrivedPaid)
                         PaymentSuccessAlertPrefs.saveLastSeenPaidPayment(
                             context = context,
                             paymentId = newlyArrivedPaid.id,
-                            timestampMs = newlyArrivedPaid.timestamp.seconds * 1000L
+                            timestampMs = newlyArrivedPaid.resolvedCreatedAtMs,
+                            collection = newlyArrivedPaid.collection
                         )
-                        AdminAlertNotifier.triggerSoundVibrationAndWake(context)
                         activePaymentSuccessAlert = newlyArrivedPaid
+                        val alert = "₹${newlyArrivedPaid.amount.toInt()} from ${newlyArrivedPaid.customerName} (${newlyArrivedPaid.planType})"
+                        newAlertMessage = "💰 Payment Received • $alert"
+                        Toast.makeText(context, "💰 Payment Received: $alert", Toast.LENGTH_LONG).show()
+                    }
+
+                    openTickets.forEach { ticket ->
+                        val ticketKey = "${ticket.collection}/${ticket.id}"
+                        if (ticket.id.isNotBlank() && seenTicketKeys.add(ticketKey) &&
+                            !AlertStateStore.isDocSeen(
+                                context,
+                                ticket.collection,
+                                ticket.id,
+                                "txn_${ticket.collection}_${ticket.id}",
+                                "track_${ticket.displayTrackId}",
+                                "inv_${ticket.displayInvoiceNo}"
+                            )
+                        ) {
+                            AdminAlertNotifier.notifyTransactionItem(context, ticket)
+                            val alert = "${ticket.customerName} (${ticket.planType})"
+                            newAlertMessage = "🎫 New Support Ticket • $alert"
+                            Toast.makeText(context, "🎫 New Support Ticket: $alert", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
 
-                if (previousCount != -1 && list.size > previousCount) {
-                    val latest = list.firstOrNull()
-                    // Avoid double-notifying bookings; observeUnifiedCustomerEntries sends full rich alert
-                    if (latest?.collection != "bookings") {
-                        val title = when {
-                            latest?.isIptvActivation == true -> "📺 One IPTV Activation"
-                            latest?.isTicket == true -> "🎫 New Support Ticket"
-                            latest?.isRenewal == true -> "♻️ New Plan Renewal"
-                            else -> "💰 New Payment Received"
-                        }
-                        val alert = if (latest != null) {
-                            when {
-                                latest.isIptvActivation -> "${latest.customerName} (${latest.planType})"
-                                latest.isTicket -> "${latest.customerName} (${latest.planType})"
-                                else -> "₹${latest.amount.toInt()} from ${latest.customerName} (${latest.planType})"
-                            }
-                        } else {
-                            "New transaction received in real time!"
-                        }
-                        if (latest != null) {
-                            AdminAlertNotifier.notifyTransactionItem(context, latest)
-                        } else {
-                            AdminAlertNotifier.notifyTransaction(
-                                context = context,
-                                title = title,
-                                body = alert,
-                                notificationKey = System.currentTimeMillis().toString()
-                            )
-                        }
-                        newAlertMessage = "$title • $alert"
-                        Toast.makeText(context, "$title: $alert", Toast.LENGTH_LONG).show()
-                    }
-                }
-                previousCount = list.size
-                transactions = list
+                transactions = safeList
             }
         }
 
         // 2. Real-time Unified Customer Entries (bookings, customers, partial_leads from Website & Fiber App)
         launch {
             repository.observeUnifiedCustomerEntries().collect { update ->
-                customerEntries = update.items
+                customerEntries = update.items.filterNot {
+                    it.deletedByAdmin || AlertStateStore.isDeleted(context, it.collection, it.id)
+                }
                 update.newlyAdded.forEach { entry ->
-                    AdminAlertNotifier.notifyCustomerEntry(context, entry)
-                    newAlertMessage = "${entry.notificationTitle} • ${entry.notificationBody}"
-                    Toast.makeText(
-                        context,
-                        "${entry.notificationTitle}: ${entry.name} (${entry.mobile})",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!entry.adminSeen &&
+                        !entry.deletedByAdmin &&
+                        !AlertStateStore.isDeleted(context, entry.collection, entry.id) &&
+                        !AlertStateStore.isDocSeen(context, entry.collection, entry.id, "entry_${entry.collection}_${entry.id}")
+                    ) {
+                        AdminAlertNotifier.notifyCustomerEntry(context, entry)
+                        newAlertMessage = "${entry.notificationTitle} • ${entry.notificationBody}"
+                        Toast.makeText(
+                            context,
+                            "${entry.notificationTitle}: ${entry.name} (${entry.mobile})",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }
@@ -599,15 +630,23 @@ fun DashboardScreen(
         // 3. Real-time Customer Service Requests (Address, Wi-Fi Password, MAC Reset)
         launch {
             repository.observeServiceRequests().collect { update ->
-                serviceRequests = update.items
+                serviceRequests = update.items.filterNot {
+                    it.deletedByAdmin || AlertStateStore.isDeleted(context, "service_requests", it.id)
+                }
                 update.newlyAdded.forEach { req ->
-                    AdminAlertNotifier.notifyServiceRequest(context, req)
-                    newAlertMessage = "${req.notificationTitle} • ${req.notificationBody}"
-                    Toast.makeText(
-                        context,
-                        "${req.notificationTitle}: ${req.notificationBody}",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!req.adminSeen &&
+                        !req.deletedByAdmin &&
+                        !AlertStateStore.isDeleted(context, "service_requests", req.id) &&
+                        !AlertStateStore.isDocSeen(context, "service_requests", req.id, "sreq_${req.id}")
+                    ) {
+                        AdminAlertNotifier.notifyServiceRequest(context, req)
+                        newAlertMessage = "${req.notificationTitle} • ${req.notificationBody}"
+                        Toast.makeText(
+                            context,
+                            "${req.notificationTitle}: ${req.notificationBody}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }
@@ -615,10 +654,18 @@ fun DashboardScreen(
         // 4. Real-time Customer Activities (Login, Booking, Renewal, etc.)
         launch {
             repository.observeCustomerActivities().collect { update ->
-                customerActivities = update.items
+                customerActivities = update.items.filterNot {
+                    it.deletedByAdmin || AlertStateStore.isDeleted(context, "customer_activities", it.id)
+                }
                 update.newlyAdded.forEach { act ->
-                    AdminAlertNotifier.notifyCustomerActivity(context, act)
-                    newAlertMessage = "📌 ${act.displayTitle} • ${act.displayBody}"
+                    if (!act.adminSeen &&
+                        !act.deletedByAdmin &&
+                        !AlertStateStore.isDeleted(context, "customer_activities", act.id) &&
+                        !AlertStateStore.isDocSeen(context, "customer_activities", act.id, "cact_${act.id}")
+                    ) {
+                        AdminAlertNotifier.notifyCustomerActivity(context, act)
+                        newAlertMessage = "📌 ${act.displayTitle} • ${act.displayBody}"
+                    }
                 }
             }
         }
@@ -645,7 +692,9 @@ fun DashboardScreen(
         // 6. Real-time Bilingual Customer Notices & Pop-Ups (notices)
         launch {
             repository.observeNotices().collect { list ->
-                notices = list
+                notices = list.filterNot {
+                    it.deletedByAdmin || AlertStateStore.isDeleted(context, "notices", it.id)
+                }
             }
         }
 
@@ -660,7 +709,11 @@ fun DashboardScreen(
         launch {
             repository.observeCustomerLogs().collect { logs ->
                 val nowMs = System.currentTimeMillis()
-                customerLogs = logs.filterNot { it.isExpiredTestLog(nowMs) }
+                customerLogs = logs.filterNot {
+                    it.deletedByAdmin ||
+                        AlertStateStore.isDeleted(context, "customer_logs", it.id) ||
+                        it.isExpiredTestLog(nowMs)
+                }
             }
         }
 
@@ -675,15 +728,23 @@ fun DashboardScreen(
         // 10. Real-time Referral Rewards (+1 Month FREE) in (default) Firestore DB: referrals
         launch {
             repository.observeReferralRewards().collect { update ->
-                referralRewards = update.items
+                referralRewards = update.items.filterNot {
+                    it.deletedByAdmin || AlertStateStore.isDeleted(context, "referrals", it.id)
+                }
                 update.newlyAdded.forEach { ref ->
-                    AdminAlertNotifier.notifyReferralReward(context, ref)
-                    newAlertMessage = "${ref.notificationTitle} • ${ref.notificationBody}"
-                    Toast.makeText(
-                        context,
-                        "🎁 New Referral: ${ref.displayReferrer} (${ref.displayCode})",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    if (!ref.adminSeen &&
+                        !ref.deletedByAdmin &&
+                        !AlertStateStore.isDeleted(context, "referrals", ref.id) &&
+                        !AlertStateStore.isDocSeen(context, "referrals", ref.id, "ref_${ref.id}")
+                    ) {
+                        AdminAlertNotifier.notifyReferralReward(context, ref)
+                        newAlertMessage = "${ref.notificationTitle} • ${ref.notificationBody}"
+                        Toast.makeText(
+                            context,
+                            "🎁 New Referral: ${ref.displayReferrer} (${ref.displayCode})",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }
@@ -715,7 +776,9 @@ fun DashboardScreen(
 
     LaunchedEffect(Unit) {
         repository.observeExtraBills().collectLatest { list ->
-            extraBills = list
+            extraBills = list.filterNot {
+                it.deletedByAdmin || AlertStateStore.isDeleted(context, it.collection, it.id)
+            }
         }
     }
 
@@ -888,7 +951,6 @@ fun DashboardScreen(
         PaymentSuccessAlertPrefs.clearLastSeenPaidPayment(context)
         activeGatewayTestRequest = null
         searchQuery = ""
-        previousCount = remainingTransactions.size
     }
 
     fun handleQuickStatusUpdate(item: TransactionItem, newStatus: String) {
@@ -1000,18 +1062,37 @@ fun DashboardScreen(
     }
 
     activePaymentSuccessAlert?.let { paidTxn ->
+        fun persistPaidSeen() {
+            val keys = arrayOf(
+                "txn_${paidTxn.collection}_${paidTxn.id}",
+                "track_${paidTxn.displayTrackId}",
+                "inv_${paidTxn.displayInvoiceNo}"
+            )
+            PaymentSuccessAlertPrefs.saveLastSeenPaidPayment(
+                context = context,
+                paymentId = paidTxn.id,
+                timestampMs = paidTxn.resolvedCreatedAtMs,
+                collection = paidTxn.collection
+            )
+            scope.launch {
+                repository.markAlertSeenInFirestore(paidTxn.collection, paidTxn.id, *keys)
+            }
+        }
         PaymentSuccessAlertDialog(
             item = paidTxn,
             onViewA4Invoice = {
+                persistPaidSeen()
                 activePaymentSuccessAlert = null
                 previewInvoiceItem = paidTxn
             },
             onWhatsAppReceipt = {
+                persistPaidSeen()
                 scope.launch {
                     InvoicePdfHelper.sendWhatsAppReceiptAsync(context, paidTxn)
                 }
             },
             onDismiss = {
+                persistPaidSeen()
                 activePaymentSuccessAlert = null
             }
         )
@@ -1991,7 +2072,15 @@ fun DashboardScreen(
                         onEditUtr = { item -> editUtrTarget = item },
                         onToggleKyc = { item, cust, verify -> handleToggleCustomerKyc(item, cust, verify) },
                         onOpenInvoice = { item -> previewInvoiceItem = item },
-                        onWhatsAppReceipt = { item -> InvoicePdfHelper.sendWhatsAppReceipt(context, item) }
+                        onWhatsAppReceipt = { item -> InvoicePdfHelper.sendWhatsAppReceipt(context, item) },
+                        onDeleteItem = { item ->
+                            deleteFeedTarget = DeleteFeedItemTarget(
+                                collection = item.collection,
+                                docId = item.id,
+                                title = "Delete Live Feed Item?",
+                                subtitle = "${item.customerName.ifBlank { "Customer" }} • ₹${item.amount.toInt()} (${item.displayInvoiceNo})"
+                            )
+                        }
                     )
                 }
                 item(key = "compact_home_dashboard") {
@@ -2034,7 +2123,8 @@ fun DashboardScreen(
                                     "trackId" to "TEST/99999",
                                     "amount" to "999",
                                     "customerName" to "Test Customer",
-                                    "paymentMethod" to "PhonePe UPI"
+                                    "paymentMethod" to "PhonePe UPI",
+                                    "isManualTestAlert" to "true"
                                 )
                             )
                             Toast.makeText(context, "Test Alert triggered! Check sound, vibration & lock screen.", Toast.LENGTH_LONG).show()
@@ -2186,7 +2276,8 @@ fun DashboardScreen(
                                     "trackId" to "TEST/99999",
                                     "amount" to "999",
                                     "customerName" to "Test Customer",
-                                    "paymentMethod" to "PhonePe UPI"
+                                    "paymentMethod" to "PhonePe UPI",
+                                    "isManualTestAlert" to "true"
                                 )
                             )
                             Toast.makeText(context, "Test Alert triggered! Check sound, vibration & lock screen.", Toast.LENGTH_LONG).show()
@@ -2277,7 +2368,15 @@ fun DashboardScreen(
                     logs = customerLogs,
                     searchQuery = searchQuery,
                     logFilter = logFilter,
-                    onFilterChange = { logFilter = it }
+                    onFilterChange = { logFilter = it },
+                    onDeleteLog = { log ->
+                        deleteFeedTarget = DeleteFeedItemTarget(
+                            collection = "customer_logs",
+                            docId = log.id,
+                            title = "Delete Customer Log?",
+                            subtitle = "${log.identityTitle} • ${log.typedText.ifBlank { log.actionRaw }.take(60)}"
+                        )
+                    }
                 )
             } else if (activeSection == "customers") {
                 item(key = "cust_delete_all_banner") {
@@ -2524,6 +2623,30 @@ fun DashboardScreen(
                             mobileNumber = ticket.mobileNumber,
                             planOrIssue = ticket.planType
                         )
+                    },
+                    onDeleteTicket = { ticket ->
+                        deleteFeedTarget = DeleteFeedItemTarget(
+                            collection = ticket.collection,
+                            docId = ticket.id,
+                            title = "Delete Support Ticket?",
+                            subtitle = "${ticket.customerName} • ${ticket.planType}"
+                        )
+                    },
+                    onDeleteRequest = { req ->
+                        deleteFeedTarget = DeleteFeedItemTarget(
+                            collection = "service_requests",
+                            docId = req.id,
+                            title = "Delete Service Request?",
+                            subtitle = "${req.customerName} • ${req.notificationTitle}"
+                        )
+                    },
+                    onDeleteActivity = { act ->
+                        deleteFeedTarget = DeleteFeedItemTarget(
+                            collection = "customer_activities",
+                            docId = act.id,
+                            title = "Delete Activity Item?",
+                            subtitle = "${act.displayTitle} • ${act.displayBody.take(60)}"
+                        )
                     }
                 )
             } else if (activeSection == "referrals") {
@@ -2561,7 +2684,15 @@ fun DashboardScreen(
                     busyReferralIds = busyReferralIds,
                     onFilterChange = { referralFilter = it },
                     onRequestApprove = { ref -> approveReferralTarget = ref },
-                    onRequestReject = { ref -> rejectReferralTarget = ref }
+                    onRequestReject = { ref -> rejectReferralTarget = ref },
+                    onDeleteReferral = { ref ->
+                        deleteFeedTarget = DeleteFeedItemTarget(
+                            collection = "referrals",
+                            docId = ref.id,
+                            title = "Delete Referral Entry?",
+                            subtitle = "${ref.displayCode} • ${ref.displayReferrer} → ${ref.displayReferred}"
+                        )
+                    }
                 )
             } else if (activeSection == "olt_monitor") {
                 val registeredCustomers = customerEntries.filter { it.collection == "customers" }
@@ -2699,7 +2830,15 @@ fun DashboardScreen(
                     editingBillTarget = bill
                     showCustomBillDialog = true
                 },
-                onOpenPdf = { bill -> previewInvoiceItem = bill }
+                onOpenPdf = { bill -> previewInvoiceItem = bill },
+                onDeleteBill = { bill ->
+                    deleteFeedTarget = DeleteFeedItemTarget(
+                        collection = bill.collection,
+                        docId = bill.id,
+                        title = "Delete Generated Bill?",
+                        subtitle = "${bill.customerName} • ₹${bill.amount.toInt()} (${bill.displayInvoiceNo})"
+                    )
+                }
             )
 
             // Section Header
@@ -2771,7 +2910,15 @@ fun DashboardScreen(
                         onQuickStatusUpdate = { status -> handleQuickStatusUpdate(item, status) },
                         onEditUtr = { editUtrTarget = item },
                         onToggleKyc = { verify -> handleToggleCustomerKyc(item, matchedCustomer, verify) },
-                        onWhatsAppReceipt = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) }
+                        onWhatsAppReceipt = { InvoicePdfHelper.sendWhatsAppReceipt(context, item) },
+                        onDelete = {
+                            deleteFeedTarget = DeleteFeedItemTarget(
+                                collection = item.collection,
+                                docId = item.id,
+                                title = "Delete Live Feed Item?",
+                                subtitle = "${item.customerName.ifBlank { "Customer" }} • ₹${item.amount.toInt()} (${item.displayInvoiceNo})"
+                            )
+                        }
                     )
                 }
             }
@@ -3373,4 +3520,117 @@ fun DashboardScreen(
             }
         )
     }
+
+    deleteFeedTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingFeedItem) deleteFeedTarget = null },
+            title = {
+                Text(
+                    text = target.title,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Text(
+                    text = "Permanently delete \"${target.subtitle}\" from Firestore (${target.collection})? Deleted items will never reappear on refresh or restart.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDeletingFeedItem,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("confirm_delete_feed_item_button"),
+                    onClick = {
+                        isDeletingFeedItem = true
+                        scope.launch {
+                            val res = repository.deleteFeedItemPermanently(
+                                collection = target.collection,
+                                docId = target.docId
+                            )
+                            isDeletingFeedItem = false
+                            res.fold(
+                                onSuccess = {
+                                    transactions = transactions.filterNot {
+                                        it.collection == target.collection && it.id == target.docId
+                                    }
+                                    extraBills = extraBills.filterNot {
+                                        it.collection == target.collection && it.id == target.docId
+                                    }
+                                    serviceRequests = serviceRequests.filterNot {
+                                        target.collection == "service_requests" && it.id == target.docId
+                                    }
+                                    customerActivities = customerActivities.filterNot {
+                                        target.collection == "customer_activities" && it.id == target.docId
+                                    }
+                                    customerLogs = customerLogs.filterNot {
+                                        target.collection == "customer_logs" && it.id == target.docId
+                                    }
+                                    referralRewards = referralRewards.filterNot {
+                                        target.collection == "referrals" && it.id == target.docId
+                                    }
+                                    notices = notices.filterNot {
+                                        target.collection == "notices" && it.id == target.docId
+                                    }
+                                    if (activePaymentSuccessAlert?.let {
+                                            it.collection == target.collection && it.id == target.docId
+                                        } == true
+                                    ) {
+                                        activePaymentSuccessAlert = null
+                                    }
+                                    deleteFeedTarget = null
+                                    Toast.makeText(
+                                        context,
+                                        "Deleted permanently. It will not reappear.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(
+                                        context,
+                                        "Delete failed: ${err.localizedMessage ?: "Check connection"}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    }
+                ) {
+                    if (isDeletingFeedItem) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Deleting...")
+                    } else {
+                        Text("Delete Permanently", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingFeedItem,
+                    onClick = { deleteFeedTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
+
+private data class DeleteFeedItemTarget(
+    val collection: String,
+    val docId: String,
+    val title: String,
+    val subtitle: String
+)

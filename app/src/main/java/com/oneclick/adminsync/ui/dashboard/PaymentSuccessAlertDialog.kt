@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.oneclick.adminsync.data.model.TransactionItem
+import com.oneclick.adminsync.notifications.AlertStateStore
 import com.oneclick.adminsync.pdf.InvoicePdfHelper
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -54,8 +55,20 @@ object PaymentSuccessAlertPrefs {
             .getLong(KEY_LAST_SEEN_PAID_PAYMENT_TS_MS, 0L)
     }
 
-    fun saveLastSeenPaidPayment(context: Context, paymentId: String, timestampMs: Long) {
+    fun isPaymentSeen(context: Context, paymentId: String, collection: String = "payments"): Boolean {
+        if (paymentId.isBlank()) return false
+        return getLastSeenPaidPaymentId(context) == paymentId.trim() ||
+            AlertStateStore.isDocSeen(context, collection, paymentId)
+    }
+
+    fun saveLastSeenPaidPayment(
+        context: Context,
+        paymentId: String,
+        timestampMs: Long,
+        collection: String = "payments"
+    ) {
         if (paymentId.isBlank()) return
+        AlertStateStore.markDocSeen(context, collection, paymentId)
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()

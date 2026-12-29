@@ -46,6 +46,7 @@ import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.oneclick.adminsync.AdminSyncApplication
+import com.oneclick.adminsync.notifications.AlertStateStore
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.CancellationException
@@ -273,8 +274,9 @@ class OneClickRepository(context: Context) {
                 val expiredPaymentIds = mutableListOf<String>()
                 val colMap = mutableMapOf<String, TransactionItem>()
                 snapshot.documents.forEach { doc ->
+                    if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@forEach
                     val item = mapDocumentToTransaction(doc, col)
-                    if (item != null) {
+                    if (item != null && !item.deletedByAdmin) {
                         if (col == "payments" && item.isExpiredTestPayment(nowMs)) {
                             expiredPaymentIds.add(doc.id)
                         } else {
@@ -317,13 +319,22 @@ class OneClickRepository(context: Context) {
             if (initialized) {
                 snapshot.documentChanges.forEach { change ->
                     if (change.type == DocumentChange.Type.ADDED) {
-                        mapDocumentToServiceRequest(change.document)?.let { newlyAdded.add(it) }
+                        mapDocumentToServiceRequest(change.document)?.let { item ->
+                            if (!item.deletedByAdmin &&
+                                !item.adminSeen &&
+                                !AlertStateStore.isDeleted(appContext, "service_requests", item.id) &&
+                                !AlertStateStore.isDocSeen(appContext, "service_requests", item.id, "req_${item.id}")
+                            ) {
+                                newlyAdded.add(item)
+                            }
+                        }
                     }
                 }
             }
 
             val items = snapshot.documents
                 .mapNotNull { mapDocumentToServiceRequest(it) }
+                .filter { !it.deletedByAdmin && !AlertStateStore.isDeleted(appContext, "service_requests", it.id) }
                 .sortedWith(
                     compareByDescending<ServiceRequestItem> { it.timestamp.seconds }
                         .thenByDescending { it.timestamp.nanoseconds }
@@ -347,13 +358,22 @@ class OneClickRepository(context: Context) {
             if (initialized) {
                 snapshot.documentChanges.forEach { change ->
                     if (change.type == DocumentChange.Type.ADDED) {
-                        mapDocumentToCustomerActivity(change.document)?.let { newlyAdded.add(it) }
+                        mapDocumentToCustomerActivity(change.document)?.let { item ->
+                            if (!item.deletedByAdmin &&
+                                !item.adminSeen &&
+                                !AlertStateStore.isDeleted(appContext, "customer_activities", item.id) &&
+                                !AlertStateStore.isDocSeen(appContext, "customer_activities", item.id, "act_${item.id}")
+                            ) {
+                                newlyAdded.add(item)
+                            }
+                        }
                     }
                 }
             }
 
             val items = snapshot.documents
                 .mapNotNull { mapDocumentToCustomerActivity(it) }
+                .filter { !it.deletedByAdmin && !AlertStateStore.isDeleted(appContext, "customer_activities", it.id) }
                 .sortedWith(
                     compareByDescending<CustomerActivityItem> { it.timestamp.seconds }
                         .thenByDescending { it.timestamp.nanoseconds }
@@ -388,7 +408,12 @@ class OneClickRepository(context: Context) {
             ) { snapshot ->
                 val colMap = mutableMapOf<String, UnifiedCustomerEntry>()
                 snapshot.documents.forEach { doc ->
-                    mapDocumentToUnifiedEntry(doc, col)?.let { colMap[doc.id] = it }
+                    if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@forEach
+                    mapDocumentToUnifiedEntry(doc, col)?.let { entry ->
+                        if (!entry.deletedByAdmin) {
+                            colMap[doc.id] = entry
+                        }
+                    }
                 }
 
                 val (combined, newlyAdded) = synchronized(stateLock) {
@@ -396,7 +421,15 @@ class OneClickRepository(context: Context) {
                     if (initializedMap[col] == true) {
                         snapshot.documentChanges.forEach { change ->
                             if (change.type == DocumentChange.Type.ADDED) {
-                                mapDocumentToUnifiedEntry(change.document, col)?.let { addedList.add(it) }
+                                mapDocumentToUnifiedEntry(change.document, col)?.let { entry ->
+                                    if (!entry.deletedByAdmin &&
+                                        !entry.adminSeen &&
+                                        !AlertStateStore.isDeleted(appContext, col, entry.id) &&
+                                        !AlertStateStore.isDocSeen(appContext, col, entry.id, "entry_${col}_${entry.id}")
+                                    ) {
+                                        addedList.add(entry)
+                                    }
+                                }
                             }
                         }
                     }
@@ -513,7 +546,9 @@ class OneClickRepository(context: Context) {
             pppoePassword = extractString(data, "pppoePassword", "pppoe_password", "pppoePass"),
             pppoeServiceName = extractString(data, "pppoeServiceName", "pppoe_service_name", "serviceName"),
             onuMac = extractString(data, "onuMac", "onu_mac", "macAddress", "mac"),
-            documents = embeddedDocs
+            documents = embeddedDocs,
+            adminSeen = (data["adminSeen"] as? Boolean) == true,
+            deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
         )
     }
 
@@ -747,10 +782,13 @@ class OneClickRepository(context: Context) {
 
     suspend fun markServiceRequestCompleted(requestId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            AlertStateStore.markDocSeen(appContext, "service_requests", requestId, "req_$requestId")
             db.collection("service_requests").document(requestId)
                 .set(
                     mapOf(
                         "status" to "Completed",
+                        "adminSeen" to true,
+                        "adminSeenAt" to FieldValue.serverTimestamp(),
                         "completedAt" to FieldValue.serverTimestamp(),
                         "completedBy" to "oneclicknet",
                         "updatedAt" to FieldValue.serverTimestamp(),
@@ -782,6 +820,7 @@ class OneClickRepository(context: Context) {
         ) { snapshot ->
             val items = snapshot.documents
                 .mapNotNull { mapDocumentToReferralReward(it) }
+                .filter { !it.deletedByAdmin && !AlertStateStore.isDeleted(appContext, "referrals", it.id) }
                 .sortedWith(
                     compareByDescending<ReferralRewardItem> { it.timestamp.seconds }
                         .thenByDescending { it.timestamp.nanoseconds }
@@ -793,7 +832,10 @@ class OneClickRepository(context: Context) {
                 emptyList()
             } else {
                 items.filter { item ->
-                    seenIds.add(item.id) && item.isPending
+                    seenIds.add(item.id) &&
+                        item.isPending &&
+                        !item.adminSeen &&
+                        !AlertStateStore.isDocSeen(appContext, "referrals", item.id, "ref_${item.id}")
                 }
             }
 
@@ -838,7 +880,9 @@ class OneClickRepository(context: Context) {
             previousExpiryDate = extractString(data, "previousExpiryDate"),
             newExpiryDate = extractString(data, "newExpiryDate"),
             timestamp = extractTimestamp(data),
-            approvedAt = approvedTs
+            approvedAt = approvedTs,
+            adminSeen = (data["adminSeen"] as? Boolean) == true,
+            deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
         )
     }
 
@@ -958,6 +1002,8 @@ class OneClickRepository(context: Context) {
                 "status" to "Approved",
                 "rewardStatus" to "Approved",
                 "approvalStatus" to "Approved",
+                "adminSeen" to true,
+                "adminSeenAt" to FieldValue.serverTimestamp(),
                 "rewardLabel" to rewardText,
                 "rewardMonths" to months,
                 "rewardDays" to days,
@@ -971,6 +1017,7 @@ class OneClickRepository(context: Context) {
             if (nextExpiry.isNotBlank()) refUpdates["newExpiryDate"] = nextExpiry
             if (note.isNotBlank()) refUpdates["notes"] = note.trim()
 
+            AlertStateStore.markDocSeen(appContext, "referrals", referral.id, "ref_${referral.id}")
             db.collection("referrals").document(referral.id)
                 .set(refUpdates, SetOptions.merge())
                 .await()
@@ -985,6 +1032,7 @@ class OneClickRepository(context: Context) {
                         "userId" to referral.referrerUserId,
                         "mobileNumber" to referral.referrerMobile,
                         "status" to "Approved",
+                        "adminSeen" to true,
                         "details" to "Approved ${referral.displayCode} (+1 Month FREE) for referring ${referral.displayReferred}" +
                             if (nextExpiry.isNotBlank()) " • Expiry extended to $nextExpiry" else "",
                         "timestamp" to FieldValue.serverTimestamp(),
@@ -1014,12 +1062,15 @@ class OneClickRepository(context: Context) {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val cleanReason = reason.trim().ifBlank { "Rejected by operator" }
+            AlertStateStore.markDocSeen(appContext, "referrals", referralId, "ref_$referralId")
             db.collection("referrals").document(referralId)
                 .set(
                     mapOf(
                         "status" to "Rejected",
                         "rewardStatus" to "Rejected",
                         "approvalStatus" to "Rejected",
+                        "adminSeen" to true,
+                        "adminSeenAt" to FieldValue.serverTimestamp(),
                         "referrerRewardApplied" to false,
                         "rejectedAt" to FieldValue.serverTimestamp(),
                         "rejectedBy" to "oneclicknet",
@@ -1122,7 +1173,9 @@ class OneClickRepository(context: Context) {
             status = extractString(data, "status", "requestStatus").ifBlank { "Pending" },
             timestamp = extractTimestamp(data),
             completedAt = completedTs,
-            completedBy = extractString(data, "completedBy", "resolvedBy")
+            completedBy = extractString(data, "completedBy", "resolvedBy"),
+            adminSeen = (data["adminSeen"] as? Boolean) == true,
+            deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
         )
     }
 
@@ -1138,7 +1191,9 @@ class OneClickRepository(context: Context) {
             description = extractString(data, "description", "message", "details", "note", "info"),
             amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"]),
             status = extractString(data, "status"),
-            timestamp = extractTimestamp(data)
+            timestamp = extractTimestamp(data),
+            adminSeen = (data["adminSeen"] as? Boolean) == true,
+            deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
         )
     }
 
@@ -1290,7 +1345,9 @@ class OneClickRepository(context: Context) {
                 serviceStartDate = extractString(data, "serviceStartDate", "activationDate", "startDate", "planStartDate", "activatedAt"),
                 serviceEndDate = extractString(data, "serviceEndDate", "expiryDate", "expiry_date", "endDate", "validTill", "planEndDate"),
                 expiresAtMs = expiresAtMsVal,
-                createdAtMs = createdAtMsVal
+                createdAtMs = createdAtMsVal,
+                adminSeen = (data["adminSeen"] as? Boolean) == true,
+                deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
             )
     }
 
@@ -1624,9 +1681,12 @@ class OneClickRepository(context: Context) {
 
     suspend fun updateTransactionStatus(item: TransactionItem, newStatus: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            AlertStateStore.markDocSeen(appContext, item.collection, item.id, "txn_${item.collection}_${item.id}", "track_${item.displayTrackId}", "inv_${item.displayInvoiceNo}")
             val updates = if (item.collection == "bookings") {
                 val base = mutableMapOf<String, Any>(
                     "paymentStatus" to newStatus,
+                    "adminSeen" to true,
+                    "adminSeenAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "updatedAtMs" to System.currentTimeMillis()
                 )
@@ -1638,6 +1698,8 @@ class OneClickRepository(context: Context) {
                 mapOf(
                     "status" to newStatus,
                     "paymentStatus" to newStatus,
+                    "adminSeen" to true,
+                    "adminSeenAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                     "updatedAtMs" to System.currentTimeMillis()
                 )
@@ -1677,9 +1739,12 @@ class OneClickRepository(context: Context) {
         try {
             val cleanStatus = newStatus.trim()
             val cleanUtr = utrId.trim()
+            AlertStateStore.markDocSeen(appContext, item.collection, item.id, "txn_${item.collection}_${item.id}", "track_${item.displayTrackId}", "inv_${item.displayInvoiceNo}")
             val updates = mutableMapOf<String, Any>(
                 "status" to cleanStatus,
                 "paymentStatus" to cleanStatus,
+                "adminSeen" to true,
+                "adminSeenAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "updatedAtMs" to System.currentTimeMillis()
             )
@@ -1991,10 +2056,13 @@ class OneClickRepository(context: Context) {
                 "Hi $customerName, your support ticket has been verified with OTP and marked Resolved."
             }
 
+            AlertStateStore.markDocSeen(appContext, collection, docId)
             val updates = hashMapOf<String, Any>(
                 "status" to targetStatus,
                 (if (collection == "bookings") "bookingStatus" else "ticketStatus") to targetStatus,
                 "technicianStatus" to "Completed",
+                "adminSeen" to true,
+                "adminSeenAt" to FieldValue.serverTimestamp(),
                 "completionOtp" to "",
                 "otpVerified" to true,
                 "otpLocked" to true,
@@ -2165,14 +2233,17 @@ class OneClickRepository(context: Context) {
                 "isCustomBill" to item.isCustomBill,
                 "isExtraBill" to item.isExtraBill,
                 "excludeFromCollection" to item.excludeFromCollection,
+                "adminSeen" to true,
                 "source" to item.source
             )
             val docRef = db.collection(item.collection).add(payload).await()
+            AlertStateStore.markDocSeen(appContext, item.collection, docRef.id, "inv_$invoiceNumber")
             val saved = item.copy(
                 id = docRef.id,
                 invoiceNo = invoiceNumber,
                 utrId = refId,
-                speedOrValidity = item.displayValidity
+                speedOrValidity = item.displayValidity,
+                adminSeen = true
             )
             if (saved.isPaid) {
                 triggerReceiptAlertInBackground(
@@ -2373,6 +2444,7 @@ class OneClickRepository(context: Context) {
                 "isCustomBill" to false,
                 "isTestPayment" to false,
                 "isTest" to false,
+                "adminSeen" to true,
                 "createdBy" to "admin",
                 "operatorId" to "oneclicknet",
                 "billCategory" to "New Customer ID (Admin)",
@@ -2389,6 +2461,15 @@ class OneClickRepository(context: Context) {
             batch.set(customerRef, customerPayload, SetOptions.merge())
             batch.set(paymentDocRef, paymentPayload)
             batch.commit().await()
+
+            AlertStateStore.markDocSeen(
+                appContext,
+                "payments",
+                paymentDocRef.id,
+                "track_$trackId",
+                "inv_$invoiceNumber"
+            )
+            AlertStateStore.markDocSeen(appContext, "customers", cleanUserId, "entry_customers_$cleanUserId")
 
             val savedTxn = TransactionItem(
                 id = paymentDocRef.id,
@@ -2419,7 +2500,8 @@ class OneClickRepository(context: Context) {
                 source = "AdminSync",
                 serviceStartDate = startDateStr,
                 serviceEndDate = expiryDateStr,
-                createdAtMs = nowMs
+                createdAtMs = nowMs,
+                adminSeen = true
             )
 
             triggerReceiptAlertInBackground(
@@ -2510,11 +2592,13 @@ class OneClickRepository(context: Context) {
                 "isCustomBill" to true,
                 "isExtraBill" to true,
                 "excludeFromCollection" to true,
+                "adminSeen" to true,
                 "collection" to "extra_bills",
                 "source" to "AdminSync"
             )
 
             val docRef = db.collection("extra_bills").add(payload).await()
+            AlertStateStore.markDocSeen(appContext, "extra_bills", docRef.id, "track_$trackId", "inv_$invoiceNumber")
             val saved = item.copy(
                 id = docRef.id,
                 collection = "extra_bills",
@@ -2529,7 +2613,8 @@ class OneClickRepository(context: Context) {
                 isExtraBill = true,
                 excludeFromCollection = true,
                 source = "AdminSync",
-                createdAtMs = nowMs
+                createdAtMs = nowMs,
+                adminSeen = true
             )
             Result.success(saved)
         } catch (ce: CancellationException) {
@@ -2551,7 +2636,11 @@ class OneClickRepository(context: Context) {
             limitCount = REALTIME_QUERY_LIMIT
         ) { snapshot ->
             val items = snapshot.documents
-                .mapNotNull { doc -> mapDocumentToTransaction(doc, "extra_bills") }
+                .mapNotNull { doc ->
+                    if (AlertStateStore.isDeleted(appContext, "extra_bills", doc.id)) return@mapNotNull null
+                    mapDocumentToTransaction(doc, "extra_bills")
+                }
+                .filter { !it.deletedByAdmin }
                 .sortedWith(
                     compareByDescending<TransactionItem> { it.timestamp.seconds }
                         .thenByDescending { it.timestamp.nanoseconds }
@@ -2781,6 +2870,9 @@ class OneClickRepository(context: Context) {
         ) { snapshot ->
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
+                val deletedFlag = (data["deletedByAdmin"] as? Boolean) == true ||
+                    AlertStateStore.isDeleted(appContext, "notices", doc.id)
+                if (deletedFlag) return@mapNotNull null
                 val createdTs = extractTimestamp(data)
                 val rawTargetUser = extractString(data, "targetUserId", "userId")
                 val rawTopic = extractString(data, "fcmTopic", "topic")
@@ -2808,7 +2900,8 @@ class OneClickRepository(context: Context) {
                     attachmentStoragePath = extractString(data, "attachmentStoragePath", "storagePath"),
                     operatorId = extractString(data, "operatorId", "createdBy").ifBlank { "oneclicknet" },
                     createdAt = createdTs,
-                    pushDelivered = extractBoolean(data, false, "pushDelivered", "fcmSent")
+                    pushDelivered = extractBoolean(data, false, "pushDelivered", "fcmSent"),
+                    deletedByAdmin = false
                 )
             }.sortedByDescending { it.createdAt.seconds }
 
@@ -3094,8 +3187,99 @@ class OneClickRepository(context: Context) {
         }
     }
 
+    suspend fun markAlertSeenInFirestore(
+        collection: String,
+        docId: String,
+        vararg extraKeys: String?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanCol = collection.trim()
+        val cleanId = docId.trim()
+        AlertStateStore.markDocSeen(appContext, cleanCol, cleanId, *extraKeys)
+        if (cleanCol.isBlank() || cleanId.isBlank()) {
+            return@withContext Result.success(Unit)
+        }
+        try {
+            db.collection(cleanCol)
+                .document(cleanId)
+                .set(
+                    mapOf(
+                        "adminSeen" to true,
+                        "adminSeenAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to System.currentTimeMillis()
+                    ),
+                    SetOptions.merge()
+                )
+                .await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Failed to mark $cleanCol/$cleanId adminSeen", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Permanently deletes a live feed / notification / payment / ticket / request / activity / referral / log item:
+     * 1) Saves `collection/docId` in local persistent `AlertStateStore` (`deleted_feed_ids`) so it never reappears.
+     * 2) Marks `deletedByAdmin: true` + `adminSeen: true` best-effort before deleting the Firestore document.
+     * 3) Deletes the document from Firestore `(default)` DB.
+     */
+    suspend fun deleteFeedItemPermanently(
+        collection: String,
+        docId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanCol = collection.trim()
+        val cleanId = docId.trim()
+        if (cleanCol.isBlank() || cleanId.isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Invalid target ($cleanCol/$cleanId).")
+            )
+        }
+        AlertStateStore.markDeleted(appContext, cleanCol, cleanId)
+        try {
+            val docRef = db.collection(cleanCol).document(cleanId)
+            val noticeStoragePath = if (cleanCol == "notices") {
+                try {
+                    docRef.get().await().getString("attachmentStoragePath").orEmpty()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    ""
+                }
+            } else {
+                ""
+            }
+            try {
+                docRef.set(
+                    mapOf(
+                        "deletedByAdmin" to true,
+                        "adminSeen" to true,
+                        "deletedAt" to FieldValue.serverTimestamp(),
+                        "deletedAtMs" to System.currentTimeMillis()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
+            if (noticeStoragePath.startsWith("pushed_files/")) {
+                cleanupNoticeStorageFile(noticeStoragePath)
+            }
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to permanently delete $cleanCol/$cleanId", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun deleteNotice(noticeId: String): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            AlertStateStore.markDeleted(appContext, "notices", noticeId)
             val docRef = db.collection("notices").document(noticeId)
             val storagePath = try {
                 docRef.get().await().getString("attachmentStoragePath").orEmpty()
@@ -3103,6 +3287,12 @@ class OneClickRepository(context: Context) {
                 throw ce
             } catch (_: Exception) {
                 ""
+            }
+            try {
+                docRef.set(mapOf("deletedByAdmin" to true, "adminSeen" to true), SetOptions.merge()).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
             }
             docRef.delete().await()
             cleanupNoticeStorageFile(storagePath)
@@ -3118,6 +3308,7 @@ class OneClickRepository(context: Context) {
         val uniqueIds = noticeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (uniqueIds.isEmpty()) return@withContext Result.success(0)
         try {
+            uniqueIds.forEach { AlertStateStore.markDeleted(appContext, "notices", it) }
             val storagePaths = mutableListOf<String>()
             uniqueIds.forEach { id ->
                 try {
@@ -3152,6 +3343,7 @@ class OneClickRepository(context: Context) {
         try {
             val snapshot = db.collection("notices").get().await()
             val ids = snapshot.documents.map { it.id }
+            ids.forEach { AlertStateStore.markDeleted(appContext, "notices", it) }
             val storagePaths = snapshot.documents.mapNotNull { doc ->
                 doc.getString("attachmentStoragePath")?.takeIf { it.startsWith("pushed_files/") }
             }.distinct()
@@ -3260,7 +3452,15 @@ class OneClickRepository(context: Context) {
             )
         }
         try {
-            db.collection(cleanCol).document(cleanId).delete().await()
+            AlertStateStore.markDeleted(appContext, cleanCol, cleanId)
+            val docRef = db.collection(cleanCol).document(cleanId)
+            try {
+                docRef.set(mapOf("deletedByAdmin" to true, "adminSeen" to true), SetOptions.merge()).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -3287,7 +3487,15 @@ class OneClickRepository(context: Context) {
             )
         }
         try {
-            db.collection(cleanCol).document(cleanId).delete().await()
+            AlertStateStore.markDeleted(appContext, cleanCol, cleanId)
+            val docRef = db.collection(cleanCol).document(cleanId)
+            try {
+                docRef.set(mapOf("deletedByAdmin" to true, "adminSeen" to true), SetOptions.merge()).await()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
+            docRef.delete().await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -3780,6 +3988,9 @@ class OneClickRepository(context: Context) {
             val expiredLogIds = mutableListOf<String>()
             val items = snapshot.documents.mapNotNull { doc ->
                 val data = doc.data ?: return@mapNotNull null
+                val deletedFlag = (data["deletedByAdmin"] as? Boolean) == true ||
+                    AlertStateStore.isDeleted(appContext, "customer_logs", doc.id)
+                if (deletedFlag) return@mapNotNull null
                 val rawSource = extractString(
                     data,
                     "source",
@@ -3849,7 +4060,8 @@ class OneClickRepository(context: Context) {
                     isTypingEvent = extractBoolean(data, false, "isTyping", "typing", "isLiveTyping", "isPartial"),
                     timestamp = ts,
                     expiresAtMs = expiresAtMsVal,
-                    createdAtMs = createdAtMsVal
+                    createdAtMs = createdAtMsVal,
+                    deletedByAdmin = false
                 )
 
                 if (logItem.isExpiredTestLog(nowMs)) {

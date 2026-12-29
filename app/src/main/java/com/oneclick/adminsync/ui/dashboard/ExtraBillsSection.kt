@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material3.*
@@ -25,7 +26,8 @@ import com.oneclick.adminsync.pdf.InvoicePdfHelper
 fun LazyListScope.generatedExtraBillsItems(
     bills: List<TransactionItem>,
     onEditBill: (TransactionItem) -> Unit,
-    onOpenPdf: (TransactionItem) -> Unit
+    onOpenPdf: (TransactionItem) -> Unit,
+    onDeleteBill: ((TransactionItem) -> Unit)? = null
 ) {
     if (bills.isEmpty()) return
 
@@ -58,7 +60,8 @@ fun LazyListScope.generatedExtraBillsItems(
         GeneratedExtraBillCard(
             bill = bill,
             onEdit = { onEditBill(bill) },
-            onOpenPdf = { onOpenPdf(bill) }
+            onOpenPdf = { onOpenPdf(bill) },
+            onDelete = if (onDeleteBill != null) ({ onDeleteBill(bill) }) else null
         )
     }
 }
@@ -67,7 +70,8 @@ fun LazyListScope.generatedExtraBillsItems(
 private fun GeneratedExtraBillCard(
     bill: TransactionItem,
     onEdit: () -> Unit,
-    onOpenPdf: () -> Unit
+    onOpenPdf: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val isExtraCollection = bill.isExtraBill || bill.excludeFromCollection || bill.collection == "extra_bills"
     val accent = if (isExtraCollection) Color(0xFF0D9488) else Color(0xFF2563EB)
@@ -126,24 +130,39 @@ private fun GeneratedExtraBillCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = InvoicePdfHelper.formatInr(bill.amount),
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 15.sp,
-                        color = accent
-                    )
-                    Surface(
-                        color = accent.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(6.dp)
-                    ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = if (isExtraCollection) "EXTRA BILL" else "CUSTOM BILL",
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = accent,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            text = InvoicePdfHelper.formatInr(bill.amount),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 15.sp,
+                            color = accent
                         )
+                        Surface(
+                            color = accent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = if (isExtraCollection) "EXTRA BILL" else "CUSTOM BILL",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = accent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_extra_bill_${bill.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete bill permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }

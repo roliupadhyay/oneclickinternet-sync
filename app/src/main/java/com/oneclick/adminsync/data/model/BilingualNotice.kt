@@ -124,7 +124,8 @@ data class BilingualNotice(
     val attachmentStoragePath: String = "",
     val operatorId: String = "oneclicknet",
     val createdAt: Timestamp = Timestamp.now(),
-    val pushDelivered: Boolean = false
+    val pushDelivered: Boolean = false,
+    val deletedByAdmin: Boolean = false
 ) {
     val noticeType: NoticeType get() = NoticeType.fromKey(type)
     val isSingleUser: Boolean get() = targetUserId.isNotBlank()

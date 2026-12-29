@@ -33,7 +33,8 @@ data class CustomerLogItem(
     val isTypingEvent: Boolean = false,
     val timestamp: Timestamp = Timestamp.now(),
     val expiresAtMs: Long = 0L,
-    val createdAtMs: Long = 0L
+    val createdAtMs: Long = 0L,
+    val deletedByAdmin: Boolean = false
 ) {
     val isFiberApp: Boolean
         get() {

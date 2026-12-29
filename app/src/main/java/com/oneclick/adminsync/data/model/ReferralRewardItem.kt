@@ -24,7 +24,9 @@ data class ReferralRewardItem(
     val previousExpiryDate: String = "",
     val newExpiryDate: String = "",
     val timestamp: Timestamp = Timestamp.now(),
-    val approvedAt: Timestamp? = null
+    val approvedAt: Timestamp? = null,
+    val adminSeen: Boolean = false,
+    val deletedByAdmin: Boolean = false
 ) {
     val isApproved: Boolean
         get() {

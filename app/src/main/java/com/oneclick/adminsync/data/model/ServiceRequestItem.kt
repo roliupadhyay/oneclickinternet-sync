@@ -21,7 +21,9 @@ data class ServiceRequestItem(
     val status: String = "Pending",
     val timestamp: Timestamp = Timestamp.now(),
     val completedAt: Timestamp? = null,
-    val completedBy: String = ""
+    val completedBy: String = "",
+    val adminSeen: Boolean = false,
+    val deletedByAdmin: Boolean = false
 ) {
     val type: ServiceRequestType
         get() {

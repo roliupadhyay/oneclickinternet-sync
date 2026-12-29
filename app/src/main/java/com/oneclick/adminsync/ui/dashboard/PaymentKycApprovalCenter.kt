@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -32,6 +33,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -231,7 +233,8 @@ fun PaymentKycApprovalCenterHomeCard(
     onEditUtr: (TransactionItem) -> Unit,
     onToggleKyc: (TransactionItem, UnifiedCustomerEntry?, Boolean) -> Unit,
     onOpenInvoice: (TransactionItem) -> Unit,
-    onWhatsAppReceipt: ((TransactionItem) -> Unit)? = null
+    onWhatsAppReceipt: ((TransactionItem) -> Unit)? = null,
+    onDeleteItem: ((TransactionItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val customerLookup = remember(customerEntries) { CustomerLookupIndex(customerEntries) }
@@ -360,7 +363,8 @@ fun PaymentKycApprovalCenterHomeCard(
                             } else {
                                 InvoicePdfHelper.sendWhatsAppReceipt(context, item)
                             }
-                        }
+                        },
+                        onDelete = if (onDeleteItem != null) ({ onDeleteItem(item) }) else null
                     )
                 }
             }
@@ -377,7 +381,8 @@ fun PaymentKycApprovalItemCard(
     onQuickStatusUpdate: (String) -> Unit,
     onEditUtr: () -> Unit,
     onToggleKyc: (Boolean) -> Unit,
-    onWhatsAppReceipt: (() -> Unit)? = null
+    onWhatsAppReceipt: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
@@ -441,20 +446,36 @@ fun PaymentKycApprovalItemCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "₹${String.format(Locale.US, "%,.0f", item.amount)}",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = item.displayGatewayMode,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "₹${String.format(Locale.US, "%,.0f", item.amount)}",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = item.displayGatewayMode,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            enabled = !isBusy,
+                            modifier = Modifier.testTag("delete_payment_${item.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 

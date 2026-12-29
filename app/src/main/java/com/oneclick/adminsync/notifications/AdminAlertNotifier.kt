@@ -21,6 +21,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import com.oneclick.adminsync.MainActivity
 import com.oneclick.adminsync.R
 import com.oneclick.adminsync.data.model.CustomerActivityItem
@@ -53,10 +56,39 @@ object AdminAlertNotifier {
         val title: String,
         val body: String,
         val openTab: String? = null,
-        val timestamp: Long = System.currentTimeMillis()
+        val timestamp: Long = System.currentTimeMillis(),
+        val docCollection: String = "",
+        val docId: String = "",
+        val extraSeenKeys: List<String> = emptyList()
     )
 
     val currentAlertEventState = kotlinx.coroutines.flow.MutableStateFlow<AdminAlertEvent?>(null)
+
+    fun markFirestoreDocSeenBestEffort(
+        context: Context,
+        collection: String,
+        docId: String,
+        vararg extraKeys: String?
+    ) {
+        val cleanCol = collection.trim()
+        val cleanId = docId.trim()
+        AlertStateStore.markDocSeen(context, cleanCol, cleanId, *extraKeys)
+        if (cleanCol.isBlank() || cleanId.isBlank()) return
+        try {
+            FirebaseFirestore.getInstance()
+                .collection(cleanCol)
+                .document(cleanId)
+                .set(
+                    mapOf(
+                        "adminSeen" to true,
+                        "adminSeenAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+        } catch (e: Exception) {
+            Log.w("AdminAlertNotifier", "Best-effort adminSeen sync failed for $cleanCol/$cleanId: ${e.message}")
+        }
+    }
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -148,59 +180,112 @@ object AdminAlertNotifier {
     }
 
     fun notifyServiceRequest(context: Context, request: ServiceRequestItem) {
+        if (request.deletedByAdmin || request.adminSeen) return
+        if (AlertStateStore.isDeleted(context, "service_requests", request.id)) return
+        if (AlertStateStore.isDocSeen(context, "service_requests", request.id, "req_${request.id}")) return
         if (!shouldEmitAlert("req_${request.id}")) return
+
+        markFirestoreDocSeenBestEffort(context, "service_requests", request.id, "req_${request.id}")
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = ("req_${request.id}").hashCode(),
             title = request.notificationTitle,
             body = request.notificationBody,
-            openTab = "requests"
+            openTab = "requests",
+            docCollection = "service_requests",
+            docId = request.id,
+            extraSeenKeys = listOf("req_${request.id}")
         )
     }
 
     fun notifyReferralReward(context: Context, referral: ReferralRewardItem) {
+        if (referral.deletedByAdmin || referral.adminSeen) return
+        if (AlertStateStore.isDeleted(context, "referrals", referral.id)) return
+        if (AlertStateStore.isDocSeen(context, "referrals", referral.id, "ref_${referral.id}")) return
         if (!shouldEmitAlert("ref_${referral.id}")) return
+
+        markFirestoreDocSeenBestEffort(context, "referrals", referral.id, "ref_${referral.id}")
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = ("ref_${referral.id}").hashCode(),
             title = referral.notificationTitle,
             body = referral.notificationBody,
-            openTab = "referrals"
+            openTab = "referrals",
+            docCollection = "referrals",
+            docId = referral.id,
+            extraSeenKeys = listOf("ref_${referral.id}")
         )
     }
 
     fun notifyCustomerActivity(context: Context, activity: CustomerActivityItem) {
+        if (activity.deletedByAdmin || activity.adminSeen) return
+        if (AlertStateStore.isDeleted(context, "customer_activities", activity.id)) return
+        if (AlertStateStore.isDocSeen(context, "customer_activities", activity.id, "act_${activity.id}")) return
         if (!shouldEmitAlert("act_${activity.id}")) return
+
+        markFirestoreDocSeenBestEffort(context, "customer_activities", activity.id, "act_${activity.id}")
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = ("act_${activity.id}").hashCode(),
             title = "📌 ${activity.displayTitle}",
             body = activity.displayBody,
-            openTab = "requests"
+            openTab = "requests",
+            docCollection = "customer_activities",
+            docId = activity.id,
+            extraSeenKeys = listOf("act_${activity.id}")
         )
     }
 
     fun notifyCustomerEntry(context: Context, entry: UnifiedCustomerEntry) {
-        if (!shouldEmitAlert("entry_${entry.collection}_${entry.id}")) return
+        if (entry.deletedByAdmin || entry.adminSeen) return
+        if (AlertStateStore.isDeleted(context, entry.collection, entry.id)) return
+        if (AlertStateStore.isBlockedNonCompletedStatus(entry.status)) return
+        val extraKey = "entry_${entry.collection}_${entry.id}"
+        if (AlertStateStore.isDocSeen(context, entry.collection, entry.id, extraKey)) return
+        if (!shouldEmitAlert(extraKey)) return
+
+        markFirestoreDocSeenBestEffort(context, entry.collection, entry.id, extraKey)
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
-            notificationId = ("entry_${entry.collection}_${entry.id}").hashCode(),
+            notificationId = extraKey.hashCode(),
             title = entry.notificationTitle,
             body = entry.notificationBody,
-            openTab = "customers"
+            openTab = "customers",
+            docCollection = entry.collection,
+            docId = entry.id,
+            extraSeenKeys = listOf(extraKey)
         )
     }
 
     fun notifyTransactionItem(context: Context, item: TransactionItem) {
+        if (item.deletedByAdmin || item.adminSeen) return
+        if (AlertStateStore.isDeleted(context, item.collection, item.id)) return
+
+        // Strictly real & completed payments only (block pending, initiated, in_process, not_processed, failed, test)
+        if (!item.isTicket && item.collection != "bookings") {
+            if (!item.isStrictCompletedRealPayment) return
+        } else if (item.collection == "bookings") {
+            if (item.isTestPayment || AlertStateStore.isBlockedNonCompletedStatus(item.paymentStatus) ||
+                item.status.equals("failed", ignoreCase = true) ||
+                item.status.equals("cancelled", ignoreCase = true)
+            ) {
+                return
+            }
+        }
+
         val trackId = deriveTrackId(item)
+        val invoiceNo = item.displayInvoiceNo
         val dedupKey = "txn_${item.collection}_${item.id.ifBlank { trackId }}"
+        val trackKey = trackId.takeIf { it.isNotBlank() }?.let { "track_$it" }
+        val invKey = invoiceNo.takeIf { it.isNotBlank() }?.let { "inv_$it" }
+
+        if (AlertStateStore.isDocSeen(context, item.collection, item.id, dedupKey, trackKey, invKey)) return
         if (!shouldEmitAlert(dedupKey)) return
-        // Cross-dedup with FCM alerts carrying the same trackId / invoiceNo
-        if (trackId.isNotBlank() && !shouldEmitAlert("track_$trackId")) return
+        if (trackKey != null && !shouldEmitAlert(trackKey)) return
 
         val amountStr = item.amount.toInt().toString()
         val mode = item.paymentMethod.ifBlank { "UPI" }
@@ -208,7 +293,6 @@ object AdminAlertNotifier {
         val name = item.customerName.ifBlank { "Customer" }
         val plan = item.planType.ifBlank { item.displayDescription }
         val utr = item.utrId.ifBlank { item.id.ifBlank { "-" } }
-        val invoiceNo = item.displayInvoiceNo
 
         val (title, body, openTab) = when {
             item.isIptvActivation -> {
@@ -242,29 +326,39 @@ object AdminAlertNotifier {
             }
         }
 
+        val extraKeys = listOfNotNull(dedupKey, trackKey, invKey)
+        markFirestoreDocSeenBestEffort(context, item.collection, item.id, *extraKeys.toTypedArray())
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
             notificationId = dedupKey.hashCode(),
             title = title,
             body = body,
-            openTab = openTab
+            openTab = openTab,
+            docCollection = item.collection,
+            docId = item.id,
+            extraSeenKeys = extraKeys
         )
     }
 
     fun notifyTransaction(context: Context, title: String, body: String, notificationKey: String) {
-        if (!shouldEmitAlert("txn_$notificationKey")) return
+        val key = "txn_$notificationKey"
+        if (AlertStateStore.isSeen(context, key, notificationKey)) return
+        if (!shouldEmitAlert(key)) return
+        AlertStateStore.markSeen(context, key, notificationKey)
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
-            notificationId = ("txn_$notificationKey").hashCode(),
+            notificationId = key.hashCode(),
             title = title,
             body = body,
-            openTab = "payments"
+            openTab = "payments",
+            extraSeenKeys = listOf(key, notificationKey)
         )
     }
 
     fun notifyFcmAlert(context: Context, data: Map<String, String>) {
+        val isManualTestAlert = data["isManualTestAlert"].equals("true", ignoreCase = true)
         val trackId = data["trackId"].orEmpty().trim()
         val invoiceNo = data["invoiceNo"].orEmpty().trim()
         val userId = data["userId"].orEmpty().trim()
@@ -278,6 +372,7 @@ object AdminAlertNotifier {
         val requestDetail = data["requestDetail"].orEmpty().trim()
         val customTitle = data["title"].orEmpty().trim()
         val customBody = data["body"].orEmpty().trim()
+        val docCol = data["collection"].orEmpty().trim()
         val docId = data["docId"].orEmpty().trim()
         val downloadUrl = data["downloadUrl"].orEmpty().trim()
         val versionName = data["versionName"].orEmpty().trim()
@@ -286,14 +381,81 @@ object AdminAlertNotifier {
         val trackUpper = trackId.uppercase(Locale.ROOT)
         val isAppUpdate = typeUpper == "APP_UPDATE" || downloadUrl.isNotBlank()
 
+        val rawStatus = data["paymentStatus"].orEmpty().trim().ifBlank { data["status"].orEmpty().trim() }
+        val isPaymentPush = !isAppUpdate && (
+            trackUpper.startsWith("RENEW/") ||
+                typeUpper.contains("PAY") ||
+                typeUpper.contains("RENEW") ||
+                typeUpper.contains("TXN") ||
+                (!trackUpper.startsWith("NEW/") &&
+                    !typeUpper.contains("BOOK") &&
+                    !trackUpper.startsWith("COMP/") &&
+                    !trackUpper.startsWith("REQ/") &&
+                    !typeUpper.contains("TICKET") &&
+                    !typeUpper.contains("COMPLAINT") &&
+                    !typeUpper.contains("REQUEST") &&
+                    !trackUpper.startsWith("IPTV/") &&
+                    !typeUpper.contains("IPTV") &&
+                    (amount.isNotBlank() || paymentMethod.isNotBlank() || utr.isNotBlank()))
+            )
+
+        if (!isManualTestAlert) {
+            if (data["deletedByAdmin"].equals("true", ignoreCase = true) ||
+                AlertStateStore.isDeleted(context, docCol, docId)
+            ) {
+                return
+            }
+
+            val isTestFlag = data["isTest"].equals("true", ignoreCase = true) ||
+                data["isTestPayment"].equals("true", ignoreCase = true) ||
+                userId.equals("roshandemo", ignoreCase = true) ||
+                trackUpper.startsWith("TEST/") ||
+                invoiceNo.startsWith("OCF-TEST-", ignoreCase = true)
+
+            if (isPaymentPush) {
+                if (isTestFlag) return
+                if (!AlertStateStore.isStrictCompletedPaymentStatus(rawStatus)) return
+                val combinedText = "$customTitle $customBody".lowercase(Locale.ROOT)
+                if (combinedText.contains("pending") ||
+                    combinedText.contains("failed") ||
+                    combinedText.contains("initiated") ||
+                    combinedText.contains("in process") ||
+                    combinedText.contains("in_process") ||
+                    combinedText.contains("not processed") ||
+                    combinedText.contains("not_processed") ||
+                    combinedText.contains("unpaid")
+                ) {
+                    return
+                }
+            } else if (!isAppUpdate &&
+                (AlertStateStore.isBlockedNonCompletedStatus(data["paymentStatus"]) ||
+                    AlertStateStore.isBlockedNonCompletedStatus(data["status"]))
+            ) {
+                return
+            }
+
+            if (data["adminSeen"].equals("true", ignoreCase = true)) return
+        }
+
+        val trackKey = trackId.takeIf { it.isNotBlank() }?.let { "track_$it" }
+        val invKey = invoiceNo.takeIf { it.isNotBlank() }?.let { "inv_$it" }
+        val fcmDocKey = docId.takeIf { it.isNotBlank() }?.let { "fcm_$it" }
+
         val dedupSeed = when {
+            isManualTestAlert -> "manual_test_${System.currentTimeMillis()}"
             isAppUpdate -> "app_update_${versionCode}_${versionName}"
-            trackId.isNotBlank() -> "track_$trackId"
-            invoiceNo.isNotBlank() -> "inv_$invoiceNo"
-            docId.isNotBlank() -> "fcm_$docId"
+            trackKey != null -> trackKey
+            invKey != null -> invKey
+            fcmDocKey != null -> fcmDocKey
             else -> "fcm_${customTitle}_${customerName}_${amount}_${utr}"
         }
-        if (!shouldEmitAlert(dedupSeed)) return
+
+        if (!isManualTestAlert) {
+            if (AlertStateStore.isDocSeen(context, docCol, docId, dedupSeed, trackKey, invKey, fcmDocKey)) {
+                return
+            }
+            if (!shouldEmitAlert(dedupSeed)) return
+        }
 
         val (title, body, openTab) = when {
             isAppUpdate -> {
@@ -394,6 +556,15 @@ object AdminAlertNotifier {
             }
         }
 
+        val extraKeys = if (!isManualTestAlert) {
+            listOfNotNull(dedupSeed, trackKey, invKey, fcmDocKey)
+        } else {
+            emptyList()
+        }
+        if (!isManualTestAlert) {
+            markFirestoreDocSeenBestEffort(context, docCol, docId, *extraKeys.toTypedArray())
+        }
+
         triggerSoundVibrationAndWake(context)
         postLockScreenNotification(
             context = context,
@@ -404,7 +575,10 @@ object AdminAlertNotifier {
             isAppUpdate = isAppUpdate,
             downloadUrl = downloadUrl,
             versionName = versionName,
-            versionCode = versionCode
+            versionCode = versionCode,
+            docCollection = if (isManualTestAlert) "" else docCol,
+            docId = if (isManualTestAlert) "" else docId,
+            extraSeenKeys = extraKeys
         )
     }
 
@@ -477,7 +651,10 @@ object AdminAlertNotifier {
         isAppUpdate: Boolean = false,
         downloadUrl: String = "",
         versionName: String = "",
-        versionCode: String = ""
+        versionCode: String = "",
+        docCollection: String = "",
+        docId: String = "",
+        extraSeenKeys: List<String> = emptyList()
     ) {
         ensureChannel(context)
 
@@ -497,7 +674,10 @@ object AdminAlertNotifier {
                 title = title,
                 body = body,
                 openTab = openTab,
-                timestamp = System.currentTimeMillis()
+                timestamp = System.currentTimeMillis(),
+                docCollection = docCollection,
+                docId = docId,
+                extraSeenKeys = extraSeenKeys
             )
 
             val openIntent = Intent(context, MainActivity::class.java).apply {

@@ -39,7 +39,10 @@ fun LazyListScope.customerRequestsAndActivityItems(
     onFilterChange: (String) -> Unit,
     onMarkCompleted: (ServiceRequestItem) -> Unit,
     onAssignTicketTechnician: (TransactionItem) -> Unit,
-    onOpenTicketOtpVerify: (TransactionItem) -> Unit
+    onOpenTicketOtpVerify: (TransactionItem) -> Unit,
+    onDeleteTicket: ((TransactionItem) -> Unit)? = null,
+    onDeleteRequest: ((ServiceRequestItem) -> Unit)? = null,
+    onDeleteActivity: ((CustomerActivityItem) -> Unit)? = null
 ) {
     val pendingCount = requests.count { !it.isCompleted }
     val completedCount = requests.count { it.isCompleted }
@@ -227,7 +230,8 @@ fun LazyListScope.customerRequestsAndActivityItems(
                 SupportTicketCard(
                     ticket = ticket,
                     onAssignTechnician = { onAssignTicketTechnician(ticket) },
-                    onOpenOtpVerify = { onOpenTicketOtpVerify(ticket) }
+                    onOpenOtpVerify = { onOpenTicketOtpVerify(ticket) },
+                    onDelete = if (onDeleteTicket != null) ({ onDeleteTicket(ticket) }) else null
                 )
             }
         }
@@ -294,7 +298,8 @@ fun LazyListScope.customerRequestsAndActivityItems(
                 ServiceRequestCard(
                     request = req,
                     isUpdating = completingIds.contains(req.id),
-                    onMarkCompleted = { onMarkCompleted(req) }
+                    onMarkCompleted = { onMarkCompleted(req) },
+                    onDelete = if (onDeleteRequest != null) ({ onDeleteRequest(req) }) else null
                 )
             }
         }
@@ -350,7 +355,10 @@ fun LazyListScope.customerRequestsAndActivityItems(
             }
         } else {
             items(filteredActivities, key = { "cact_${it.id}" }) { act ->
-                CustomerActivityCard(activity = act)
+                CustomerActivityCard(
+                    activity = act,
+                    onDelete = if (onDeleteActivity != null) ({ onDeleteActivity(act) }) else null
+                )
             }
         }
     }
@@ -360,7 +368,8 @@ fun LazyListScope.customerRequestsAndActivityItems(
 private fun SupportTicketCard(
     ticket: TransactionItem,
     onAssignTechnician: () -> Unit,
-    onOpenOtpVerify: () -> Unit
+    onOpenOtpVerify: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
@@ -403,14 +412,29 @@ private fun SupportTicketCard(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        text = ticket.status.uppercase(),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusFg,
-                        fontWeight = FontWeight.Bold
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            text = ticket.status.uppercase(),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusFg,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_ticket_${ticket.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete ticket permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -475,7 +499,8 @@ private fun SupportTicketCard(
 private fun ServiceRequestCard(
     request: ServiceRequestItem,
     isUpdating: Boolean,
-    onMarkCompleted: () -> Unit
+    onMarkCompleted: () -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
@@ -550,17 +575,33 @@ private fun ServiceRequestCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = statusBg,
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = if (request.isCompleted) "COMPLETED" else "PENDING",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
-                        fontWeight = FontWeight.Bold
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        color = statusBg,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (request.isCompleted) "COMPLETED" else "PENDING",
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            enabled = !isUpdating,
+                            modifier = Modifier.testTag("delete_request_${request.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete request permanently",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -696,7 +737,10 @@ private fun ServiceRequestCard(
 }
 
 @Composable
-private fun CustomerActivityCard(activity: CustomerActivityItem) {
+private fun CustomerActivityCard(
+    activity: CustomerActivityItem,
+    onDelete: (() -> Unit)? = null
+) {
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm:ss a", Locale.getDefault()) }
     val dateStr = try {
         dateFormat.format(activity.timestamp.toDate())
@@ -778,6 +822,19 @@ private fun CustomerActivityCard(activity: CustomerActivityItem) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline
                 )
+            }
+            if (onDelete != null) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_activity_${activity.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Delete activity permanently",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

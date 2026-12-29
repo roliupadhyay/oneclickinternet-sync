@@ -12,7 +12,9 @@ data class CustomerActivityItem(
     val description: String = "",
     val amount: Double = 0.0,
     val status: String = "",
-    val timestamp: Timestamp = Timestamp.now()
+    val timestamp: Timestamp = Timestamp.now(),
+    val adminSeen: Boolean = false,
+    val deletedByAdmin: Boolean = false
 ) {
     val displayTitle: String
         get() = title.ifBlank {
