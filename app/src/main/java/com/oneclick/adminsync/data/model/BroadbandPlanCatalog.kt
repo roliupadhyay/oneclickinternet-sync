@@ -131,4 +131,80 @@ object BroadbandPlanCatalog {
         val cal = parseToCalendar(rawDate) ?: return rawDate.trim()
         return SimpleDateFormat(DISPLAY_DATE_PATTERN, Locale.US).format(cal.time)
     }
+
+    const val ROUTER_CATEGORY_NONE = "None"
+    const val ROUTER_CATEGORY_FIBER = "Fiber ONT Routers"
+    const val ROUTER_CATEGORY_COPPER = "Copper Wi-Fi Routers"
+    const val ROUTER_SUPPLIER_LABEL = "Supplied by OneClick Internet Broadband Services"
+
+    val FIBER_ONT_ROUTERS: List<RouterCatalogOption> = listOf(
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "Syrotech SY-GPON-1110-WDONT"),
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "Syrotech SY-GPON-2010-WADONT Dual Band"),
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "Syrotech SY-GPON-4020-WADONT XPON"),
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "Syrotech SY-EPON-1110-WDONT"),
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "DBC GPON WiFi ONT"),
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "DBC XPON Dual Band ONT"),
+        RouterCatalogOption(ROUTER_CATEGORY_FIBER, "DBC EPON WiFi ONT")
+    )
+
+    val COPPER_WIFI_ROUTERS: List<RouterCatalogOption> = listOf(
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "TP-Link TL-WR840N"),
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "TP-Link Archer C20"),
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "TP-Link Archer C6 AC1200"),
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "TP-Link Archer AX10 Wi-Fi 6"),
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "D-Link DIR-615"),
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "D-Link DIR-825 AC1200"),
+        RouterCatalogOption(ROUTER_CATEGORY_COPPER, "D-Link R15 Wi-Fi 6")
+    )
+
+    val NONE_ROUTER_OPTION = RouterCatalogOption(ROUTER_CATEGORY_NONE, "None")
+
+    val ALL_ROUTER_OPTIONS: List<RouterCatalogOption> =
+        listOf(NONE_ROUTER_OPTION) + FIBER_ONT_ROUTERS + COPPER_WIFI_ROUTERS
+
+    fun resolveRouterOption(model: String?, category: String? = null): RouterCatalogOption {
+        val cleanModel = model?.trim().orEmpty()
+        if (cleanModel.isBlank() || cleanModel.equals("None", ignoreCase = true)) {
+            return NONE_ROUTER_OPTION
+        }
+        ALL_ROUTER_OPTIONS.firstOrNull {
+            it.modelName.equals(cleanModel, ignoreCase = true)
+        }?.let { return it }
+
+        val cleanCat = category?.trim().orEmpty()
+        val resolvedCat = when {
+            cleanCat.contains("Fiber", ignoreCase = true) -> ROUTER_CATEGORY_FIBER
+            cleanCat.contains("Copper", ignoreCase = true) -> ROUTER_CATEGORY_COPPER
+            cleanModel.contains("Syrotech", ignoreCase = true) ||
+                cleanModel.contains("DBC", ignoreCase = true) ||
+                cleanModel.contains("GPON", ignoreCase = true) ||
+                cleanModel.contains("EPON", ignoreCase = true) ||
+                cleanModel.contains("XPON", ignoreCase = true) ||
+                cleanModel.contains("ONT", ignoreCase = true) -> ROUTER_CATEGORY_FIBER
+            else -> ROUTER_CATEGORY_COPPER
+        }
+        return RouterCatalogOption(resolvedCat, cleanModel)
+    }
+
+    fun generateRandom12DigitUtr(): String {
+        return kotlin.random.Random.nextLong(100_000_000_000L, 1_000_000_000_000L).toString()
+    }
+}
+
+data class RouterCatalogOption(
+    val category: String,
+    val modelName: String
+) {
+    val isNone: Boolean
+        get() = category.equals(BroadbandPlanCatalog.ROUTER_CATEGORY_NONE, ignoreCase = true) ||
+            modelName.isBlank() ||
+            modelName.equals("None", ignoreCase = true)
+
+    val shortCategoryLabel: String
+        get() = when {
+            isNone -> "None"
+            category.contains("Fiber", ignoreCase = true) -> "Fiber ONT Router"
+            category.contains("Copper", ignoreCase = true) -> "Copper Wi-Fi Router"
+            else -> category
+        }
 }

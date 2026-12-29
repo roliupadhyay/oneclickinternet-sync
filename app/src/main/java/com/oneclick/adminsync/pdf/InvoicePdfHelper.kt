@@ -711,7 +711,9 @@ object InvoicePdfHelper {
         val deliveredNeeded = 20f + 12f + 14.5f + (addrLines.size.coerceAtLeast(1) * 11f + 4f) + 14.5f + 14.5f + 14.5f + 8f
         val leftNeeded = 16f + leftRowLines.sumOf { (_, lns, _) -> (lns.size * 11 + 6) }.toFloat() + 56f
 
-        val gridHeight = maxOf(billedNeeded + deliveredNeeded, leftNeeded, 226f).coerceAtMost(262f)
+        val hasRouter = item.hasSuppliedRouter
+        val gridHeight = maxOf(billedNeeded + deliveredNeeded, leftNeeded, 224f)
+            .coerceAtMost(if (hasRouter) 246f else 262f)
         val gridBottom = gridTop + gridHeight
         val rightSplitY = gridTop + (gridHeight * (billedNeeded / (billedNeeded + deliveredNeeded))).coerceIn(112f, gridHeight - 100f)
 
@@ -794,7 +796,8 @@ object InvoicePdfHelper {
         // =========================================================================
         // 4. MIDDLE PAYMENT STRIP (ONECLICK FIBER CARD + WHITE BORDERED PILLS)
         // =========================================================================
-        val stripTop = gridBottom + 16f
+        val sectionSpacing = if (hasRouter) 11f else 16f
+        val stripTop = gridBottom + sectionSpacing
         val stripHeight = 84f
         val cardWidth = 214f
         val cardRect = RectF(MARGIN, stripTop, MARGIN + cardWidth, stripTop + stripHeight)
@@ -866,7 +869,7 @@ object InvoicePdfHelper {
         // =========================================================================
         // 5. BORDERED 7-COLUMN ITEM TABLE (FULL BLUE-PURPLE GRADIENT HEADER!)
         // =========================================================================
-        val tableTop = stripTop + stripHeight + 16f
+        val tableTop = stripTop + stripHeight + sectionSpacing
         val colWidths = floatArrayOf(68f, 144f, 58f, 64f, 56f, 84f, 73f) // Sum = 547f
         val colStarts = FloatArray(colWidths.size)
         var accX = MARGIN
@@ -998,9 +1001,103 @@ object InvoicePdfHelper {
         }
 
         // =========================================================================
+        // 5B. ROUTER / HARDWARE SUPPLY STRIP (WHEN FIBER OR COPPER ROUTER SELECTED)
+        // =========================================================================
+        val summaryTop: Float
+        if (hasRouter) {
+            val routerTop = tableBottom + 9f
+            val routerHeight = 32f
+            val routerBottom = routerTop + routerHeight
+            val routerRect = RectF(MARGIN, routerTop, contentRight, routerBottom)
+            canvas.drawRoundRect(
+                routerRect,
+                5f,
+                5f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.parseColor("#EEF2FF")
+                    style = Paint.Style.FILL
+                }
+            )
+            canvas.drawRoundRect(
+                routerRect,
+                5f,
+                5f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_INDIGO
+                    style = Paint.Style.STROKE
+                    strokeWidth = 0.85f
+                }
+            )
+
+            val catLabel = item.displayRouterCategory
+            val isFiber = catLabel.contains("Fiber", ignoreCase = true)
+            val badgeText = catLabel.uppercase(Locale.ROOT)
+            val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 6.9f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val badgeW = (badgeTextPaint.measureText(badgeText) + 14f).coerceAtLeast(86f)
+            val badgeRect = RectF(MARGIN + 8f, routerTop + 5f, MARGIN + 8f + badgeW, routerTop + 17.5f)
+            canvas.drawRoundRect(
+                badgeRect,
+                3.5f,
+                3.5f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (isFiber) COLOR_ROYAL_BLUE else COLOR_PURPLE
+                }
+            )
+            canvas.drawText(badgeText, badgeRect.centerX(), badgeRect.centerY() + 2.4f, badgeTextPaint)
+
+            val modelStartX = badgeRect.right + 8f
+            val modelLabel = "Router / Device: "
+            val modelLabelW = labelPaint.measureText(modelLabel)
+            canvas.drawText(modelLabel, modelStartX, routerTop + 13.8f, labelPaint)
+            canvas.drawText(
+                trimToWidth(
+                    item.displayRouterModel,
+                    valueBoldPaint,
+                    (contentRight - 10f) - (modelStartX + modelLabelW)
+                ),
+                modelStartX + modelLabelW,
+                routerTop + 13.8f,
+                valueBoldPaint
+            )
+
+            val leftCategoryText = "Category: $catLabel"
+            val rightSupplierText = item.displayRouterSupplier
+            val supPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = COLOR_ROYAL_BLUE
+                textSize = 7.8f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
+            }
+            canvas.drawText(
+                leftCategoryText,
+                MARGIN + 9f,
+                routerTop + 26.8f,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = COLOR_INDIGO_LABEL
+                    textSize = 7.7f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                }
+            )
+            canvas.drawText(
+                trimToWidth(rightSupplierText, supPaint, contentWidth - 150f),
+                contentRight - 9f,
+                routerTop + 26.8f,
+                supPaint
+            )
+
+            summaryTop = routerBottom + 10f
+        } else {
+            summaryTop = tableBottom + 16f
+        }
+
+        // =========================================================================
         // 6. BOTTOM SUMMARY SECTION (2-COLUMN MATCHING SCREENSHOT EXACTLY!)
         // =========================================================================
-        val summaryTop = tableBottom + 16f
         val leftHalfW = contentWidth * 0.56f // ~306f
         val sectionGap = 10f
         val rightCardLeft = MARGIN + leftHalfW + sectionGap
@@ -1057,7 +1154,8 @@ object InvoicePdfHelper {
         drawCenteredLines(canvas, wordsLines, wordsRect.centerX(), wordsRect.top + topHeaderH + topBodyH / 2f, 12f, wordsPaint)
 
         // Payment Status Strip right underneath Figures & Words
-        val payStatusTop = topBoxBottom + 10f
+        val payStatusGap = if (hasRouter) 8f else 10f
+        val payStatusTop = topBoxBottom + payStatusGap
         val payStatusH = 34f
         val payStatusRect = RectF(MARGIN, payStatusTop, MARGIN + leftHalfW, payStatusTop + payStatusH)
         canvas.drawRoundRect(payStatusRect, 4f, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_CARD_BG })
@@ -1785,6 +1883,9 @@ object InvoicePdfHelper {
                 appendLine("Invoice No: ${item.displayInvoiceNo}")
                 appendLine("Track ID: ${item.displayTrackId}")
                 appendLine("Plan: ${planPrimaryTitle(item)}")
+                if (item.hasSuppliedRouter) {
+                    appendLine("Router: ${item.displayRouterModel} (${item.displayRouterCategory}) • ${item.displayRouterSupplier}")
+                }
                 appendLine("Amount: ${formatInr(item.amount)} (All-Inclusive)")
                 appendLine("Gateway: ${item.displayGatewayMode}")
                 appendLine("Bank UTR: ${item.displayRefId}")
@@ -1827,6 +1928,9 @@ object InvoicePdfHelper {
         appendLine("Track ID: ${item.displayTrackId}")
         appendLine("Customer: ${item.customerName} (${item.userId})")
         appendLine("Service: ${planPrimaryTitle(item)}")
+        if (item.hasSuppliedRouter) {
+            appendLine("Router: ${item.displayRouterModel} (${item.displayRouterCategory}) • ${item.displayRouterSupplier}")
+        }
         appendLine("Duration: ${item.displayValidity}")
         appendLine("Total Amount: ${formatInr(item.amount)} (All-Inclusive)")
         appendLine("Amount in Words: ${amountInWords(item.amount)}")

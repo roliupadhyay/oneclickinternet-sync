@@ -46,7 +46,10 @@ data class TransactionItem(
     val expiresAtMs: Long = 0L,
     val createdAtMs: Long = 0L,
     val adminSeen: Boolean = false,
-    val deletedByAdmin: Boolean = false
+    val deletedByAdmin: Boolean = false,
+    val routerCategory: String = "",
+    val routerModel: String = "",
+    val routerSupplier: String = ""
 ) {
     val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && collection != "iptv_activations" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"
@@ -275,6 +278,29 @@ data class TransactionItem(
             } else {
                 base
             }
+        }
+
+    val hasSuppliedRouter: Boolean
+        get() = routerModel.isNotBlank() &&
+            !routerModel.equals("None", ignoreCase = true) &&
+            !routerCategory.equals("None", ignoreCase = true)
+
+    val displayRouterCategory: String
+        get() = if (!hasSuppliedRouter) {
+            ""
+        } else {
+            val resolved = BroadbandPlanCatalog.resolveRouterOption(routerModel, routerCategory)
+            resolved.shortCategoryLabel.takeIf { it != "None" } ?: "Broadband Router"
+        }
+
+    val displayRouterModel: String
+        get() = if (hasSuppliedRouter) sanitizeInvoiceLabel(routerModel) else ""
+
+    val displayRouterSupplier: String
+        get() = if (hasSuppliedRouter) {
+            sanitizeInvoiceLabel(routerSupplier).ifBlank { BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL }
+        } else {
+            ""
         }
 
     companion object {

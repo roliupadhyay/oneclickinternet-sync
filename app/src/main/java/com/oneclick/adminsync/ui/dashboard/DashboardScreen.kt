@@ -178,6 +178,7 @@ fun DashboardScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var showCustomBillDialog by remember { mutableStateOf(false) }
     var editingBillTarget by remember { mutableStateOf<TransactionItem?>(null) }
+    var regenerateBillTarget by remember { mutableStateOf<TransactionItem?>(null) }
     var extraBills by remember { mutableStateOf<List<TransactionItem>>(emptyList()) }
     var isSavingExtraBill by remember { mutableStateOf(false) }
     var deleteLeadTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
@@ -797,26 +798,67 @@ fun DashboardScreen(
         }
     }
 
-    val manualAndExtraBills = remember(extraBills, transactions, searchQuery) {
+    val registeredBillHistory = remember(extraBills, transactions, customerEntries) {
+        val registeredKeys = buildSet {
+            customerEntries
+                .filter { it.collection == "customers" }
+                .forEach { c ->
+                    c.userId.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }?.let(::add)
+                    c.id.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }?.let(::add)
+                    c.mobile.filter { it.isDigit() }.takeLast(10).takeIf { it.length >= 10 }?.let(::add)
+                }
+        }
+        val leadOnlyKeys = buildSet {
+            customerEntries
+                .filter { it.collection == "partial_leads" }
+                .forEach { lead ->
+                    val uid = lead.userId.trim().lowercase(Locale.ROOT)
+                    val docKey = lead.id.trim().lowercase(Locale.ROOT)
+                    val mob = lead.mobile.filter { it.isDigit() }.takeLast(10)
+                    if (uid.isNotBlank() && uid !in registeredKeys) add(uid)
+                    if (docKey.isNotBlank() && docKey !in registeredKeys) add(docKey)
+                    if (mob.length >= 10 && mob !in registeredKeys) add(mob)
+                }
+        }
         val merged = LinkedHashMap<String, TransactionItem>()
         extraBills.forEach { merged["${it.collection}_${it.id}"] = it }
         transactions.filter { it.isCustomBill || it.isExtraBill }.forEach {
             merged.putIfAbsent("${it.collection}_${it.id}", it)
         }
-        val q = searchQuery.trim()
         merged.values
             .filter { bill ->
-                q.isBlank() ||
-                    bill.customerName.contains(q, ignoreCase = true) ||
-                    bill.mobileNumber.contains(q, ignoreCase = true) ||
-                    bill.userId.contains(q, ignoreCase = true) ||
-                    bill.displayInvoiceNo.contains(q, ignoreCase = true) ||
-                    bill.planType.contains(q, ignoreCase = true)
+                if (bill.collection == "partial_leads") return@filter false
+                if (bill.billCategory.contains("lead", ignoreCase = true)) return@filter false
+                val bUid = bill.userId.trim().lowercase(Locale.ROOT)
+                val bMob = bill.mobileNumber.filter { it.isDigit() }.takeLast(10)
+                val matchesRegistered = (bUid.isNotBlank() && bUid in registeredKeys) ||
+                    (bMob.length >= 10 && bMob in registeredKeys)
+                val matchesLeadOnly = !matchesRegistered && (
+                    (bUid.isNotBlank() && bUid in leadOnlyKeys) ||
+                        (bMob.length >= 10 && bMob in leadOnlyKeys)
+                    )
+                !matchesLeadOnly
             }
             .sortedWith(
                 compareByDescending<TransactionItem> { it.timestamp.seconds }
                     .thenByDescending { it.timestamp.nanoseconds }
             )
+    }
+
+    val manualAndExtraBills = remember(registeredBillHistory, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            registeredBillHistory
+        } else {
+            registeredBillHistory.filter { bill ->
+                bill.customerName.contains(q, ignoreCase = true) ||
+                    bill.mobileNumber.contains(q, ignoreCase = true) ||
+                    bill.userId.contains(q, ignoreCase = true) ||
+                    bill.displayInvoiceNo.contains(q, ignoreCase = true) ||
+                    bill.planType.contains(q, ignoreCase = true) ||
+                    bill.displayRouterModel.contains(q, ignoreCase = true)
+            }
+        }
     }
 
     val transactionStats = remember(transactions) {
@@ -943,6 +985,7 @@ fun DashboardScreen(
         customerLogs = emptyList()
         extraBills = emptyList()
         editingBillTarget = null
+        regenerateBillTarget = null
         deleteLeadTarget = null
         ontProvisioningTarget = null
         selectedCustomerProfile = null
@@ -2823,11 +2866,17 @@ fun DashboardScreen(
                 }
             }
 
-            // Generated Manual & Extra Bills section (with Edit & A4 PDF regeneration)
+            // Generated Bills History section (registered customers only; Edit, Regenerate New Bill & A4 PDF)
             generatedExtraBillsItems(
                 bills = manualAndExtraBills,
                 onEditBill = { bill ->
+                    regenerateBillTarget = null
                     editingBillTarget = bill
+                    showCustomBillDialog = true
+                },
+                onRegenerateBill = { bill ->
+                    editingBillTarget = null
+                    regenerateBillTarget = bill
                     showCustomBillDialog = true
                 },
                 onOpenPdf = { bill -> previewInvoiceItem = bill },
@@ -2976,11 +3025,14 @@ fun DashboardScreen(
             existingTransactions = transactions,
             plans = availablePlans,
             editingBill = currentEditTarget,
+            regenerateSourceBill = regenerateBillTarget,
+            billHistory = registeredBillHistory,
             isSaving = isSavingExtraBill,
             onDismiss = {
                 if (!isSavingExtraBill) {
                     showCustomBillDialog = false
                     editingBillTarget = null
+                    regenerateBillTarget = null
                 }
             },
             onCreateBill = { billData ->
@@ -2996,13 +3048,14 @@ fun DashboardScreen(
                         onSuccess = { savedBill ->
                             showCustomBillDialog = false
                             editingBillTarget = null
+                            regenerateBillTarget = null
                             previewInvoiceItem = savedBill
                             Toast.makeText(
                                 context,
                                 if (currentEditTarget != null) {
-                                    "Bill updated in Firestore! Regenerating A4 PDF receipt..."
+                                    "Invoice updated in Firestore! Regenerating A4 PDF receipt..."
                                 } else {
-                                    "Extra Bill saved to extra_bills (excluded from Collections). Opening A4 PDF..."
+                                    "New invoice ${savedBill.displayInvoiceNo} saved (excluded from Collections). Opening A4 PDF..."
                                 },
                                 Toast.LENGTH_SHORT
                             ).show()
@@ -3011,9 +3064,9 @@ fun DashboardScreen(
                             Toast.makeText(
                                 context,
                                 if (currentEditTarget != null) {
-                                    "Failed to update bill: ${err.message}"
+                                    "Failed to update invoice: ${err.message}"
                                 } else {
-                                    "Failed to create Extra Bill: ${err.message}"
+                                    "Failed to create invoice: ${err.message}"
                                 },
                                 Toast.LENGTH_LONG
                             ).show()

@@ -12,8 +12,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Router
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.google.firebase.Timestamp
 import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
 import com.oneclick.adminsync.data.model.BroadbandPlanOption
+import com.oneclick.adminsync.data.model.RouterCatalogOption
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
@@ -80,12 +84,19 @@ fun CreateCustomBillDialog(
     existingTransactions: List<TransactionItem>,
     plans: List<BroadbandPlanOption> = BroadbandPlanCatalog.DEFAULT_PLANS,
     editingBill: TransactionItem? = null,
+    regenerateSourceBill: TransactionItem? = null,
+    billHistory: List<TransactionItem> = emptyList(),
     isSaving: Boolean = false,
     onDismiss: () -> Unit,
     onCreateBill: (TransactionItem) -> Unit
 ) {
     val context = LocalContext.current
     val isEditMode = editingBill != null
+    var activeRegenerateSource by remember(editingBill?.id, regenerateSourceBill?.id) {
+        mutableStateOf(if (editingBill == null) regenerateSourceBill else null)
+    }
+    val isRegenerateMode = !isEditMode && activeRegenerateSource != null
+    val seedBill = editingBill ?: activeRegenerateSource
 
     val activePlans = remember(plans) {
         val merged = LinkedHashMap<String, BroadbandPlanOption>()
@@ -128,19 +139,20 @@ fun CreateCustomBillDialog(
         map.values.sortedBy { it.displayName.lowercase(Locale.ROOT) }
     }
 
-    val initialPlan = remember(editingBill, activePlans) {
-        if (editingBill != null) {
+    val initialPlan = remember(seedBill?.id, activePlans) {
+        if (seedBill != null) {
             activePlans.firstOrNull {
-                it.name.equals(editingBill.planType, ignoreCase = true) ||
-                    (it.validityDays == editingBill.validityDays &&
-                        editingBill.speedOrValidity.contains(it.speed, ignoreCase = true))
+                it.name.equals(seedBill.planType, ignoreCase = true) ||
+                    (it.validityDays == seedBill.validityDays &&
+                        seedBill.speedOrValidity.contains(it.speed, ignoreCase = true))
             }
         } else {
             activePlans.firstOrNull()
         }
     }
 
-    val initialActivationIso = remember(editingBill) {
+    val initialActivationIso = remember(editingBill?.id, activeRegenerateSource?.id) {
+        // When regenerating a new bill, ALWAYS default to fresh today's date.
         if (editingBill != null && editingBill.serviceStartDate.isNotBlank()) {
             BroadbandPlanCatalog.toIsoDate(editingBill.serviceStartDate, fallbackToday = true)
         } else {
@@ -148,15 +160,15 @@ fun CreateCustomBillDialog(
         }
     }
 
-    val initialValidityDaysInt = remember(editingBill, initialPlan) {
+    val initialValidityDaysInt = remember(seedBill?.id, initialPlan) {
         when {
-            editingBill != null && editingBill.validityDays > 0 -> editingBill.validityDays
-            editingBill != null -> editingBill.inferValidityDays().takeIf { it > 0 } ?: 0
+            seedBill != null && seedBill.validityDays > 0 -> seedBill.validityDays
+            seedBill != null -> seedBill.inferValidityDays().takeIf { it > 0 } ?: (initialPlan?.validityDays ?: 0)
             else -> initialPlan?.validityDays ?: 30
         }
     }
 
-    val initialExpiryIso = remember(editingBill, initialActivationIso, initialValidityDaysInt) {
+    val initialExpiryIso = remember(editingBill?.id, activeRegenerateSource?.id, initialActivationIso, initialValidityDaysInt) {
         when {
             editingBill != null && editingBill.serviceEndDate.isNotBlank() ->
                 BroadbandPlanCatalog.toIsoDate(editingBill.serviceEndDate, fallbackToday = false)
@@ -167,67 +179,96 @@ fun CreateCustomBillDialog(
     }
 
     var customerDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
+    var historyDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
     var planDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
+    var routerDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
     var modeDropdownExpanded by remember(editingBill?.id) { mutableStateOf(false) }
 
-    var selectedPlan by remember(editingBill?.id, activePlans) { mutableStateOf(initialPlan) }
-    var selectedPreset by remember(editingBill?.id) {
+    var selectedPlan by remember(seedBill?.id, activePlans) { mutableStateOf(initialPlan) }
+    var selectedRouter by remember(seedBill?.id) {
+        mutableStateOf(
+            if (seedBill != null) {
+                BroadbandPlanCatalog.resolveRouterOption(seedBill.routerModel, seedBill.routerCategory)
+            } else {
+                BroadbandPlanCatalog.NONE_ROUTER_OPTION
+            }
+        )
+    }
+    var selectedPreset by remember(seedBill?.id) {
         mutableStateOf(
             when {
-                editingBill == null -> "Broadband Plan"
+                seedBill == null -> "Broadband Plan"
                 initialPlan != null -> "Broadband Plan"
-                editingBill.billCategory.isNotBlank() && BILL_PRESETS.any { it.label == editingBill.billCategory } -> editingBill.billCategory
+                seedBill.billCategory.isNotBlank() && BILL_PRESETS.any { it.label == seedBill.billCategory } -> seedBill.billCategory
                 else -> "Custom Item"
             }
         )
     }
 
-    var customerName by remember(editingBill?.id) { mutableStateOf(editingBill?.customerName ?: "") }
-    var mobileNumber by remember(editingBill?.id) { mutableStateOf(editingBill?.mobileNumber ?: "") }
-    var userId by remember(editingBill?.id) { mutableStateOf(editingBill?.userId ?: "") }
-    var address by remember(editingBill?.id) { mutableStateOf(editingBill?.customerAddress ?: "") }
-    var itemTitle by remember(editingBill?.id) {
-        mutableStateOf(editingBill?.planType ?: initialPlan?.name ?: "")
+    var customerName by remember(seedBill?.id) { mutableStateOf(seedBill?.customerName ?: "") }
+    var mobileNumber by remember(seedBill?.id) { mutableStateOf(seedBill?.mobileNumber ?: "") }
+    var userId by remember(seedBill?.id) { mutableStateOf(seedBill?.userId ?: "") }
+    var address by remember(seedBill?.id) { mutableStateOf(seedBill?.customerAddress ?: "") }
+    var itemTitle by remember(seedBill?.id) {
+        mutableStateOf(seedBill?.planType ?: initialPlan?.name ?: "")
     }
-    var customDescription by remember(editingBill?.id) { mutableStateOf(editingBill?.description ?: "") }
-    var amount by remember(editingBill?.id) {
+    var customDescription by remember(seedBill?.id) { mutableStateOf(seedBill?.description ?: "") }
+    var amount by remember(seedBill?.id) {
         mutableStateOf(
-            editingBill?.let {
+            seedBill?.let {
                 if (it.amount % 1.0 == 0.0) it.amount.toLong().toString() else it.amount.toString()
             } ?: initialPlan?.amount?.toLong()?.toString() ?: ""
         )
     }
-    var validityDays by remember(editingBill?.id) {
+    var validityDays by remember(seedBill?.id) {
         mutableStateOf(initialValidityDaysInt.toString())
     }
-    var speedLabel by remember(editingBill?.id) {
+    var speedLabel by remember(seedBill?.id) {
         mutableStateOf(
-            initialPlan?.speed ?: editingBill?.speedOrValidity?.substringBefore("•")?.trim().orEmpty()
+            initialPlan?.speed ?: seedBill?.speedOrValidity?.substringBefore("•")?.trim().orEmpty()
         )
     }
-    var activationDateIso by remember(editingBill?.id) { mutableStateOf(initialActivationIso) }
-    var expiryDateIso by remember(editingBill?.id) { mutableStateOf(initialExpiryIso) }
+    var activationDateIso by remember(editingBill?.id, activeRegenerateSource?.id) {
+        mutableStateOf(initialActivationIso)
+    }
+    var expiryDateIso by remember(editingBill?.id, activeRegenerateSource?.id) {
+        mutableStateOf(initialExpiryIso)
+    }
 
-    var paymentMethod by remember(editingBill?.id) {
+    var paymentMethod by remember(seedBill?.id) {
         mutableStateOf(
-            editingBill?.paymentMethod?.takeIf { pm ->
+            seedBill?.paymentMethod?.takeIf { pm ->
                 BroadbandPlanCatalog.PAYMENT_MODES.any { it.equals(pm, ignoreCase = true) }
             }?.let { pm ->
                 BroadbandPlanCatalog.PAYMENT_MODES.first { it.equals(pm, ignoreCase = true) }
             } ?: BroadbandPlanCatalog.PAYMENT_MODES.first()
         )
     }
-    var refId by remember(editingBill?.id) { mutableStateOf(editingBill?.utrId ?: "") }
-    var status by remember(editingBill?.id) {
+    // Never carry over old UTR when regenerating a new bill!
+    var refId by remember(editingBill?.id, activeRegenerateSource?.id) {
+        mutableStateOf(if (editingBill != null) editingBill.utrId else "")
+    }
+    var status by remember(seedBill?.id) {
         mutableStateOf(
-            if (editingBill?.isPaid == false && editingBill.status.equals("Pending", ignoreCase = true)) {
+            if (isEditMode && editingBill?.isPaid == false && editingBill.status.equals("Pending", ignoreCase = true)) {
                 "Pending"
             } else {
                 "Paid"
             }
         )
     }
-    var errorText by remember(editingBill?.id) { mutableStateOf<String?>(null) }
+    var errorText by remember(editingBill?.id, activeRegenerateSource?.id) { mutableStateOf<String?>(null) }
+
+    val dialogTitleText = when {
+        isEditMode -> "Edit Broadband Invoice"
+        isRegenerateMode -> "Regenerate New Invoice"
+        else -> "Manual Broadband Invoice"
+    }
+    val dialogSubtitleText = when {
+        isEditMode -> "Invoice: ${editingBill?.displayInvoiceNo} • Updates Firestore & PDF"
+        isRegenerateMode -> "Fresh Bill No • Today's Date • New 12-Digit UTR"
+        else -> "Non-Collection A4 PDF • Excluded from Collection Totals"
+    }
 
     AlertDialog(
         onDismissRequest = { if (!isSaving) onDismiss() },
@@ -246,22 +287,22 @@ fun CreateCustomBillDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = if (isEditMode) Icons.Default.Edit else Icons.AutoMirrored.Filled.ReceiptLong,
+                        imageVector = when {
+                            isEditMode -> Icons.Default.Edit
+                            isRegenerateMode -> Icons.Default.Autorenew
+                            else -> Icons.AutoMirrored.Filled.ReceiptLong
+                        },
                         contentDescription = null,
                         tint = Color(0xFF0D9488)
                     )
                     Column {
                         Text(
-                            text = if (isEditMode) "Edit Broadband Invoice" else "Manual Broadband Invoice",
+                            text = dialogTitleText,
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp
                         )
                         Text(
-                            text = if (isEditMode) {
-                                "Invoice: ${editingBill?.displayInvoiceNo} • Updates Firestore & PDF"
-                            } else {
-                                "Non-Collection A4 PDF • Excluded from Collection Totals"
-                            },
+                            text = dialogSubtitleText,
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFF0D9488)
                         )
@@ -282,16 +323,121 @@ fun CreateCustomBillDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (isEditMode) {
-                            "Edit details below. Saving updates the bill record and regenerates the official A4 Broadband Tax Invoice with Activation & Expiry Dates."
-                        } else {
-                            "Non-Collection Invoice: Generates a clean official A4 Broadband Tax Invoice PDF and excludes this amount from Today & Month Collection totals."
+                        text = when {
+                            isEditMode -> "Edit details below. Saving updates this invoice record and regenerates the official A4 Broadband Tax Invoice."
+                            isRegenerateMode -> "Regenerating for ${activeRegenerateSource?.customerName}: Name, User ID, Mobile, Address & previous Router are pre-filled. Submitting always creates a brand-new bill with a unique Bill Number, today's Date, and a new random 12-digit UTR."
+                            else -> "Non-Collection Invoice: Generates a clean official A4 Broadband Tax Invoice PDF and excludes this amount from Today & Month Collection totals."
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFF0F766E),
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                     )
+                }
+
+                // Quick Regenerate from Bill History picker (registered customers only; hidden in Edit mode)
+                if (!isEditMode && billHistory.isNotEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = { if (!isSaving) historyDropdownExpanded = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("custom_bill_history_picker")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = "Regenerate from Bill History",
+                                tint = Color(0xFF4338CA),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (activeRegenerateSource != null) {
+                                    "From History: ${activeRegenerateSource!!.customerName}"
+                                } else {
+                                    "Regenerate from Bill History (${billHistory.size})"
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Previous Bill")
+                        }
+                        DropdownMenu(
+                            expanded = historyDropdownExpanded,
+                            onDismissRequest = { historyDropdownExpanded = false }
+                        ) {
+                            billHistory.take(40).forEach { hist ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = "${hist.customerName} (${hist.userId})",
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val routerNote = if (hist.hasSuppliedRouter) " • ${hist.displayRouterModel}" else ""
+                                            Text(
+                                                text = "${hist.planType.ifBlank { "Broadband Plan" }}$routerNote",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    },
+                                    onClick = {
+                                        activeRegenerateSource = hist
+                                        customerName = hist.customerName
+                                        userId = hist.userId
+                                        mobileNumber = hist.mobileNumber
+                                        address = hist.customerAddress
+                                        selectedRouter = BroadbandPlanCatalog.resolveRouterOption(
+                                            hist.routerModel,
+                                            hist.routerCategory
+                                        )
+                                        val matchedPlan = activePlans.firstOrNull {
+                                            it.name.equals(hist.planType, ignoreCase = true) ||
+                                                (it.validityDays == hist.validityDays &&
+                                                    hist.speedOrValidity.contains(it.speed, ignoreCase = true))
+                                        }
+                                        val todayIso = BroadbandPlanCatalog.todayIsoDate()
+                                        activationDateIso = todayIso
+                                        if (matchedPlan != null) {
+                                            selectedPlan = matchedPlan
+                                            selectedPreset = "Broadband Plan"
+                                            itemTitle = matchedPlan.name
+                                            amount = matchedPlan.amount.toLong().toString()
+                                            validityDays = matchedPlan.validityDays.toString()
+                                            speedLabel = matchedPlan.speed
+                                            expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(
+                                                todayIso,
+                                                matchedPlan.validityDays
+                                            )
+                                        } else {
+                                            selectedPlan = null
+                                            itemTitle = hist.planType
+                                            amount = if (hist.amount % 1.0 == 0.0) hist.amount.toLong().toString() else hist.amount.toString()
+                                            val vDays = hist.validityDays.takeIf { it > 0 } ?: hist.inferValidityDays()
+                                            validityDays = vDays.toString()
+                                            expiryDateIso = if (vDays > 0) {
+                                                BroadbandPlanCatalog.calculateExpiryDate(todayIso, vDays)
+                                            } else ""
+                                        }
+                                        BroadbandPlanCatalog.PAYMENT_MODES.firstOrNull {
+                                            it.equals(hist.paymentMethod, ignoreCase = true)
+                                        }?.let { paymentMethod = it }
+                                        refId = ""
+                                        errorText = null
+                                        historyDropdownExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 // Registered Users Only Customer Picker (`customers` collection strictly; leads excluded)
@@ -476,6 +622,156 @@ fun CreateCustomBillDialog(
                                     errorText = null
                                     planDropdownExpanded = false
                                 }
+                            )
+                        }
+                    }
+                }
+
+                // Categorized Router Dropdown (Fiber ONT Routers vs Copper Wi-Fi Routers vs None)
+                Text(
+                    text = "Router Supplied (Fiber ONT / Copper Wi-Fi)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { if (!isSaving) routerDropdownExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("custom_bill_router_dropdown")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Router,
+                            contentDescription = "Select Router",
+                            tint = if (selectedRouter.isNone) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF4338CA),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (selectedRouter.isNone) "None (No Router Supplied)" else selectedRouter.modelName,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (selectedRouter.isNone) {
+                                    "Tap to pick Fiber ONT or Copper Wi-Fi Router"
+                                } else {
+                                    "${selectedRouter.shortCategoryLabel} • OneClick Supplied"
+                                },
+                                fontSize = 10.5.sp,
+                                color = if (selectedRouter.isNone) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF4338CA),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Open Router Menu")
+                    }
+                    DropdownMenu(
+                        expanded = routerDropdownExpanded,
+                        onDismissRequest = { routerDropdownExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "None (No Router Supplied)",
+                                    fontWeight = if (selectedRouter.isNone) FontWeight.Bold else FontWeight.Medium
+                                )
+                            },
+                            onClick = {
+                                selectedRouter = BroadbandPlanCatalog.NONE_ROUTER_OPTION
+                                routerDropdownExpanded = false
+                            }
+                        )
+                        HorizontalDivider()
+                        Text(
+                            text = "Fiber ONT Routers",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF1E3A8A),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        BroadbandPlanCatalog.FIBER_ONT_ROUTERS.forEach { option ->
+                            val isSelected = selectedRouter.modelName.equals(option.modelName, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = option.modelName,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Fiber ONT Router",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF0D9488)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    selectedRouter = option
+                                    routerDropdownExpanded = false
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        Text(
+                            text = "Copper Wi-Fi Routers",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF5B21B6),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                        BroadbandPlanCatalog.COPPER_WIFI_ROUTERS.forEach { option ->
+                            val isSelected = selectedRouter.modelName.equals(option.modelName, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(
+                                            text = option.modelName,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 13.sp
+                                        )
+                                        Text(
+                                            text = "Copper Wi-Fi Router",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color(0xFF5B21B6)
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    selectedRouter = option
+                                    routerDropdownExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                if (!selectedRouter.isNone) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFF4F46E5).copy(alpha = 0.08f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "${selectedRouter.shortCategoryLabel}: ${selectedRouter.modelName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF3730A3)
+                            )
+                            Text(
+                                text = BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF1E3A8A)
                             )
                         }
                     }
@@ -735,7 +1031,15 @@ fun CreateCustomBillDialog(
                     value = refId,
                     onValueChange = { refId = it },
                     label = { Text("Bank UTR / Ref No. (Optional)") },
-                    placeholder = { Text("Auto-generated if left blank") },
+                    placeholder = {
+                        Text(
+                            if (isEditMode) {
+                                "Auto-generated 12-digit UTR if blank"
+                            } else {
+                                "Fresh random 12-digit UTR on submit"
+                            }
+                        )
+                    },
                     singleLine = true,
                     enabled = !isSaving,
                     modifier = Modifier
@@ -807,6 +1111,10 @@ fun CreateCustomBillDialog(
                         speedLabel.isNotBlank() -> speedLabel
                         else -> "One-Time Charge"
                     }
+                    val rCat = if (selectedRouter.isNone) "" else selectedRouter.category
+                    val rModel = if (selectedRouter.isNone) "" else selectedRouter.modelName
+                    val rSupplier = if (selectedRouter.isNone) "" else BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL
+
                     val resultingBill = if (editingBill != null) {
                         editingBill.copy(
                             customerName = customerName.trim(),
@@ -826,10 +1134,23 @@ fun CreateCustomBillDialog(
                             billCategory = if (selectedPreset == "Broadband Plan") "Broadband Internet Subscription" else selectedPreset,
                             serviceStartDate = activationDateIso,
                             serviceEndDate = computedExpiry,
-                            isCustomBill = true
+                            isCustomBill = true,
+                            routerCategory = rCat,
+                            routerModel = rModel,
+                            routerSupplier = rSupplier
                         )
                     } else {
-                        val invoiceNo = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
+                        // Brand-new unique invoice number, fresh current date, and fresh 12-digit UTR (never duplicate)
+                        val freshInvoiceNo = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
+                        val cleanedInputUtr = refId.trim()
+                        val previousUtr = activeRegenerateSource?.utrId?.trim().orEmpty()
+                        val freshUtr = if (isRegenerateMode || cleanedInputUtr.isBlank() ||
+                            (previousUtr.isNotBlank() && cleanedInputUtr.equals(previousUtr, ignoreCase = true))
+                        ) {
+                            BroadbandPlanCatalog.generateRandom12DigitUtr()
+                        } else {
+                            cleanedInputUtr
+                        }
                         TransactionItem(
                             collection = "extra_bills",
                             customerName = customerName.trim(),
@@ -843,8 +1164,8 @@ fun CreateCustomBillDialog(
                             amount = parsedAmount,
                             paymentMethod = paymentMethod,
                             gateway = paymentMethod,
-                            utrId = refId.trim(),
-                            invoiceNo = invoiceNo,
+                            utrId = freshUtr,
+                            invoiceNo = freshInvoiceNo,
                             timestamp = Timestamp.now(),
                             status = status,
                             paymentStatus = status,
@@ -855,7 +1176,10 @@ fun CreateCustomBillDialog(
                             excludeFromCollection = true,
                             source = "AdminSync",
                             serviceStartDate = activationDateIso,
-                            serviceEndDate = computedExpiry
+                            serviceEndDate = computedExpiry,
+                            routerCategory = rCat,
+                            routerModel = rModel,
+                            routerSupplier = rSupplier
                         )
                     }
                     onCreateBill(resultingBill)
@@ -878,7 +1202,11 @@ fun CreateCustomBillDialog(
                     Text("Saving...")
                 } else {
                     Text(
-                        text = if (isEditMode) "Save & Regenerate PDF" else "Generate Invoice A4 PDF",
+                        text = when {
+                            isEditMode -> "Save & Regenerate PDF"
+                            isRegenerateMode -> "Create New Invoice PDF"
+                            else -> "Generate Invoice A4 PDF"
+                        },
                         fontWeight = FontWeight.Bold
                     )
                 }

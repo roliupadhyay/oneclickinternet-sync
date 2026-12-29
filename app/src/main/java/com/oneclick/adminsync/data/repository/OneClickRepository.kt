@@ -1347,7 +1347,10 @@ class OneClickRepository(context: Context) {
                 expiresAtMs = expiresAtMsVal,
                 createdAtMs = createdAtMsVal,
                 adminSeen = (data["adminSeen"] as? Boolean) == true,
-                deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
+                deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true,
+                routerCategory = extractString(data, "routerCategory", "router_category", "routerType"),
+                routerModel = extractString(data, "routerModel", "router_model", "ontModel", "routerName", "cpeModel"),
+                routerSupplier = extractString(data, "routerSupplier", "router_supplier")
             )
     }
 
@@ -2142,21 +2145,50 @@ class OneClickRepository(context: Context) {
 
     private suspend fun isInvoiceNoTaken(invoiceNo: String, excludeDocId: String = ""): Boolean {
         if (invoiceNo.isBlank()) return true
-        for (field in listOf("invoiceNo", "receiptNo")) {
-            val snap = try {
-                db.collection("payments")
-                    .whereEqualTo(field, invoiceNo)
-                    .limit(3)
-                    .get()
-                    .await()
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            if (snap.documents.any { excludeDocId.isBlank() || it.id != excludeDocId }) {
-                return true
+        for (col in listOf("payments", "extra_bills")) {
+            for (field in listOf("invoiceNo", "receiptNo")) {
+                val snap = try {
+                    db.collection(col)
+                        .whereEqualTo(field, invoiceNo)
+                        .limit(3)
+                        .get()
+                        .await()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (snap.documents.any { excludeDocId.isBlank() || it.id != excludeDocId }) {
+                    return true
+                }
             }
         }
         return false
+    }
+
+    private suspend fun isUtrTaken(utr: String): Boolean {
+        if (utr.isBlank()) return true
+        for (col in listOf("extra_bills", "payments")) {
+            for (field in listOf("utrId", "utr", "bankUtr")) {
+                val snap = try {
+                    db.collection(col)
+                        .whereEqualTo(field, utr)
+                        .limit(2)
+                        .get()
+                        .await()
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                if (!snap.isEmpty) return true
+            }
+        }
+        return false
+    }
+
+    suspend fun generateUnique12DigitUtr(): String {
+        repeat(8) {
+            val candidate = BroadbandPlanCatalog.generateRandom12DigitUtr()
+            if (!isUtrTaken(candidate)) return candidate
+        }
+        return BroadbandPlanCatalog.generateRandom12DigitUtr()
     }
 
     suspend fun generateUniqueInvoiceNo(
@@ -2536,13 +2568,19 @@ class OneClickRepository(context: Context) {
     suspend fun createExtraBill(item: TransactionItem): Result<TransactionItem> = withContext(Dispatchers.IO) {
         try {
             val nowMs = System.currentTimeMillis()
+            val nowTs = Timestamp.now()
             val refId = item.utrId.trim().ifBlank {
-                "OCF-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+                generateUnique12DigitUtr()
             }
             val invoiceNumber = generateUniqueInvoiceNo(preferred = item.invoiceNo)
             val suffix = invoiceNumber.filter { it.isLetterOrDigit() }.takeLast(5).ifBlank { (10000..99999).random().toString() }
-            val trackId = item.trackId.ifBlank { "BB/$suffix" }
+            val trackId = "BB/$suffix"
             val statusLabel = item.status.ifBlank { "Paid" }
+
+            val resolvedRouter = BroadbandPlanCatalog.resolveRouterOption(item.routerModel, item.routerCategory)
+            val routerCat = if (resolvedRouter.isNone) "" else resolvedRouter.category
+            val routerMod = if (resolvedRouter.isNone) "" else resolvedRouter.modelName
+            val routerSup = if (resolvedRouter.isNone) "" else BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL
 
             val payload = hashMapOf<String, Any>(
                 "invoiceNo" to invoiceNumber,
@@ -2571,6 +2609,12 @@ class OneClickRepository(context: Context) {
                 "expiryDate" to item.serviceEndDate,
                 "expiry_date" to item.serviceEndDate,
                 "endDate" to item.serviceEndDate,
+                "routerCategory" to routerCat,
+                "router_category" to routerCat,
+                "routerModel" to routerMod,
+                "router_model" to routerMod,
+                "routerSupplier" to routerSup,
+                "router_supplier" to routerSup,
                 "gstApplicable" to false,
                 "gstNote" to "GST: Not Applicable (All-Inclusive)",
                 "paymentMethod" to item.paymentMethod,
@@ -2581,7 +2625,7 @@ class OneClickRepository(context: Context) {
                 "bankUtr" to refId,
                 "bankRefNo" to refId,
                 "transactionId" to refId,
-                "timestamp" to item.timestamp,
+                "timestamp" to nowTs,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "createdAtMs" to nowMs,
                 "status" to statusLabel,
@@ -2607,6 +2651,7 @@ class OneClickRepository(context: Context) {
                 utrId = refId,
                 gateway = item.paymentMethod,
                 speedOrValidity = item.displayValidity,
+                timestamp = nowTs,
                 status = statusLabel,
                 paymentStatus = statusLabel,
                 isCustomBill = true,
@@ -2614,7 +2659,10 @@ class OneClickRepository(context: Context) {
                 excludeFromCollection = true,
                 source = "AdminSync",
                 createdAtMs = nowMs,
-                adminSeen = true
+                adminSeen = true,
+                routerCategory = routerCat,
+                routerModel = routerMod,
+                routerSupplier = routerSup
             )
             Result.success(saved)
         } catch (ce: CancellationException) {
@@ -2663,11 +2711,16 @@ class OneClickRepository(context: Context) {
         try {
             val nowMs = System.currentTimeMillis()
             val refId = item.utrId.trim().ifBlank {
-                "OCF-${item.paymentMethod.uppercase(Locale.ROOT).replace(" ", "")}-${nowMs.toString().takeLast(6)}"
+                generateUnique12DigitUtr()
             }
             val isExtra = item.isExtraBill || targetCol == "extra_bills" || targetCol == "extra_customer_bills"
             val excludeCol = item.excludeFromCollection || targetCol == "extra_bills" || targetCol == "extra_customer_bills"
             val statusLabel = item.status.ifBlank { "Paid" }
+
+            val resolvedRouter = BroadbandPlanCatalog.resolveRouterOption(item.routerModel, item.routerCategory)
+            val routerCat = if (resolvedRouter.isNone) "" else resolvedRouter.category
+            val routerMod = if (resolvedRouter.isNone) "" else resolvedRouter.modelName
+            val routerSup = if (resolvedRouter.isNone) "" else BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL
 
             val updates = hashMapOf<String, Any>(
                 "customerName" to item.customerName.trim(),
@@ -2703,6 +2756,12 @@ class OneClickRepository(context: Context) {
                 "expiryDate" to item.serviceEndDate.trim(),
                 "expiry_date" to item.serviceEndDate.trim(),
                 "endDate" to item.serviceEndDate.trim(),
+                "routerCategory" to routerCat,
+                "router_category" to routerCat,
+                "routerModel" to routerMod,
+                "router_model" to routerMod,
+                "routerSupplier" to routerSup,
+                "router_supplier" to routerSup,
                 "billCategory" to TransactionItem.sanitizeInvoiceLabel(item.billCategory).ifBlank { "Broadband Internet Subscription" },
                 "isCustomBill" to true,
                 "isExtraBill" to isExtra,
@@ -2726,7 +2785,10 @@ class OneClickRepository(context: Context) {
                     paymentStatus = statusLabel,
                     isCustomBill = true,
                     isExtraBill = isExtra,
-                    excludeFromCollection = excludeCol
+                    excludeFromCollection = excludeCol,
+                    routerCategory = routerCat,
+                    routerModel = routerMod,
+                    routerSupplier = routerSup
                 )
             )
         } catch (ce: CancellationException) {
