@@ -570,6 +570,8 @@ class OneClickRepository(context: Context) {
             splitterBoxId = extractString(data, "splitterBoxId", "splitter_box_id", "fatBoxId", "fat_box_id"),
             splitterBoxCode = extractString(data, "splitterBoxCode", "splitter_box_code", "fatBoxCode", "fat_box_code", "splitterBox"),
             splitterPort = extractDouble(data["splitterPort"] ?: data["splitter_port"] ?: data["fatPort"] ?: data["fat_port"]).toInt().coerceAtLeast(0),
+            gamingModeEnabled = extractBoolean(data, false, "gamingModeEnabled", "gamingMode", "gaming_mode", "wfhMode"),
+            qosProfile = extractString(data, "qosMode", "qosProfile", "qos_mode", "qos_profile"),
             documents = embeddedDocs,
             adminSeen = (data["adminSeen"] as? Boolean) == true,
             deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
@@ -6668,6 +6670,22 @@ class OneClickRepository(context: Context) {
             is String -> explicitCountRaw.trim().toIntOrNull()?.coerceAtLeast(0) ?: connectedDevices.size
             else -> connectedDevices.size
         }
+        val qosProfile = extractScalarString(
+            map,
+            "qosMode",
+            "qosProfile",
+            "qos_mode",
+            "qos_profile"
+        )
+        val gamingModeEnabled = extractBoolean(
+            map,
+            false,
+            "gamingModeEnabled",
+            "gamingMode",
+            "gaming_mode",
+            "qosGaming",
+            "wfhMode"
+        ) || qosProfile.trim().lowercase(Locale.ROOT) in setOf("gaming", "gaming_wfh", "wfh", "priority", "low_latency", "enabled", "on")
         if (deviceId.isBlank() && serial.isBlank() && mac.isBlank()) return null
         return GenieAcsDevice(
             deviceId = deviceId,
@@ -6683,7 +6701,9 @@ class OneClickRepository(context: Context) {
             customerName = customerName,
             lastInform = lastInform,
             connectedDevices = connectedDevices,
-            connectedCount = connectedCount
+            connectedCount = connectedCount,
+            gamingModeEnabled = gamingModeEnabled,
+            qosProfile = qosProfile
         )
     }
 
@@ -6990,6 +7010,98 @@ class OneClickRepository(context: Context) {
 
     suspend fun refreshGenieAcsRouter(device: GenieAcsDevice): Result<String> =
         enqueueRouterCommand(action = "refresh_router", device = device)
+
+    /**
+     * 1-Tap Gaming / WFH QoS Toggle: writes `action: "set_gaming_mode"` to `router_commands`
+     * with matched router/customer/OLT identifiers and persists `gamingModeEnabled` on the
+     * linked `customers/{docId}` record when available. Zero OLT or VPS IPs are exposed.
+     */
+    suspend fun setRouterGamingMode(
+        enabled: Boolean,
+        device: GenieAcsDevice? = null,
+        customer: UnifiedCustomerEntry? = null,
+        matchedOnu: OltOnuItem? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val resolvedSerial = device?.displaySerial?.takeUnless { it == "Unknown" }
+                ?: customer?.ontSerial?.trim().orEmpty()
+            val resolvedDeviceId = device?.displayId?.takeUnless { it == "Unknown" }
+                ?: resolvedSerial
+            val resolvedMac = device?.normalizedMac?.takeUnless { it == "N/A" }
+                ?: matchedOnu?.normalizedMac?.takeUnless { it == "N/A" }
+                ?: OltOnuItem.normalizeMacAddress(customer?.onuMac.orEmpty()).takeUnless { it == "N/A" }
+                ?: ""
+            val resolvedPppoe = customer?.pppoeUsername?.trim()?.ifBlank {
+                device?.pppoeUsername?.trim().orEmpty()
+            } ?: device?.pppoeUsername?.trim().orEmpty()
+            val resolvedUserId = customer?.userId?.trim()?.ifBlank {
+                if (customer.collection == "customers") customer.id else ""
+            }.orEmpty()
+            val resolvedCustomerName = customer?.name?.trim()?.ifBlank {
+                device?.customerName?.trim().orEmpty()
+            } ?: device?.customerName?.trim().orEmpty()
+
+            if (resolvedDeviceId.isBlank() && resolvedSerial.isBlank() && resolvedMac.isBlank() && resolvedPppoe.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("No router serial, MAC, or PPPoE username found for this customer.")
+                )
+            }
+
+            val qosMode = if (enabled) "gaming_wfh" else "standard"
+            val payload = hashMapOf<String, Any>(
+                "action" to "set_gaming_mode",
+                "enabled" to enabled,
+                "gamingMode" to enabled,
+                "gamingModeEnabled" to enabled,
+                "qosMode" to qosMode,
+                "priorityProfile" to qosMode,
+                "triggerMode" to "manual_admin_confirm",
+                "status" to "pending",
+                "requestedBy" to "admin",
+                "source" to "OneClickAdmin_Sync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            if (resolvedDeviceId.isNotBlank()) payload["deviceId"] = resolvedDeviceId
+            if (resolvedSerial.isNotBlank()) {
+                payload["ontSerial"] = resolvedSerial
+                payload["serialNumber"] = resolvedSerial
+            }
+            if (resolvedMac.isNotBlank()) payload["mac"] = resolvedMac
+            if (resolvedPppoe.isNotBlank()) payload["pppoeUsername"] = resolvedPppoe
+            if (resolvedUserId.isNotBlank()) payload["userId"] = resolvedUserId
+            if (resolvedCustomerName.isNotBlank()) payload["customerName"] = resolvedCustomerName
+            if (matchedOnu != null) {
+                if (matchedOnu.olt.isNotBlank()) payload["olt"] = matchedOnu.olt
+                if (matchedOnu.ponPort.isNotBlank()) {
+                    payload["pon"] = matchedOnu.ponPort
+                    payload["ponPort"] = matchedOnu.ponPort
+                }
+                if (matchedOnu.onuId.isNotBlank()) payload["onuId"] = matchedOnu.onuId
+            }
+
+            val commandRef = db.collection("router_commands").document()
+            val batch = db.batch()
+            batch.set(commandRef, payload)
+            val customerDocId = customer?.takeIf { it.collection == "customers" && it.id.isNotBlank() }?.id.orEmpty()
+            if (customerDocId.isNotBlank()) {
+                val updates = hashMapOf<String, Any>(
+                    "gamingModeEnabled" to enabled,
+                    "gamingMode" to enabled,
+                    "qosMode" to qosMode,
+                    "gamingModeUpdatedAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(db.collection("customers").document(customerDocId), updates, SetOptions.merge())
+            }
+            batch.commit().await()
+            Result.success(commandRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "setRouterGamingMode(enabled=$enabled) failed", e)
+            Result.failure(e)
+        }
+    }
 
     private fun parseOutageItemMap(map: Map<String, Any?>): OltOutageItem? {
         val olt = extractScalarString(map, "olt", "oltName", "device", "oltId")

@@ -35,9 +35,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.oneclick.adminsync.ai.AiCopilotTarget
 import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
 import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
+import com.oneclick.adminsync.data.model.GenieAcsDevice
+import com.oneclick.adminsync.data.model.OltOnuItem
+import com.oneclick.adminsync.data.model.OltOutageAlertsSnapshot
 import com.oneclick.adminsync.data.model.SplitterBox
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
@@ -64,7 +68,10 @@ fun CustomerProfileScreen(
     onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit,
     splitterBoxes: List<SplitterBox> = emptyList(),
     allCustomers: List<UnifiedCustomerEntry> = emptyList(),
-    plans: List<BroadbandPlanOption> = BroadbandPlanCatalog.DEFAULT_PLANS
+    plans: List<BroadbandPlanOption> = BroadbandPlanCatalog.DEFAULT_PLANS,
+    oltOnus: List<OltOnuItem> = emptyList(),
+    genieAcsDevices: List<GenieAcsDevice> = emptyList(),
+    outageSnapshot: OltOutageAlertsSnapshot? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -93,6 +100,21 @@ fun CustomerProfileScreen(
     var isSavingCustomerEdit by remember { mutableStateOf(false) }
     var editCustomerError by remember { mutableStateOf<String?>(null) }
     var showKycCaptureSheet by remember { mutableStateOf(false) }
+    var showAiCopilotDialog by remember { mutableStateOf(false) }
+    var isTogglingGamingQos by remember { mutableStateOf(false) }
+    var gamingQosFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val matchedLiveOnu = remember(entry, oltOnus) {
+        entry.findMatchedOltOnu(oltOnus)
+    }
+    val matchedGenieRouter = remember(entry, matchedLiveOnu, genieAcsDevices) {
+        genieAcsDevices.firstOrNull { dev ->
+            dev.matchesCustomer(entry) || (matchedLiveOnu != null && dev.matchesOnu(matchedLiveOnu))
+        }
+    }
+    var gamingQosEnabled by remember(entry.id, entry.gamingModeEnabled, matchedGenieRouter?.isGamingQoSActive) {
+        mutableStateOf(entry.isGamingQoSActive || (matchedGenieRouter?.isGamingQoSActive == true))
+    }
 
     val entryUidLower = remember(entry.userId) { entry.userId.trim().lowercase(Locale.ROOT) }
     val entryMobile10 = remember(entry.mobile) { entry.safePhoneDigits.takeLast(10) }
@@ -849,6 +871,158 @@ fun CustomerProfileScreen(
                 }
             }
 
+            // 1C. AI Network Copilot & 1-Tap Gaming / WFH QoS Toggle Card
+            item(key = "profile_ai_copilot_and_qos") {
+                val canToggleGamingQos = matchedGenieRouter != null ||
+                    entry.ontSerial.isNotBlank() ||
+                    entry.pppoeUsername.isNotBlank() ||
+                    entry.onuMac.isNotBlank() ||
+                    matchedLiveOnu?.hasValidMac == true
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, Color(0xFF4F46E5).copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AutoAwesome,
+                                contentDescription = "AI Network Copilot",
+                                tint = Color(0xFF4F46E5),
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "AI Network Copilot & QoS",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(
+                                            if (matchedLiveOnu != null) {
+                                                "OLT: ${if (matchedLiveOnu.isOnline) "Online" else "Offline"} (${matchedLiveOnu.displayRxPower})"
+                                            } else {
+                                                "OLT: Not linked"
+                                            }
+                                        )
+                                        append(" • ")
+                                        append(
+                                            if (matchedGenieRouter != null) {
+                                                "Router: ${if (matchedGenieRouter.isOnline) "Online" else "Offline"} (${matchedGenieRouter.resolvedConnectedCount} devs)"
+                                            } else {
+                                                "Router: Not paired"
+                                            }
+                                        )
+                                    },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        GamingWfhQosStrip(
+                            isEnabled = gamingQosEnabled,
+                            canToggle = canToggleGamingQos,
+                            isBusy = isTogglingGamingQos,
+                            subtitle = if (canToggleGamingQos) {
+                                if (gamingQosEnabled) "Active • Priority queue in router_commands"
+                                else "Standard traffic • Tap for 1-tap Gaming/WFH boost"
+                            } else {
+                                "Link ONT Serial, MAC, or PPPoE user to control QoS"
+                            },
+                            onToggle = { nextEnabled ->
+                                if (!isTogglingGamingQos) {
+                                    isTogglingGamingQos = true
+                                    gamingQosFeedback = null
+                                    scope.launch {
+                                        val res = repository.setRouterGamingMode(
+                                            enabled = nextEnabled,
+                                            device = matchedGenieRouter,
+                                            customer = entry,
+                                            matchedOnu = matchedLiveOnu
+                                        )
+                                        isTogglingGamingQos = false
+                                        res.fold(
+                                            onSuccess = { cmdId ->
+                                                gamingQosEnabled = nextEnabled
+                                                val msg = if (nextEnabled) {
+                                                    "🎮 Gaming/WFH QoS Enabled ($cmdId)"
+                                                } else {
+                                                    "Standard QoS restored ($cmdId)"
+                                                }
+                                                gamingQosFeedback = true to msg
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                            },
+                                            onFailure = { err ->
+                                                val errMsg = err.localizedMessage ?: "Failed to queue set_gaming_mode."
+                                                gamingQosFeedback = false to errMsg
+                                                Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                                            }
+                                        )
+                                    }
+                                }
+                            },
+                            testTag = "profile_gaming_qos_toggle"
+                        )
+
+                        gamingQosFeedback?.let { (ok, msg) ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (ok) Color(0xFF059669).copy(alpha = 0.12f)
+                                else MaterialTheme.colorScheme.errorContainer
+                            ) {
+                                Text(
+                                    text = msg,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (ok) Color(0xFF059669) else MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        Button(
+                            onClick = { showAiCopilotDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF4F46E5),
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("profile_ai_copilot_button")
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "🤖 AI Network Copilot",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             // 2. Full Customer Details Card
             item(key = "profile_details") {
                 val createdStr = try {
@@ -1335,6 +1509,33 @@ fun CustomerProfileScreen(
             repository = repository,
             onDismiss = { showKycCaptureSheet = false },
             onSaved = { showKycCaptureSheet = false }
+        )
+    }
+
+    if (showAiCopilotDialog) {
+        val target = remember(entry, matchedLiveOnu, matchedGenieRouter, outageSnapshot) {
+            AiCopilotTarget(
+                title = entry.name,
+                subtitle = entry.userId.ifBlank { entry.pppoeUsername }.ifBlank { entry.mobile },
+                customer = entry,
+                onu = matchedLiveOnu,
+                router = matchedGenieRouter,
+                outageSnapshot = outageSnapshot
+            )
+        }
+        AiNetworkCopilotDialog(
+            target = target,
+            repository = repository,
+            initialGamingEnabled = gamingQosEnabled,
+            onGamingModeToggled = { enabled ->
+                gamingQosEnabled = enabled
+                gamingQosFeedback = true to if (enabled) {
+                    "🎮 Gaming/WFH QoS Enabled via Copilot"
+                } else {
+                    "Standard QoS restored via Copilot"
+                }
+            },
+            onDismiss = { showAiCopilotDialog = false }
         )
     }
 

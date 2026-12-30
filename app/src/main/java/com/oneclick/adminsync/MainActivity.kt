@@ -37,6 +37,7 @@ import com.oneclick.adminsync.ui.dashboard.InAppUpdateDialog
 import com.oneclick.adminsync.ui.theme.MyApplicationTheme
 import com.oneclick.adminsync.update.AppUpdateInfo
 import com.oneclick.adminsync.update.InAppUpdater
+import com.oneclick.adminsync.ai.configureAppCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +73,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    configureAppCheck(this, intent)
 
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
       throwable.printStackTrace()

@@ -40,10 +40,16 @@ data class GenieAcsDevice(
     val customerName: String = "",
     val lastInform: String = "",
     val connectedDevices: List<GenieAcsConnectedDevice> = emptyList(),
-    val connectedCount: Int = 0
+    val connectedCount: Int = 0,
+    val gamingModeEnabled: Boolean = false,
+    val qosProfile: String = ""
 ) {
     val resolvedConnectedCount: Int
         get() = maxOf(connectedDevices.size, connectedCount)
+
+    val isGamingQoSActive: Boolean
+        get() = gamingModeEnabled ||
+            qosProfile.trim().lowercase(Locale.ROOT) in setOf("gaming", "gaming_wfh", "wfh", "priority", "low_latency", "enabled", "on")
 
     val displaySerial: String
         get() = serialNumber.trim().ifBlank { deviceId.trim() }.ifBlank { "Unknown" }

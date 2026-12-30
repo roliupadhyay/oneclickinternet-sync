@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.R
+import com.oneclick.adminsync.ai.AiCopilotTarget
 import com.oneclick.adminsync.data.model.BilingualNotice
 import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
 import com.oneclick.adminsync.data.model.BroadbandPlanOption
@@ -255,6 +256,9 @@ fun DashboardScreen(
     var changeWifiGenieError by remember { mutableStateOf<String?>(null) }
     var rebootRouterTargetDevice by remember { mutableStateOf<GenieAcsDevice?>(null) }
     var isRebootingGenieRouter by remember { mutableStateOf(false) }
+    var gamingModeOverrides by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var aiCopilotTarget by remember { mutableStateOf<AiCopilotTarget?>(null) }
+    var aiCopilotInitialGaming by remember { mutableStateOf(false) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
@@ -1310,6 +1314,9 @@ fun DashboardScreen(
             splitterBoxes = splitterBoxes,
             allCustomers = customerEntries,
             plans = availablePlans,
+            oltOnus = oltOnuResponse?.data.orEmpty(),
+            genieAcsDevices = genieAcsSnapshot?.devices.orEmpty(),
+            outageSnapshot = outageAlertsSnapshot,
             onBack = { selectedCustomerProfile = null },
             onHome = {
                 selectedCustomerProfile = null
@@ -3413,6 +3420,7 @@ fun DashboardScreen(
                     searchQuery = genieAcsSearchQuery,
                     selectedFilter = genieAcsSelectedFilter,
                     busyDeviceKeys = busyGenieDeviceKeys,
+                    gamingModeStates = gamingModeOverrides,
                     registeredCustomers = registeredCustomers,
                     oltOnus = oltOnuResponse?.data.orEmpty(),
                     onSearchQueryChange = { genieAcsSearchQuery = it },
@@ -3456,6 +3464,54 @@ fun DashboardScreen(
                                 )
                             }
                         }
+                    },
+                    onToggleGamingMode = { device, matchedCustomer, matchedOnu, enable ->
+                        val busyKey = "gaming_${device.uniqueKey}"
+                        if (busyKey !in busyGenieDeviceKeys) {
+                            busyGenieDeviceKeys = busyGenieDeviceKeys + busyKey
+                            scope.launch {
+                                val res = repository.setRouterGamingMode(
+                                    enabled = enable,
+                                    device = device,
+                                    customer = matchedCustomer,
+                                    matchedOnu = matchedOnu
+                                )
+                                busyGenieDeviceKeys = busyGenieDeviceKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        gamingModeOverrides = gamingModeOverrides + (device.uniqueKey to enable)
+                                        Toast.makeText(
+                                            context,
+                                            if (enable) "🎮 Gaming/WFH QoS Enabled for ${device.displaySerial}"
+                                            else "Standard QoS restored for ${device.displaySerial}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "QoS toggle failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onOpenAiCopilot = { device, matchedCustomer, matchedOnu ->
+                        aiCopilotInitialGaming = gamingModeOverrides[device.uniqueKey]
+                            ?: (device.isGamingQoSActive || (matchedCustomer?.isGamingQoSActive == true))
+                        aiCopilotTarget = AiCopilotTarget(
+                            title = matchedCustomer?.name?.ifBlank { device.displaySerial }
+                                ?: device.customerName.ifBlank { device.displaySerial },
+                            subtitle = listOf(device.displaySerial, device.displayManufacturerModel)
+                                .filter { it.isNotBlank() && it != "Unknown" }
+                                .joinToString(" • "),
+                            customer = matchedCustomer,
+                            onu = matchedOnu,
+                            router = device,
+                            outageSnapshot = outageAlertsSnapshot
+                        )
                     }
                 )
             } else if (activeSection == "olt_health") {
@@ -4968,6 +5024,20 @@ fun DashboardScreen(
                     }
                 }
             }
+        )
+    }
+
+    aiCopilotTarget?.let { target ->
+        AiNetworkCopilotDialog(
+            target = target,
+            repository = repository,
+            initialGamingEnabled = aiCopilotInitialGaming,
+            onGamingModeToggled = { enabled ->
+                target.router?.uniqueKey?.let { key ->
+                    gamingModeOverrides = gamingModeOverrides + (key to enabled)
+                }
+            },
+            onDismiss = { aiCopilotTarget = null }
         )
     }
 

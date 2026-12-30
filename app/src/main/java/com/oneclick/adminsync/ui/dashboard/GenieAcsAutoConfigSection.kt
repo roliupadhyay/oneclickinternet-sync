@@ -47,6 +47,7 @@ fun LazyListScope.genieAcsAutoConfigItems(
     searchQuery: String,
     selectedFilter: String,
     busyDeviceKeys: Set<String>,
+    gamingModeStates: Map<String, Boolean> = emptyMap(),
     registeredCustomers: List<UnifiedCustomerEntry>,
     oltOnus: List<OltOnuItem>,
     onSearchQueryChange: (String) -> Unit,
@@ -55,7 +56,9 @@ fun LazyListScope.genieAcsAutoConfigItems(
     onOpenConfigurePppoe: (GenieAcsDevice?, UnifiedCustomerEntry?) -> Unit,
     onOpenChangeWifi: (GenieAcsDevice) -> Unit,
     onRebootRouterClick: (GenieAcsDevice) -> Unit,
-    onRefreshRouterClick: (GenieAcsDevice) -> Unit
+    onRefreshRouterClick: (GenieAcsDevice) -> Unit,
+    onToggleGamingMode: (device: GenieAcsDevice, matchedCustomer: UnifiedCustomerEntry?, matchedOnu: OltOnuItem?, enable: Boolean) -> Unit = { _, _, _, _ -> },
+    onOpenAiCopilot: (device: GenieAcsDevice, matchedCustomer: UnifiedCustomerEntry?, matchedOnu: OltOnuItem?) -> Unit = { _, _, _ -> }
 ) {
     val allDevices = snapshot?.devices.orEmpty()
     val filteredDevices = allDevices.filter { dev ->
@@ -321,15 +324,24 @@ fun LazyListScope.genieAcsAutoConfigItems(
         items(items = filteredDevices, key = { it.uniqueKey }) { device ->
             val matchedCustomer = registeredCustomers.firstOrNull { device.matchesCustomer(it) }
             val matchedOnu = oltOnus.firstOrNull { device.matchesOnu(it) }
+            val gamingActive = gamingModeStates[device.uniqueKey]
+                ?: (device.isGamingQoSActive || (matchedCustomer?.isGamingQoSActive == true))
             GenieAcsDeviceCard(
                 device = device,
                 matchedCustomer = matchedCustomer,
                 matchedOnu = matchedOnu,
+                gamingActive = gamingActive,
                 busyDeviceKeys = busyDeviceKeys,
                 onConfigurePppoe = { onOpenConfigurePppoe(device, matchedCustomer) },
                 onChangeWifi = { onOpenChangeWifi(device) },
                 onRebootRouter = { onRebootRouterClick(device) },
-                onRefreshRouter = { onRefreshRouterClick(device) }
+                onRefreshRouter = { onRefreshRouterClick(device) },
+                onToggleGamingMode = { enable ->
+                    onToggleGamingMode(device, matchedCustomer, matchedOnu, enable)
+                },
+                onOpenAiCopilot = {
+                    onOpenAiCopilot(device, matchedCustomer, matchedOnu)
+                }
             )
         }
     }
@@ -380,17 +392,22 @@ private fun GenieAcsDeviceCard(
     device: GenieAcsDevice,
     matchedCustomer: UnifiedCustomerEntry?,
     matchedOnu: OltOnuItem?,
+    gamingActive: Boolean,
     busyDeviceKeys: Set<String>,
     onConfigurePppoe: () -> Unit,
     onChangeWifi: () -> Unit,
     onRebootRouter: () -> Unit,
-    onRefreshRouter: () -> Unit
+    onRefreshRouter: () -> Unit,
+    onToggleGamingMode: (Boolean) -> Unit,
+    onOpenAiCopilot: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val statusColor = if (device.isOnline) GenieOnlineGreen else GenieOfflineRed
     val linkedName = device.customerName.trim().ifBlank { matchedCustomer?.name.orEmpty() }
+    val isGamingBusy = "gaming_${device.uniqueKey}" in busyDeviceKeys
     val isAnyBusy = ("reboot_${device.uniqueKey}" in busyDeviceKeys) ||
-        ("refresh_${device.uniqueKey}" in busyDeviceKeys)
+        ("refresh_${device.uniqueKey}" in busyDeviceKeys) ||
+        isGamingBusy
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -507,6 +524,15 @@ private fun GenieAcsDeviceCard(
                             },
                             modifier = Modifier.testTag("genieacs_refresh_info_${device.uniqueKey}")
                         )
+                        DropdownMenuItem(
+                            text = { Text("🤖 AI Network Copilot", fontWeight = FontWeight.SemiBold) },
+                            leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = GenieAccentIndigo) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenAiCopilot()
+                            },
+                            modifier = Modifier.testTag("genieacs_menu_copilot_${device.uniqueKey}")
+                        )
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Reboot Router", color = GenieAmber, fontWeight = FontWeight.SemiBold) },
@@ -595,6 +621,45 @@ private fun GenieAcsDeviceCard(
                 device = device,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            // 1-Tap Gaming / WFH QoS Toggle (set_gaming_mode)
+            GamingWfhQosStrip(
+                isEnabled = gamingActive,
+                canToggle = true,
+                isBusy = isGamingBusy,
+                subtitle = if (gamingActive) {
+                    "Gaming/WFH QoS active • router_commands"
+                } else {
+                    "Tap to enable low-latency QoS (set_gaming_mode)"
+                },
+                onToggle = onToggleGamingMode,
+                testTag = "genieacs_gaming_qos_${device.uniqueKey}"
+            )
+
+            // Instant AI Network Copilot Diagnostic CTA
+            OutlinedButton(
+                onClick = onOpenAiCopilot,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, GenieAccentIndigo.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = GenieAccentIndigo,
+                    containerColor = GenieAccentIndigo.copy(alpha = 0.06f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("genieacs_ai_copilot_${device.uniqueKey}")
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "🤖 AI Network Copilot",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

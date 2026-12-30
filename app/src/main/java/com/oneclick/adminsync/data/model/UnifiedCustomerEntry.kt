@@ -50,6 +50,8 @@ data class UnifiedCustomerEntry(
     val splitterBoxId: String = "",
     val splitterBoxCode: String = "",
     val splitterPort: Int = 0,
+    val gamingModeEnabled: Boolean = false,
+    val qosProfile: String = "",
     val documents: List<CustomerDocumentItem> = emptyList(),
     val adminSeen: Boolean = false,
     val deletedByAdmin: Boolean = false
@@ -121,6 +123,36 @@ data class UnifiedCustomerEntry(
             if (code.isBlank()) return ""
             return if (splitterPort > 0) "$code • P$splitterPort" else code
         }
+
+    val isGamingQoSActive: Boolean
+        get() = gamingModeEnabled ||
+            qosProfile.trim().lowercase() in setOf("gaming", "gaming_wfh", "wfh", "priority", "low_latency", "enabled", "on")
+
+    fun findMatchedOltOnu(onus: List<OltOnuItem>): OltOnuItem? {
+        if (onus.isEmpty()) return null
+        val targetMac = OltOnuItem.normalizeMacAddress(onuMac)
+        if (!targetMac.equals("N/A", ignoreCase = true)) {
+            onus.firstOrNull { it.hasValidMac && it.normalizedMac.equals(targetMac, ignoreCase = true) }?.let { return it }
+        }
+        val cleanSerial = ontSerial.trim().replace(Regex("[^0-9A-Za-z]"), "").uppercase()
+        if (cleanSerial.length >= 6) {
+            onus.firstOrNull { onu ->
+                val onuHex = onu.normalizedMac.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+                (onuHex.length == 12 && cleanSerial.endsWith(onuHex.takeLast(8))) ||
+                    onu.displayDescription.replace(Regex("[^0-9A-Za-z]"), "").uppercase().contains(cleanSerial)
+            }?.let { return it }
+        }
+        val candidates = listOf(pppoeUsername, userId, name)
+            .map { it.trim() }
+            .filter { it.length >= 3 }
+        for (candidate in candidates) {
+            onus.firstOrNull { onu ->
+                !onu.isUnassignedDescription &&
+                    onu.displayDescription.equals(candidate, ignoreCase = true)
+            }?.let { return it }
+        }
+        return null
+    }
 
     val formattedRxPower: String
         get() {
