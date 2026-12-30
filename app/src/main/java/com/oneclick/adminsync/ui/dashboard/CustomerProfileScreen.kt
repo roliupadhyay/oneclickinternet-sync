@@ -75,6 +75,9 @@ fun CustomerProfileScreen(
     var docUploadStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var deletingDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showOntProvisionDialog by remember { mutableStateOf(false) }
+    var isSendingPppoeCommand by remember { mutableStateOf(false) }
+    var pppoeCommandStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var showConfirmBlockPppoe by remember { mutableStateOf(false) }
 
     val entryUidLower = remember(entry.userId) { entry.userId.trim().lowercase(Locale.ROOT) }
     val entryMobile10 = remember(entry.mobile) { entry.safePhoneDigits.takeLast(10) }
@@ -476,6 +479,151 @@ fun CustomerProfileScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+
+                        // MikroTik PPPoE Block / Activate Controls (mikrotik_commands — zero IP exposure)
+                        val effectiveUserId = entry.userId.trim().ifBlank { entry.id.trim() }
+                        val effectivePppoeUser = entry.pppoeUsername.trim().ifBlank { effectiveUserId }
+                        val canControlPppoe = effectiveUserId.isNotBlank() || effectivePppoeUser.isNotBlank()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "MikroTik PPPoE Control",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text(
+                                    text = "mikrotik_commands",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "Target: $effectivePppoeUser" +
+                                    if (entry.userId.isNotBlank() && entry.userId != effectivePppoeUser) " (ID: ${entry.userId})" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showConfirmBlockPppoe = true },
+                                    enabled = canControlPppoe && !isSendingPppoeCommand,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFDC2626).copy(alpha = 0.7f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFDC2626)),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("profile_block_pppoe_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Block,
+                                        contentDescription = "Block PPPoE",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Block PPPoE",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = {
+                                        if (!isSendingPppoeCommand) {
+                                            isSendingPppoeCommand = true
+                                            pppoeCommandStatus = null
+                                            scope.launch {
+                                                val res = repository.setMikrotikPppoeState(
+                                                    userId = effectiveUserId,
+                                                    pppoeUsername = effectivePppoeUser,
+                                                    enabled = true,
+                                                    reason = "Activated from Customer Profile"
+                                                )
+                                                isSendingPppoeCommand = false
+                                                res.fold(
+                                                    onSuccess = {
+                                                        pppoeCommandStatus = true to "Activate PPPoE queued for $effectivePppoeUser"
+                                                        Toast.makeText(
+                                                            context,
+                                                            "✅ Activate PPPoE command queued for $effectivePppoeUser",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    },
+                                                    onFailure = { err ->
+                                                        pppoeCommandStatus = false to (err.localizedMessage ?: "Failed to queue command")
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Activate PPPoE failed: ${err.localizedMessage ?: "Check connection"}",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    },
+                                    enabled = canControlPppoe && !isSendingPppoeCommand,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF059669),
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("profile_activate_pppoe_button")
+                                ) {
+                                    if (isSendingPppoeCommand) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.White
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Activate PPPoE",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "Activate PPPoE",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            pppoeCommandStatus?.let { (ok, msg) ->
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (ok) Color(0xFF059669).copy(alpha = 0.12f) else MaterialTheme.colorScheme.errorContainer
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (ok) Color(0xFF059669) else MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -992,6 +1140,88 @@ fun CustomerProfileScreen(
                         .testTag("confirm_delete_single_customer_button")
                 ) {
                     Text(if (isDeletingCustomer) "Deleting..." else "Delete Permanently", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
+    if (showConfirmBlockPppoe) {
+        val effectiveUserId = entry.userId.trim().ifBlank { entry.id.trim() }
+        val effectivePppoeUser = entry.pppoeUsername.trim().ifBlank { effectiveUserId }
+        AlertDialog(
+            onDismissRequest = { if (!isSendingPppoeCommand) showConfirmBlockPppoe = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Block,
+                    contentDescription = "Block PPPoE",
+                    tint = Color(0xFFDC2626)
+                )
+            },
+            title = {
+                Text(
+                    text = "Block PPPoE?",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFFDC2626)
+                )
+            },
+            text = {
+                Text(
+                    text = "Queue set_pppoe_state (enabled: false) in mikrotik_commands for ${entry.name} (PPPoE: $effectivePppoeUser, User ID: $effectiveUserId)?"
+                )
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isSendingPppoeCommand,
+                    onClick = { showConfirmBlockPppoe = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isSendingPppoeCommand,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFDC2626),
+                        contentColor = Color.White
+                    ),
+                    onClick = {
+                        isSendingPppoeCommand = true
+                        pppoeCommandStatus = null
+                        scope.launch {
+                            val res = repository.setMikrotikPppoeState(
+                                userId = effectiveUserId,
+                                pppoeUsername = effectivePppoeUser,
+                                enabled = false,
+                                reason = "Blocked from Customer Profile"
+                            )
+                            isSendingPppoeCommand = false
+                            showConfirmBlockPppoe = false
+                            res.fold(
+                                onSuccess = {
+                                    pppoeCommandStatus = true to "Block PPPoE queued for $effectivePppoeUser"
+                                    Toast.makeText(
+                                        context,
+                                        "⛔ Block PPPoE command queued for $effectivePppoeUser",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                },
+                                onFailure = { err ->
+                                    pppoeCommandStatus = false to (err.localizedMessage ?: "Failed to queue command")
+                                    Toast.makeText(
+                                        context,
+                                        "Block PPPoE failed: ${err.localizedMessage ?: "Check connection"}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("confirm_block_pppoe_button")
+                ) {
+                    Text(if (isSendingPppoeCommand) "Queuing..." else "Block PPPoE", fontWeight = FontWeight.Bold)
                 }
             }
         )

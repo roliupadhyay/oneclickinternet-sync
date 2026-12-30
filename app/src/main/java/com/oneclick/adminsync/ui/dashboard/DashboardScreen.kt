@@ -195,6 +195,7 @@ fun DashboardScreen(
     var oltStatusSnapshot by remember { mutableStateOf<OltStatusSnapshot?>(null) }
     var isLoadingOltOnus by remember { mutableStateOf(false) }
     var isRefreshingOltCommand by remember { mutableStateOf(false) }
+    var isAutoLinkingOlt by remember { mutableStateOf(false) }
     var busyOltCommandKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var oltOnuError by remember { mutableStateOf<String?>(null) }
     var oltSearchQuery by remember { mutableStateOf("") }
@@ -206,6 +207,10 @@ fun DashboardScreen(
     var editDescTargetOnu by remember { mutableStateOf<OltOnuItem?>(null) }
     var isSavingOnuDesc by remember { mutableStateOf(false) }
     var editDescError by remember { mutableStateOf<String?>(null) }
+    var unbindTargetOnu by remember { mutableStateOf<OltOnuItem?>(null) }
+    var isUnbindingOnu by remember { mutableStateOf(false) }
+    var togglePonTarget by remember { mutableStateOf<PonToggleTarget?>(null) }
+    var isTogglingPon by remember { mutableStateOf(false) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
@@ -2762,6 +2767,7 @@ fun DashboardScreen(
                     statusSnapshot = oltStatusSnapshot,
                     isLoading = isLoadingOltOnus,
                     isRefreshingOltCommand = isRefreshingOltCommand,
+                    isAutoLinking = isAutoLinkingOlt,
                     busyCommandKeys = busyOltCommandKeys,
                     errorMessage = oltOnuError,
                     searchQuery = oltSearchQuery,
@@ -2795,6 +2801,91 @@ fun DashboardScreen(
                                     }
                                 )
                             }
+                        }
+                    },
+                    onAutoLinkCustomers = {
+                        if (!isAutoLinkingOlt) {
+                            isAutoLinkingOlt = true
+                            scope.launch {
+                                val res = repository.autoLinkCustomers()
+                                isAutoLinkingOlt = false
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "🔗 Queued auto_link_customers in olt_commands",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Auto-link failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onApproveUnauthOnu = { unauth ->
+                        val busyKey = "approve_${unauth.uniqueKey}"
+                        if (busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.approveUnauthOnu(unauth)
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "✅ Approve & Bind queued for ${if (unauth.hasValidMac) unauth.normalizedMac else unauth.serialNumber}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Approve failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onTogglePonClick = { target ->
+                        if (target.enable) {
+                            val busyKey = "pon_${target.olt}_${target.ponPort}"
+                            if (busyKey !in busyOltCommandKeys) {
+                                busyOltCommandKeys = busyOltCommandKeys + busyKey
+                                scope.launch {
+                                    val res = repository.togglePonPort(
+                                        olt = target.olt,
+                                        ponPort = target.ponPort,
+                                        enabled = true
+                                    )
+                                    busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                    res.fold(
+                                        onSuccess = {
+                                            Toast.makeText(
+                                                context,
+                                                "✅ Enable PON queued for ${target.olt} • ${target.ponPort}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(
+                                                context,
+                                                "Enable PON failed: ${err.localizedMessage ?: "Check connection"}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            togglePonTarget = target
                         }
                     },
                     onBlacklistLoopAlert = { alert ->
@@ -2916,6 +3007,9 @@ fun DashboardScreen(
                     onEditDescriptionClick = { onu ->
                         editDescError = null
                         editDescTargetOnu = onu
+                    },
+                    onUnbindOnuClick = { onu ->
+                        unbindTargetOnu = onu
                     },
                     onLinkCustomerClick = { onu ->
                         linkMacError = null
@@ -3769,6 +3863,84 @@ fun DashboardScreen(
                             },
                             onFailure = { err ->
                                 editDescError = err.localizedMessage ?: "Failed to queue edit_description command."
+                            }
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    unbindTargetOnu?.let { targetOnu ->
+        ConfirmUnbindOnuDialog(
+            onu = targetOnu,
+            isSubmitting = isUnbindingOnu,
+            onDismiss = { if (!isUnbindingOnu) unbindTargetOnu = null },
+            onConfirm = {
+                if (!isUnbindingOnu) {
+                    val busyKey = "unbind_${targetOnu.uniqueKey}"
+                    isUnbindingOnu = true
+                    busyOltCommandKeys = busyOltCommandKeys + busyKey
+                    scope.launch {
+                        val res = repository.deleteOnu(targetOnu)
+                        isUnbindingOnu = false
+                        busyOltCommandKeys = busyOltCommandKeys - busyKey
+                        res.fold(
+                            onSuccess = {
+                                unbindTargetOnu = null
+                                Toast.makeText(
+                                    context,
+                                    "🗑️ Unbind ONU (delete_onu) queued for ${targetOnu.normalizedMac}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    "Unbind failed: ${err.localizedMessage ?: "Check connection"}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    togglePonTarget?.let { target ->
+        ConfirmTogglePonDialog(
+            target = target,
+            isSubmitting = isTogglingPon,
+            onDismiss = { if (!isTogglingPon) togglePonTarget = null },
+            onConfirm = {
+                if (!isTogglingPon) {
+                    val busyKey = "pon_${target.olt}_${target.ponPort}"
+                    isTogglingPon = true
+                    busyOltCommandKeys = busyOltCommandKeys + busyKey
+                    scope.launch {
+                        val res = repository.togglePonPort(
+                            olt = target.olt,
+                            ponPort = target.ponPort,
+                            enabled = target.enable
+                        )
+                        isTogglingPon = false
+                        busyOltCommandKeys = busyOltCommandKeys - busyKey
+                        res.fold(
+                            onSuccess = {
+                                togglePonTarget = null
+                                Toast.makeText(
+                                    context,
+                                    "⚡ ${if (target.enable) "Enable" else "Disable"} PON queued for ${target.olt} • ${target.ponPort}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    "PON toggle failed: ${err.localizedMessage ?: "Check connection"}",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         )
                     }

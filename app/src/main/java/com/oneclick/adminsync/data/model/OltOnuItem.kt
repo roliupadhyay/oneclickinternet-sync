@@ -181,7 +181,8 @@ data class OltPortStatusItem(
     val sfpPowerRaw: String = "N/A",
     val txPowerRaw: String = "N/A",
     val rxPowerRaw: String = "N/A",
-    val description: String = ""
+    val description: String = "",
+    val enabled: Boolean? = null
 ) {
     val isUp: Boolean
         get() {
@@ -192,11 +193,15 @@ data class OltPortStatusItem(
     val isDown: Boolean
         get() {
             val s = status.trim().lowercase(Locale.ROOT)
-            return s == "down" || s == "offline" || s == "link down" || s == "link-down" || s == "los" || s == "inactive" || s == "disconnected" || s == "error"
+            return s == "down" || s == "offline" || s == "link down" || s == "link-down" || s == "los" || s == "inactive" || s == "disconnected" || s == "error" || s == "disabled" || s == "shutdown"
         }
+
+    val isAdminEnabled: Boolean
+        get() = enabled ?: !isDown
 
     val displayStatus: String
         get() = when {
+            enabled == false -> "DISABLED"
             isUp -> "UP"
             isDown -> "DOWN"
             status.isBlank() || status.equals("null", ignoreCase = true) -> "N/A"
@@ -243,6 +248,39 @@ data class OltLoopAlert(
             .ifBlank { hashCode().toString() }
 }
 
+data class OltUnauthOnuItem(
+    val olt: String = "",
+    val ponPort: String = "",
+    val onuId: String = "",
+    val mac: String = "",
+    val serialNumber: String = "",
+    val vendor: String = "",
+    val model: String = "",
+    val discoveredAt: String = ""
+) {
+    val normalizedMac: String
+        get() = OltOnuItem.normalizeMacAddress(mac)
+
+    val hasValidMac: Boolean
+        get() = !normalizedMac.equals("N/A", ignoreCase = true)
+
+    val portSummary: String
+        get() = listOf(olt.trim(), ponPort.trim(), onuId.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+
+    val hardwareSummary: String
+        get() = listOf(vendor.trim(), model.trim(), serialNumber.trim())
+            .filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            .joinToString(" • ")
+
+    val uniqueKey: String
+        get() = listOf(olt, ponPort, onuId, normalizedMac, serialNumber)
+            .filter { it.isNotBlank() && !it.equals("N/A", ignoreCase = true) }
+            .joinToString("_")
+            .ifBlank { hashCode().toString() }
+}
+
 data class OltDeviceStatus(
     val id: String = "",
     val oltName: String = "",
@@ -251,6 +289,7 @@ data class OltDeviceStatus(
     val ponPorts: List<OltPortStatusItem> = emptyList(),
     val loopDetected: Boolean = false,
     val loopAlerts: List<OltLoopAlert> = emptyList(),
+    val unauthOnus: List<OltUnauthOnuItem> = emptyList(),
     val lastUpdated: String = ""
 ) {
     val displayName: String
@@ -267,8 +306,25 @@ data class OltDeviceStatus(
 data class OltStatusSnapshot(
     val devices: List<OltDeviceStatus> = emptyList(),
     val loopAlerts: List<OltLoopAlert> = emptyList(),
+    val unauthOnus: List<OltUnauthOnuItem> = emptyList(),
     val lastUpdated: String = ""
 ) {
+    val allUnauthOnus: List<OltUnauthOnuItem>
+        get() {
+            val combined = LinkedHashMap<String, OltUnauthOnuItem>()
+            (unauthOnus + devices.flatMap { it.unauthOnus }).forEach { item ->
+                val key = if (item.hasValidMac) {
+                    "${item.olt.uppercase(Locale.ROOT)}_${item.normalizedMac}"
+                } else {
+                    item.uniqueKey
+                }
+                if (!combined.containsKey(key)) {
+                    combined[key] = item
+                }
+            }
+            return combined.values.toList()
+        }
+
     fun mergedLoopAlerts(onus: List<OltOnuItem>): List<OltLoopAlert> {
         val fromOnus = onus
             .filter { it.loopDetected }

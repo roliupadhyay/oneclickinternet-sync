@@ -22,6 +22,7 @@ import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
 import com.oneclick.adminsync.data.model.OltPortStatusItem
 import com.oneclick.adminsync.data.model.OltStatusSnapshot
+import com.oneclick.adminsync.data.model.OltUnauthOnuItem
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
@@ -68,6 +69,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
@@ -5445,6 +5447,23 @@ class OneClickRepository(context: Context) {
                 val txRaw = formatPowerValue(map["txPower"] ?: map["tx_power"] ?: map["txDbm"] ?: map["opticalTx"])
                 val rxRaw = formatPowerValue(map["rxPower"] ?: map["rx_power"] ?: map["rxDbm"] ?: map["opticalRx"])
                 val desc = extractScalarString(map, "description", "desc", "label")
+                val enabledRaw = map["enabled"] ?: map["adminEnabled"] ?: map["admin_enabled"]
+                val adminStatusStr = extractScalarString(map, "adminStatus", "admin_status")
+                val enabledFlag: Boolean? = when {
+                    enabledRaw is Boolean -> enabledRaw
+                    enabledRaw is Number -> enabledRaw.toInt() != 0
+                    enabledRaw is String -> when (enabledRaw.trim().lowercase(Locale.ROOT)) {
+                        "true", "1", "yes", "enabled", "up", "active" -> true
+                        "false", "0", "no", "disabled", "down", "shutdown", "shut" -> false
+                        else -> null
+                    }
+                    adminStatusStr.isNotBlank() -> when (adminStatusStr.trim().lowercase(Locale.ROOT)) {
+                        "up", "enabled", "active", "on" -> true
+                        "down", "disabled", "shutdown", "shut", "off" -> false
+                        else -> null
+                    }
+                    else -> null
+                }
                 OltPortStatusItem(
                     name = name.ifBlank { typeVal },
                     portType = typeVal,
@@ -5452,7 +5471,8 @@ class OneClickRepository(context: Context) {
                     sfpPowerRaw = sfpRaw,
                     txPowerRaw = txRaw,
                     rxPowerRaw = rxRaw,
-                    description = desc
+                    description = desc,
+                    enabled = enabledFlag
                 )
             }
             else -> null
@@ -5562,9 +5582,132 @@ class OneClickRepository(context: Context) {
         return alerts
     }
 
+    private fun parseUnauthOnuMap(
+        map: Map<String, Any?>,
+        defaultOlt: String
+    ): OltUnauthOnuItem? {
+        val rawMac = extractScalarString(map, "mac", "onuMac", "onu_mac", "macAddress", "mac_address")
+        val normMac = OltOnuItem.normalizeMacAddress(rawMac)
+        val olt = extractScalarString(map, "olt", "oltName", "oltId").ifBlank { defaultOlt }
+        val pon = extractScalarString(map, "pon", "ponPort", "pon_port", "port", "interface")
+        val onuId = extractScalarString(map, "onuId", "onu_id", "onu", "ontId", "ont_id")
+        val serial = extractScalarString(map, "sn", "serial", "serialNumber", "serial_number", "ontSerial")
+        val vendor = extractScalarString(map, "vendor", "vendorId", "brand")
+        val model = extractScalarString(map, "model", "equipmentId", "deviceModel")
+        val discoveredAt = formatRawTimestampField(
+            map["discoveredAt"] ?: map["discovered_at"] ?: map["lastSeen"] ?: map["timestamp"] ?: map["seenAt"]
+        )
+        if (normMac.equals("N/A", ignoreCase = true) && serial.isBlank() && pon.isBlank()) {
+            return null
+        }
+        return OltUnauthOnuItem(
+            olt = olt,
+            ponPort = pon,
+            onuId = onuId,
+            mac = if (normMac.equals("N/A", ignoreCase = true)) "" else normMac,
+            serialNumber = serial,
+            vendor = vendor,
+            model = model,
+            discoveredAt = discoveredAt
+        )
+    }
+
+    private fun jsonObjectToMap(obj: JSONObject): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            map[k] = obj.opt(k)?.takeUnless { it == JSONObject.NULL }
+        }
+        return map
+    }
+
+    private fun parseUnauthOnusFromJsonString(
+        rawJson: String,
+        defaultOlt: String
+    ): List<OltUnauthOnuItem> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true) || trimmed == "[]") {
+            return emptyList()
+        }
+        val items = mutableListOf<OltUnauthOnuItem>()
+        try {
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    val elem = arr.opt(i)
+                    when (elem) {
+                        is JSONObject -> parseUnauthOnuMap(jsonObjectToMap(elem), defaultOlt)?.let(items::add)
+                        is String -> {
+                            val norm = OltOnuItem.normalizeMacAddress(elem)
+                            if (!norm.equals("N/A", ignoreCase = true)) {
+                                items.add(OltUnauthOnuItem(olt = defaultOlt, mac = norm))
+                            }
+                        }
+                    }
+                }
+            } else if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                val nestedArr = obj.optJSONArray("data")
+                    ?: obj.optJSONArray("onus")
+                    ?: obj.optJSONArray("unauthOnus")
+                if (nestedArr != null) {
+                    for (i in 0 until nestedArr.length()) {
+                        val elem = nestedArr.optJSONObject(i) ?: continue
+                        parseUnauthOnuMap(jsonObjectToMap(elem), defaultOlt)?.let(items::add)
+                    }
+                } else {
+                    parseUnauthOnuMap(jsonObjectToMap(obj), defaultOlt)?.let(items::add)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Failed parsing unauthOnusJson for $defaultOlt: ${e.message}")
+        }
+        return items
+    }
+
+    private fun parseUnauthOnus(
+        data: Map<String, Any>,
+        defaultOlt: String
+    ): List<OltUnauthOnuItem> {
+        val items = mutableListOf<OltUnauthOnuItem>()
+        val jsonCandidates = listOfNotNull(
+            data["unauthOnusJson"]?.toString(),
+            data["unauth_onus_json"]?.toString()
+        )
+        jsonCandidates.forEach { jsonStr ->
+            items.addAll(parseUnauthOnusFromJsonString(jsonStr, defaultOlt))
+        }
+        val listCandidates = listOfNotNull(
+            data["unauthOnus"],
+            data["unauth_onus"],
+            data["unauthenticatedOnus"]
+        )
+        listCandidates.forEach { rawList ->
+            when (rawList) {
+                is String -> items.addAll(parseUnauthOnusFromJsonString(rawList, defaultOlt))
+                is List<*> -> rawList.forEach { entry ->
+                    if (entry is Map<*, *>) {
+                        val map = entry.entries
+                            .filter { it.key != null }
+                            .associate { it.key.toString() to it.value }
+                        parseUnauthOnuMap(map, defaultOlt)?.let(items::add)
+                    } else if (entry is String) {
+                        val norm = OltOnuItem.normalizeMacAddress(entry)
+                        if (!norm.equals("N/A", ignoreCase = true)) {
+                            items.add(OltUnauthOnuItem(olt = defaultOlt, mac = norm))
+                        }
+                    }
+                }
+            }
+        }
+        return items.distinctBy { if (it.hasValidMac) "${it.olt}_${it.normalizedMac}" else it.uniqueKey }
+    }
+
     private fun buildOltStatusSnapshot(docs: List<DocumentSnapshot>): OltStatusSnapshot {
         val deviceMap = LinkedHashMap<String, OltDeviceStatus>()
         val topLevelLoops = mutableListOf<OltLoopAlert>()
+        val topLevelUnauth = mutableListOf<OltUnauthOnuItem>()
         var latestUpdated = ""
 
         docs.forEach { doc ->
@@ -5596,6 +5739,8 @@ class OneClickRepository(context: Context) {
             )
             val docLoops = parseLoopAlerts(data, oltKey)
             topLevelLoops.addAll(docLoops)
+            val docUnauth = parseUnauthOnus(data, oltKey)
+            topLevelUnauth.addAll(docUnauth)
 
             val isFlatPortDoc = uplinks.isEmpty() && pons.isEmpty() &&
                 (data.containsKey("port") || data.containsKey("portName") || data.containsKey("portType") || data.containsKey("sfpPower") || data.containsKey("sfp_power"))
@@ -5615,6 +5760,7 @@ class OneClickRepository(context: Context) {
                     ponPorts = updatedPons,
                     loopDetected = existing.loopDetected || loopFlag || docLoops.isNotEmpty(),
                     loopAlerts = existing.loopAlerts + docLoops,
+                    unauthOnus = (existing.unauthOnus + docUnauth).distinctBy { it.uniqueKey },
                     lastUpdated = existing.lastUpdated.ifBlank { updated }
                 )
             } else {
@@ -5630,6 +5776,7 @@ class OneClickRepository(context: Context) {
                         .distinctBy { "${it.portType}_${it.name}" },
                     loopDetected = (existing?.loopDetected == true) || loopFlag || docLoops.isNotEmpty(),
                     loopAlerts = (existing?.loopAlerts.orEmpty() + docLoops).distinctBy { it.uniqueKey },
+                    unauthOnus = (existing?.unauthOnus.orEmpty() + docUnauth).distinctBy { it.uniqueKey },
                     lastUpdated = updated.ifBlank { existing?.lastUpdated.orEmpty() }
                 )
             }
@@ -5639,6 +5786,9 @@ class OneClickRepository(context: Context) {
         return OltStatusSnapshot(
             devices = sortedDevices,
             loopAlerts = topLevelLoops.distinctBy { it.uniqueKey },
+            unauthOnus = topLevelUnauth.distinctBy {
+                if (it.hasValidMac) "${it.olt}_${it.normalizedMac}" else it.uniqueKey
+            },
             lastUpdated = latestUpdated
         )
     }
@@ -5691,6 +5841,8 @@ class OneClickRepository(context: Context) {
         ponPort: String = "",
         onuId: String = "",
         mac: String = "",
+        serialNumber: String = "",
+        enabled: Boolean? = null,
         description: String = "",
         reason: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
@@ -5717,6 +5869,8 @@ class OneClickRepository(context: Context) {
             if (normalizedMac.isNotBlank() && !normalizedMac.equals("N/A", ignoreCase = true)) {
                 payload["mac"] = normalizedMac
             }
+            if (serialNumber.isNotBlank()) payload["serialNumber"] = serialNumber.trim()
+            if (enabled != null) payload["enabled"] = enabled
             if (description.isNotBlank()) payload["description"] = description.trim()
             if (reason.isNotBlank()) payload["reason"] = reason.trim()
 
@@ -5778,4 +5932,87 @@ class OneClickRepository(context: Context) {
             mac = onu.normalizedMac,
             description = newDescription.trim()
         )
+
+    suspend fun approveUnauthOnu(unauth: OltUnauthOnuItem): Result<String> =
+        enqueueOltCommand(
+            action = "approve_onu",
+            olt = unauth.olt,
+            ponPort = unauth.ponPort,
+            onuId = unauth.onuId,
+            mac = unauth.normalizedMac,
+            serialNumber = unauth.serialNumber,
+            reason = "Approved & bound from Control Center"
+        )
+
+    suspend fun deleteOnu(onu: OltOnuItem): Result<String> =
+        enqueueOltCommand(
+            action = "delete_onu",
+            olt = onu.olt,
+            ponPort = onu.ponPort,
+            onuId = onu.onuId,
+            mac = onu.normalizedMac,
+            reason = "Unbound from Control Center"
+        )
+
+    suspend fun togglePonPort(
+        olt: String,
+        ponPort: String,
+        enabled: Boolean
+    ): Result<String> =
+        enqueueOltCommand(
+            action = "toggle_pon",
+            olt = olt,
+            ponPort = ponPort,
+            enabled = enabled,
+            reason = if (enabled) "Enable PON port from Control Center" else "Disable PON port from Control Center"
+        )
+
+    suspend fun autoLinkCustomers(): Result<String> =
+        enqueueOltCommand(
+            action = "auto_link_customers",
+            reason = "1-tap auto-link OLT descriptions to customers"
+        )
+
+    /**
+     * Writes a MikroTik PPPoE control command strictly into Firestore `mikrotik_commands`
+     * (zero router or VPS IP exposure).
+     */
+    suspend fun setMikrotikPppoeState(
+        userId: String,
+        pppoeUsername: String,
+        enabled: Boolean,
+        reason: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUserId = userId.trim()
+            val cleanUsername = pppoeUsername.trim().ifBlank { cleanUserId }
+            if (cleanUserId.isBlank() && cleanUsername.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Customer User ID or PPPoE username is required.")
+                )
+            }
+            val payload = hashMapOf<String, Any>(
+                "action" to "set_pppoe_state",
+                "userId" to cleanUserId,
+                "pppoeUsername" to cleanUsername,
+                "enabled" to enabled,
+                "status" to "pending",
+                "requestedBy" to "admin",
+                "source" to "OneClickAdmin_Sync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            if (reason.isNotBlank()) payload["reason"] = reason.trim()
+
+            val docRef = db.collection("mikrotik_commands")
+                .add(payload)
+                .await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "setMikrotikPppoeState failed for $userId/$pppoeUsername", e)
+            Result.failure(e)
+        }
+    }
 }
