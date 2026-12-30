@@ -25,6 +25,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
 import com.oneclick.adminsync.data.model.BroadbandPlanOption
+import com.oneclick.adminsync.data.model.SplitterBox
+import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
 import java.util.Calendar
 import java.util.Locale
@@ -50,6 +52,8 @@ private fun openAdminCustomerDatePicker(
 @Composable
 fun CreateCustomerByAdminDialog(
     plans: List<BroadbandPlanOption>,
+    splitterBoxes: List<SplitterBox> = emptyList(),
+    allCustomers: List<UnifiedCustomerEntry> = emptyList(),
     isSaving: Boolean,
     onDismiss: () -> Unit,
     onSubmit: (
@@ -60,7 +64,9 @@ fun CreateCustomerByAdminDialog(
         plan: BroadbandPlanOption,
         paymentMode: String,
         activationDateIso: String,
-        expiryDateIso: String
+        expiryDateIso: String,
+        splitterBox: SplitterBox?,
+        splitterPort: Int
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -100,6 +106,10 @@ fun CreateCustomerByAdminDialog(
             )
         )
     }
+    var selectedSplitterBox by remember { mutableStateOf<SplitterBox?>(null) }
+    var selectedSplitterPort by remember { mutableIntStateOf(0) }
+    var splitterDropdownExpanded by remember { mutableStateOf(false) }
+    var portDropdownExpanded by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -392,6 +402,137 @@ fun CreateCustomerByAdminDialog(
                     }
                 }
 
+                // Optional Splitter / FAT Box & Port Assignment
+                if (splitterBoxes.isNotEmpty()) {
+                    Text(
+                        text = "Splitter / FAT Box & Port (Optional)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(1.35f)) {
+                            OutlinedButton(
+                                onClick = { if (!isSaving) splitterDropdownExpanded = true },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("create_customer_splitter_dropdown")
+                            ) {
+                                Text(
+                                    text = selectedSplitterBox?.displayCode ?: "No FAT Box",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Splitter Box")
+                            }
+                            DropdownMenu(
+                                expanded = splitterDropdownExpanded,
+                                onDismissRequest = { splitterDropdownExpanded = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("None", fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        selectedSplitterBox = null
+                                        selectedSplitterPort = 0
+                                        splitterDropdownExpanded = false
+                                    }
+                                )
+                                splitterBoxes.forEach { box ->
+                                    val used = allCustomers.count { box.matchesCustomer(it) }
+                                    val free = (box.totalPorts - used).coerceAtLeast(0)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column {
+                                                Text(
+                                                    text = "${box.displayCode} (${box.displayRatio})",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp
+                                                )
+                                                Text(
+                                                    text = "${box.parentPortLabel} • $free Free",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (free > 0) Color(0xFF059669) else Color(0xFFDC2626)
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            selectedSplitterBox = box
+                                            val occupied = allCustomers
+                                                .filter { box.matchesCustomer(it) && it.splitterPort > 0 }
+                                                .map { it.splitterPort }
+                                                .toSet()
+                                            selectedSplitterPort = (1..box.totalPorts).firstOrNull { it !in occupied } ?: 0
+                                            splitterDropdownExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        val box = selectedSplitterBox
+                        if (box != null) {
+                            Box(modifier = Modifier.weight(0.9f)) {
+                                OutlinedButton(
+                                    onClick = { if (!isSaving) portDropdownExpanded = true },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("create_customer_splitter_port_dropdown")
+                                ) {
+                                    Text(
+                                        text = if (selectedSplitterPort > 0) "Port $selectedSplitterPort" else "Port -",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Port")
+                                }
+                                DropdownMenu(
+                                    expanded = portDropdownExpanded,
+                                    onDismissRequest = { portDropdownExpanded = false }
+                                ) {
+                                    val occupied = allCustomers
+                                        .filter { box.matchesCustomer(it) && it.splitterPort > 0 }
+                                        .map { it.splitterPort }
+                                        .toSet()
+                                    DropdownMenuItem(
+                                        text = { Text("No Port") },
+                                        onClick = {
+                                            selectedSplitterPort = 0
+                                            portDropdownExpanded = false
+                                        }
+                                    )
+                                    (1..box.totalPorts).forEach { p ->
+                                        val used = p in occupied
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (used) "Port $p (Used)" else "Port $p (Free)",
+                                                    color = if (used) Color(0xFFD97706) else Color(0xFF059669),
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            },
+                                            onClick = {
+                                                selectedSplitterPort = p
+                                                portDropdownExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xFF059669).copy(alpha = 0.1f),
@@ -433,7 +574,9 @@ fun CreateCustomerByAdminDialog(
                                 selectedPlan,
                                 selectedPaymentMode,
                                 activationDateIso,
-                                expiryDateIso
+                                expiryDateIso,
+                                selectedSplitterBox,
+                                selectedSplitterPort
                             )
                         }
                     }

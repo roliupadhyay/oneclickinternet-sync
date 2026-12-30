@@ -30,6 +30,12 @@ data class UnifiedCustomerEntry(
     val otpVerified: Boolean = false,
     val otpLocked: Boolean = false,
     val kycStatus: String = "KYC Pending",
+    val kycLivePhotoUrl: String = "",
+    val kycIdFrontUrl: String = "",
+    val kycIdBackUrl: String = "",
+    val kycIdType: String = "",
+    val kycIdLast4: String = "",
+    val kycVerifiedAt: String = "",
     val accountStatus: String = "",
     val expiryDate: String = "",
     val rxPower: String = "",
@@ -41,6 +47,9 @@ data class UnifiedCustomerEntry(
     val pppoePassword: String = "",
     val pppoeServiceName: String = "",
     val onuMac: String = "",
+    val splitterBoxId: String = "",
+    val splitterBoxCode: String = "",
+    val splitterPort: Int = 0,
     val documents: List<CustomerDocumentItem> = emptyList(),
     val adminSeen: Boolean = false,
     val deletedByAdmin: Boolean = false
@@ -103,6 +112,16 @@ data class UnifiedCustomerEntry(
     val hasOpticalTelemetry: Boolean
         get() = rxPower.isNotBlank() || txPower.isNotBlank() || ponStatus.isNotBlank() || powerUpdatedAt.isNotBlank()
 
+    val hasSplitterAssigned: Boolean
+        get() = splitterBoxId.isNotBlank() || splitterBoxCode.isNotBlank()
+
+    val splitterBadgeLabel: String
+        get() {
+            val code = splitterBoxCode.trim().ifBlank { splitterBoxId.trim() }
+            if (code.isBlank()) return ""
+            return if (splitterPort > 0) "$code • P$splitterPort" else code
+        }
+
     val formattedRxPower: String
         get() {
             val trimmed = rxPower.trim()
@@ -117,8 +136,23 @@ data class UnifiedCustomerEntry(
             return if (trimmed.contains("dbm", ignoreCase = true)) trimmed else "$trimmed dBm"
         }
 
+    val displayKycIdType: String
+        get() = kycIdType.trim().ifBlank { kycDocumentType.trim() }
+
     val safeDocumentUrl: String
         get() = sanitizeHttpUrl(kycDocumentUrl)
+
+    val safeKycLivePhotoUrl: String
+        get() = sanitizeHttpUrl(kycLivePhotoUrl)
+
+    val safeKycIdFrontUrl: String
+        get() = sanitizeHttpUrl(kycIdFrontUrl)
+
+    val safeKycIdBackUrl: String
+        get() = sanitizeHttpUrl(kycIdBackUrl)
+
+    val hasAnyKycPhotos: Boolean
+        get() = safeKycLivePhotoUrl.isNotBlank() || safeKycIdFrontUrl.isNotBlank() || safeKycIdBackUrl.isNotBlank()
 
     val mapsUrl: String
         get() {

@@ -56,8 +56,10 @@ fun CompactHomeDashboardContent(
     onOpenOltMonitor: () -> Unit = {},
     onOpenGenieAcs: () -> Unit = {},
     onOpenOltHealth: () -> Unit = {},
+    onOpenSplitterBoxes: () -> Unit = {},
     oltTotalCount: Int = 0,
     oltHealthAlertCount: Int = 0,
+    splitterBoxesCount: Int = 0,
     onOpenRequests: () -> Unit,
     onOpenReferrals: () -> Unit = {},
     onOpenOperatorSettings: () -> Unit = {},
@@ -385,6 +387,80 @@ fun CompactHomeDashboardContent(
                     if (rowItems.size == 1) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
+                }
+            }
+        }
+
+        // Dedicated "Splitter / FAT Boxes" Operations Card
+        val fatAccent = Color(0xFF0D9488)
+        Surface(
+            onClick = onOpenSplitterBoxes,
+            shape = RoundedCornerShape(14.dp),
+            color = fatAccent.copy(alpha = 0.11f),
+            border = BorderStroke(1.dp, fatAccent.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 60.dp)
+                .testTag("home_card_splitter_boxes")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(fatAccent.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Hub,
+                            contentDescription = "Splitter / FAT Boxes",
+                            tint = fatAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (splitterBoxesCount > 0) "Splitter / FAT Boxes ($splitterBoxesCount)" else "Splitter / FAT Boxes",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "1:8 / 1:16 Ports • Pole Maps & Live Rx Status",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fatAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = fatAccent,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "Open →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
         }

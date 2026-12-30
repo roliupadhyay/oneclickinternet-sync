@@ -36,11 +36,13 @@ import com.oneclick.adminsync.data.model.PromoBannerConfig
 import com.oneclick.adminsync.data.model.PublishNoticeResult
 import com.oneclick.adminsync.data.model.ReferralRewardItem
 import com.oneclick.adminsync.data.model.ServiceRequestItem
+import com.oneclick.adminsync.data.model.SplitterBox
 import com.oneclick.adminsync.data.model.TEST_PAYMENT_TTL_MS
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.auth.Msg91OtpClient
 import com.oneclick.adminsync.pdf.ParsedCustomerRow
+import com.oneclick.adminsync.pdf.PdfCustomerListParser
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.UUID
@@ -543,6 +545,12 @@ class OneClickRepository(context: Context) {
             otpVerified = otpVerified,
             otpLocked = otpLocked,
             kycStatus = resolvedKycStatus,
+            kycLivePhotoUrl = extractString(data, "kycLivePhotoUrl", "kyc_live_photo_url", "livePhotoUrl", "customerPhotoUrl", "selfieUrl"),
+            kycIdFrontUrl = extractString(data, "kycIdFrontUrl", "kyc_id_front_url", "idFrontUrl", "documentFrontUrl"),
+            kycIdBackUrl = extractString(data, "kycIdBackUrl", "kyc_id_back_url", "idBackUrl", "documentBackUrl"),
+            kycIdType = extractString(data, "kycIdType", "kyc_id_type", "kycDocumentType", "idProofType", "documentType"),
+            kycIdLast4 = extractString(data, "kycIdLast4", "kyc_id_last4", "idLast4", "aadhaarLast4", "last4Digits"),
+            kycVerifiedAt = formatRawTimestampField(data["kycVerifiedAt"] ?: data["kyc_verified_at"]),
             accountStatus = resolvedAccountStatus,
             expiryDate = resolvedExpiryDate,
             rxPower = extractString(data, "rxPower", "rx_power", "opticalRx", "rxDbm").ifBlank {
@@ -558,6 +566,9 @@ class OneClickRepository(context: Context) {
             pppoePassword = extractString(data, "pppoePassword", "pppoe_password", "pppoePass"),
             pppoeServiceName = extractString(data, "pppoeServiceName", "pppoe_service_name", "serviceName"),
             onuMac = extractString(data, "onuMac", "onu_mac", "macAddress", "mac"),
+            splitterBoxId = extractString(data, "splitterBoxId", "splitter_box_id", "fatBoxId", "fat_box_id"),
+            splitterBoxCode = extractString(data, "splitterBoxCode", "splitter_box_code", "fatBoxCode", "fat_box_code", "splitterBox"),
+            splitterPort = extractDouble(data["splitterPort"] ?: data["splitter_port"] ?: data["fatPort"] ?: data["fat_port"]).toInt().coerceAtLeast(0),
             documents = embeddedDocs,
             adminSeen = (data["adminSeen"] as? Boolean) == true,
             deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
@@ -1943,6 +1954,270 @@ class OneClickRepository(context: Context) {
         }
     }
 
+    enum class KycPhotoSlot(val storageKey: String, val label: String) {
+        LIVE_PHOTO("live_photo", "Customer Live Photo"),
+        ID_FRONT("id_front", "ID Proof Front"),
+        ID_BACK("id_back", "ID Proof Back")
+    }
+
+    sealed interface KycImageInput {
+        data class FromBitmap(val bitmap: Bitmap) : KycImageInput
+        data class FromUri(val uri: Uri) : KycImageInput
+        data class ExistingUrl(val url: String) : KycImageInput
+    }
+
+    data class CustomerKycSaveResult(
+        val livePhotoUrl: String,
+        val idFrontUrl: String,
+        val idBackUrl: String,
+        val kycStatus: String
+    )
+
+    /**
+     * Compresses captured camera Bitmaps / gallery Uris into lightweight JPEG images,
+     * uploads them to Firebase Storage under `customer_kyc/{userId}/`, and merges
+     * KYC metadata + verification status (`kycStatus = "verified"` or `"pending"`)
+     * into `(default)` Firestore DB `customers`.
+     */
+    suspend fun saveCustomerKycVerification(
+        context: Context,
+        entry: UnifiedCustomerEntry,
+        idType: String,
+        idLast4: String,
+        livePhoto: KycImageInput?,
+        idFront: KycImageInput?,
+        idBack: KycImageInput?,
+        markVerified: Boolean,
+        onStatusProgress: (String) -> Unit = {}
+    ): Result<CustomerKycSaveResult> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUid = entry.userId.trim()
+            val cleanMob = entry.mobile.filter { it.isDigit() }.takeLast(10)
+            val cleanName = entry.name.trim().ifBlank { "Customer" }
+            val cleanIdType = idType.trim().ifBlank { "Aadhaar" }
+            val cleanLast4 = idLast4.filter { it.isDigit() }.takeLast(4)
+            val storageUserKey = (cleanUid.ifBlank { cleanMob }.ifBlank { entry.id })
+                .replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+                .ifBlank { "cust_${System.currentTimeMillis()}" }
+
+            suspend fun resolveSlotUrl(slot: KycPhotoSlot, input: KycImageInput?): String {
+                return when (input) {
+                    null -> ""
+                    is KycImageInput.ExistingUrl -> UnifiedCustomerEntry.sanitizeHttpUrl(input.url)
+                    is KycImageInput.FromBitmap -> {
+                        withContext(Dispatchers.Main) {
+                            onStatusProgress("Compressing & uploading ${slot.label}...")
+                        }
+                        val jpegBytes = compressBitmapToJpegBytes(input.bitmap)
+                        uploadKycJpegBytes(
+                            storageUserKey = storageUserKey,
+                            slot = slot,
+                            jpegBytes = jpegBytes
+                        )
+                    }
+                    is KycImageInput.FromUri -> {
+                        withContext(Dispatchers.Main) {
+                            onStatusProgress("Compressing & uploading ${slot.label}...")
+                        }
+                        val jpegBytes = compressUriToJpegBytes(context, input.uri)
+                        uploadKycJpegBytes(
+                            storageUserKey = storageUserKey,
+                            slot = slot,
+                            jpegBytes = jpegBytes
+                        )
+                    }
+                }
+            }
+
+            val finalLiveUrl = resolveSlotUrl(KycPhotoSlot.LIVE_PHOTO, livePhoto)
+            val finalFrontUrl = resolveSlotUrl(KycPhotoSlot.ID_FRONT, idFront)
+            val finalBackUrl = resolveSlotUrl(KycPhotoSlot.ID_BACK, idBack)
+
+            withContext(Dispatchers.Main) {
+                onStatusProgress("Saving KYC record to Firestore...")
+            }
+
+            val kycStatusValue = if (markVerified) "verified" else "pending"
+            val payload = hashMapOf<String, Any>(
+                "kycStatus" to kycStatusValue,
+                "kyc_status" to kycStatusValue,
+                "kycVerified" to markVerified,
+                "kycIdType" to cleanIdType,
+                "kyc_id_type" to cleanIdType,
+                "kycDocumentType" to cleanIdType,
+                "kycIdLast4" to cleanLast4,
+                "kyc_id_last4" to cleanLast4,
+                "kycUpdatedAt" to FieldValue.serverTimestamp(),
+                "kycUpdatedBy" to "oneclicknet",
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanUid.isNotBlank()) payload["userId"] = cleanUid
+            if (cleanMob.isNotBlank()) {
+                payload["mobileNumber"] = cleanMob
+                payload["mobile"] = cleanMob
+            }
+            if (cleanName.isNotBlank()) {
+                payload["customerName"] = cleanName
+                payload["name"] = cleanName
+            }
+            if (finalLiveUrl.isNotBlank()) {
+                payload["kycLivePhotoUrl"] = finalLiveUrl
+                payload["kyc_live_photo_url"] = finalLiveUrl
+            }
+            if (finalFrontUrl.isNotBlank()) {
+                payload["kycIdFrontUrl"] = finalFrontUrl
+                payload["kyc_id_front_url"] = finalFrontUrl
+            }
+            if (finalBackUrl.isNotBlank()) {
+                payload["kycIdBackUrl"] = finalBackUrl
+                payload["kyc_id_back_url"] = finalBackUrl
+            }
+            val primaryDocUrl = finalFrontUrl.ifBlank { finalLiveUrl }.ifBlank { finalBackUrl }
+            if (primaryDocUrl.isNotBlank()) {
+                payload["kycDocumentUrl"] = primaryDocUrl
+            }
+            if (markVerified) {
+                payload["kycVerifiedAt"] = FieldValue.serverTimestamp()
+                payload["status"] = "Active"
+                payload["accountStatus"] = "Active"
+            }
+
+            val targetCustomerDocId = when {
+                entry.collection == "customers" && entry.id.isNotBlank() -> entry.id
+                else -> {
+                    var matchedId = ""
+                    if (cleanUid.isNotBlank()) {
+                        val direct = db.collection("customers").document(cleanUid).get().await()
+                        if (direct.exists()) {
+                            matchedId = direct.id
+                        } else {
+                            val q = db.collection("customers").whereEqualTo("userId", cleanUid).limit(1).get().await()
+                            matchedId = q.documents.firstOrNull()?.id.orEmpty()
+                        }
+                    }
+                    if (matchedId.isBlank() && cleanMob.length >= 8) {
+                        val qMob = db.collection("customers").whereEqualTo("mobileNumber", cleanMob).limit(1).get().await()
+                        matchedId = qMob.documents.firstOrNull()?.id.orEmpty()
+                        if (matchedId.isBlank()) {
+                            val qMobAlt = db.collection("customers").whereEqualTo("mobile", cleanMob).limit(1).get().await()
+                            matchedId = qMobAlt.documents.firstOrNull()?.id.orEmpty()
+                        }
+                    }
+                    matchedId.ifBlank { storageUserKey }
+                }
+            }
+
+            db.collection("customers")
+                .document(targetCustomerDocId)
+                .set(payload, SetOptions.merge())
+                .await()
+
+            if (entry.collection.isNotBlank() && entry.collection != "customers" && entry.id.isNotBlank()) {
+                runCatching {
+                    db.collection(entry.collection)
+                        .document(entry.id)
+                        .set(payload, SetOptions.merge())
+                        .await()
+                }
+            }
+
+            if (markVerified) {
+                triggerReceiptAlertInBackground(
+                    eventType = "kyc_verified",
+                    customerName = cleanName,
+                    userId = cleanUid.ifBlank { targetCustomerDocId },
+                    mobileNumber = cleanMob,
+                    invoiceNo = "",
+                    amount = entry.amount,
+                    planName = entry.planType,
+                    gateway = "",
+                    utr = "",
+                    trackId = "",
+                    status = "KYC Verified",
+                    kycStatus = "KYC Verified"
+                )
+            }
+
+            Result.success(
+                CustomerKycSaveResult(
+                    livePhotoUrl = finalLiveUrl,
+                    idFrontUrl = finalFrontUrl,
+                    idBackUrl = finalBackUrl,
+                    kycStatus = kycStatusValue
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "saveCustomerKycVerification failed", e)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun uploadKycJpegBytes(
+        storageUserKey: String,
+        slot: KycPhotoSlot,
+        jpegBytes: ByteArray
+    ): String {
+        val ts = System.currentTimeMillis()
+        val storagePath = "customer_kyc/$storageUserKey/${slot.storageKey}_$ts.jpg"
+        val fileRef = storage.reference.child(storagePath)
+        val metadata = StorageMetadata.Builder()
+            .setContentType("image/jpeg")
+            .setCustomMetadata("uploadedBy", "oneclicknet")
+            .setCustomMetadata("source", "OneClickAdmin_Sync")
+            .setCustomMetadata("kycSlot", slot.storageKey)
+            .build()
+        fileRef.putBytes(jpegBytes, metadata).await()
+        return fileRef.downloadUrl.await().toString()
+    }
+
+    private fun compressBitmapToJpegBytes(bitmap: Bitmap): ByteArray {
+        val maxSide = maxOf(bitmap.width, bitmap.height)
+        val scaled = if (maxSide > 1280 && maxSide > 0) {
+            val ratio = 1280f / maxSide.toFloat()
+            val w = (bitmap.width * ratio).toInt().coerceAtLeast(1)
+            val h = (bitmap.height * ratio).toInt().coerceAtLeast(1)
+            Bitmap.createScaledBitmap(bitmap, w, h, true)
+        } else {
+            bitmap
+        }
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        if (scaled !== bitmap) scaled.recycle()
+        val bytes = out.toByteArray()
+        if (bytes.isEmpty()) throw IllegalStateException("Unable to compress KYC photo.")
+        return bytes
+    }
+
+    private fun compressUriToJpegBytes(context: Context, uri: Uri): ByteArray {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IllegalArgumentException("Selected file is not a valid image.")
+        }
+        var sampleSize = 1
+        while (bounds.outWidth / sampleSize > 1600 || bounds.outHeight / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+        val decoded = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(
+                it,
+                null,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+            )
+        } ?: throw IllegalStateException("Unable to open selected gallery photo.")
+        return try {
+            compressBitmapToJpegBytes(decoded)
+        } finally {
+            decoded.recycle()
+        }
+    }
+
     suspend fun assignTechnician(
         collection: String,
         docId: String,
@@ -2375,7 +2650,9 @@ class OneClickRepository(context: Context) {
         plan: BroadbandPlanOption,
         paymentMode: String,
         activationDateIso: String = BroadbandPlanCatalog.todayIsoDate(),
-        expiryDateIso: String = ""
+        expiryDateIso: String = "",
+        splitterBox: SplitterBox? = null,
+        splitterPort: Int = 0
     ): Result<TransactionItem> = withContext(Dispatchers.IO) {
         try {
             val cleanName = customerName.trim()
@@ -2447,6 +2724,13 @@ class OneClickRepository(context: Context) {
                 "timestamp" to FieldValue.serverTimestamp(),
                 "updatedAtMs" to nowMs
             )
+            if (splitterBox != null && (splitterBox.id.isNotBlank() || splitterBox.boxCode.isNotBlank())) {
+                customerPayload["splitterBoxId"] = splitterBox.id
+                customerPayload["splitterBoxCode"] = splitterBox.displayCode
+                customerPayload["splitterPort"] = splitterPort.coerceIn(0, splitterBox.totalPorts)
+                if (splitterBox.olt.isNotBlank()) customerPayload["oltPort"] = splitterBox.olt
+                if (splitterBox.pon.isNotBlank()) customerPayload["ponPort"] = splitterBox.pon
+            }
 
             val paymentDocRef = db.collection("payments").document()
             val paymentPayload = hashMapOf<String, Any>(
@@ -2567,6 +2851,132 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "createCustomerByAdmin failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Creates a new Customer profile in Firestore `customers/{userId}` or edits an existing
+     * customer/booking document to update name, 10-digit mobile number, address, broadband plan,
+     * expiry date, account status, and optional ONU MAC without generating a payment invoice.
+     */
+    suspend fun addOrUpdateCustomerProfile(
+        existingEntry: UnifiedCustomerEntry?,
+        customerName: String,
+        userId: String,
+        mobile: String,
+        area: String,
+        address: String,
+        plan: BroadbandPlanOption,
+        expiryDateIso: String,
+        accountStatus: String,
+        onuMac: String = "",
+        splitterBox: SplitterBox? = null,
+        splitterPort: Int = 0
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanName = customerName.trim()
+            val cleanUserId = userId.trim().replace("/", "_")
+            val cleanMobile = mobile.filter { it.isDigit() }.takeLast(10)
+            val cleanArea = area.trim()
+            val cleanAddress = address.trim()
+            val cleanStatus = accountStatus.trim().ifBlank { "Active" }
+            val cleanExpiry = if (expiryDateIso.isNotBlank()) {
+                BroadbandPlanCatalog.toIsoDate(expiryDateIso, fallbackToday = false).ifBlank { expiryDateIso.trim() }
+            } else {
+                ""
+            }
+            val cleanMac = if (onuMac.isNotBlank()) OltOnuItem.normalizeMacAddress(onuMac) else ""
+
+            if (cleanName.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Customer Name is required."))
+            }
+            if (cleanUserId.isBlank() && (existingEntry == null || existingEntry.id.isBlank())) {
+                return@withContext Result.failure(IllegalArgumentException("User ID is required."))
+            }
+            if (cleanMobile.length != 10) {
+                return@withContext Result.failure(IllegalArgumentException("Enter a valid 10-digit Mobile Number."))
+            }
+
+            val isNew = existingEntry == null || existingEntry.id.isBlank()
+            val targetCollection = existingEntry?.collection?.ifBlank { "customers" } ?: "customers"
+            val targetDocId = if (isNew) cleanUserId else existingEntry!!.id.trim()
+            val effectiveUserId = cleanUserId.ifBlank { targetDocId }
+            val nowMs = System.currentTimeMillis()
+
+            val payload = hashMapOf<String, Any>(
+                "userId" to effectiveUserId,
+                "user_id" to effectiveUserId,
+                "customerId" to effectiveUserId,
+                "customerName" to cleanName,
+                "customer_name" to cleanName,
+                "name" to cleanName,
+                "mobile" to cleanMobile,
+                "mobileNumber" to cleanMobile,
+                "phone" to cleanMobile,
+                "phoneNumber" to cleanMobile,
+                "area" to cleanArea,
+                "address" to cleanAddress,
+                "fullAddress" to cleanAddress,
+                "planName" to plan.name,
+                "plan_name" to plan.name,
+                "planType" to plan.name,
+                "speed" to plan.speed,
+                "speedOrValidity" to plan.speedAndValidityLabel,
+                "validityDays" to plan.validityDays,
+                "amount" to plan.amount,
+                "expiryDate" to cleanExpiry,
+                "expiry_date" to cleanExpiry,
+                "serviceEndDate" to cleanExpiry,
+                "validTill" to cleanExpiry,
+                "accountStatus" to cleanStatus,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to nowMs,
+                "updatedBy" to "admin"
+            )
+            if (targetCollection == "customers") {
+                payload["status"] = cleanStatus
+            }
+            if (cleanMac.isNotBlank() && !cleanMac.equals("N/A", ignoreCase = true)) {
+                payload["onuMac"] = cleanMac
+                payload["onu_mac"] = cleanMac
+            }
+            if (splitterBox != null && (splitterBox.id.isNotBlank() || splitterBox.boxCode.isNotBlank())) {
+                payload["splitterBoxId"] = splitterBox.id
+                payload["splitterBoxCode"] = splitterBox.displayCode
+                payload["splitterPort"] = splitterPort.coerceIn(0, splitterBox.totalPorts)
+                if (splitterBox.olt.isNotBlank()) payload["oltPort"] = splitterBox.olt
+                if (splitterBox.pon.isNotBlank()) payload["ponPort"] = splitterBox.pon
+            } else if (!isNew && existingEntry?.hasSplitterAssigned == true && splitterBox == null) {
+                payload["splitterBoxId"] = ""
+                payload["splitterBoxCode"] = ""
+                payload["splitterPort"] = 0
+            }
+            if (isNew) {
+                payload["createdBy"] = "admin"
+                payload["source"] = "AdminSync"
+                payload["adminSeen"] = true
+                payload["createdAt"] = FieldValue.serverTimestamp()
+                payload["timestamp"] = FieldValue.serverTimestamp()
+            }
+
+            db.collection(targetCollection)
+                .document(targetDocId)
+                .set(payload, SetOptions.merge())
+                .await()
+
+            AlertStateStore.markDocSeen(
+                appContext,
+                targetCollection,
+                targetDocId,
+                "entry_${targetCollection}_$targetDocId"
+            )
+
+            Result.success(targetDocId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "addOrUpdateCustomerProfile failed", e)
             Result.failure(e)
         }
     }
@@ -3637,15 +4047,18 @@ class OneClickRepository(context: Context) {
 
     data class BatchUpsertResult(
         val upsertedCount: Int,
-        val skippedCount: Int
+        val skippedCount: Int,
+        val linkedOnuCount: Int = 0
     )
 
     /**
      * Batch-upserts parsed PDF customers into (default) Firestore DB `customers/{userId}`
      * using SetOptions.merge() so zero duplicates are ever created and existing KYC/docs remain intact.
+     * Automatically links matching ONUs from `olt_onus_v2` (storing MAC, OLT/PON, ONU ID, and Rx/Tx power).
      */
     suspend fun batchUpsertCustomers(
         rows: List<ParsedCustomerRow>,
+        oltOnus: List<OltOnuItem> = emptyList(),
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<BatchUpsertResult> = withContext(Dispatchers.IO) {
         try {
@@ -3657,8 +4070,13 @@ class OneClickRepository(context: Context) {
                 return@withContext Result.failure(IllegalArgumentException("No valid customer rows with User ID to import."))
             }
 
+            val effectiveOnus = oltOnus.ifEmpty {
+                fetchOltOnusFromFirestore().getOrNull()?.data.orEmpty()
+            }
+
             val total = validRows.size
             var done = 0
+            var linkedCount = 0
             val chunkSize = 400
             for (chunk in validRows.chunked(chunkSize)) {
                 val batch = db.batch()
@@ -3669,6 +4087,7 @@ class OneClickRepository(context: Context) {
                     val ref = db.collection("customers").document(docId)
                     val payload = hashMapOf<String, Any>(
                         "userId" to docId,
+                        "user_id" to docId,
                         "customerId" to docId,
                         "customerName" to row.name.trim().ifBlank { docId },
                         "name" to row.name.trim().ifBlank { docId },
@@ -3685,6 +4104,10 @@ class OneClickRepository(context: Context) {
                         payload["mobileNumber"] = mob10
                         payload["phone"] = mob10
                     }
+                    if (row.cleanEmail.isNotBlank()) {
+                        payload["email"] = row.cleanEmail
+                        payload["emailAddress"] = row.cleanEmail
+                    }
                     if (row.plan.isNotBlank()) {
                         payload["planType"] = row.plan.trim()
                         payload["planName"] = row.plan.trim()
@@ -3694,8 +4117,37 @@ class OneClickRepository(context: Context) {
                         payload["address"] = row.address.trim()
                     }
                     if (row.expiryDate.isNotBlank()) {
-                        payload["expiryDate"] = row.expiryDate.trim()
+                        val exp = row.expiryDate.trim()
+                        payload["expiryDate"] = exp
+                        payload["expiry_date"] = exp
+                        payload["serviceEndDate"] = exp
                     }
+                    if (row.activationDate.isNotBlank()) {
+                        val act = row.activationDate.trim()
+                        payload["activationDate"] = act
+                        payload["serviceStartDate"] = act
+                    }
+
+                    val matchedOnu = PdfCustomerListParser.matchBestOltOnu(row, effectiveOnus)
+                    if (matchedOnu != null) {
+                        linkedCount++
+                        payload["oltPort"] = matchedOnu.olt
+                        payload["ponPort"] = matchedOnu.ponPort
+                        payload["onuId"] = matchedOnu.onuId
+                        payload["ponStatus"] = matchedOnu.status.ifBlank { if (matchedOnu.isOnline) "Online" else "Offline" }
+                        if (matchedOnu.hasValidMac) {
+                            payload["onuMac"] = matchedOnu.normalizedMac
+                            payload["onu_mac"] = matchedOnu.normalizedMac
+                        }
+                        if (matchedOnu.isRxAvailable) {
+                            payload["rxPower"] = matchedOnu.displayRxPower
+                        }
+                        if (matchedOnu.isTxAvailable) {
+                            payload["txPower"] = matchedOnu.displayTxPower
+                        }
+                        payload["oltAutoLinkedAt"] = FieldValue.serverTimestamp()
+                    }
+
                     batch.set(ref, payload, SetOptions.merge())
                 }
                 batch.commit().await()
@@ -3705,7 +4157,13 @@ class OneClickRepository(context: Context) {
                 }
             }
 
-            Result.success(BatchUpsertResult(upsertedCount = done, skippedCount = skipped))
+            Result.success(
+                BatchUpsertResult(
+                    upsertedCount = done,
+                    skippedCount = skipped,
+                    linkedOnuCount = linkedCount
+                )
+            )
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -6092,6 +6550,12 @@ class OneClickRepository(context: Context) {
             reason = "1-tap auto-link OLT descriptions to customers"
         )
 
+    suspend fun importCustomersFromOlt(): Result<String> =
+        enqueueOltCommand(
+            action = "import_customers_from_olt",
+            reason = "Import all live OLT ONUs as Customer profiles with linked MAC and Rx Power"
+        )
+
     /**
      * Writes a MikroTik PPPoE control command strictly into Firestore `mikrotik_commands`
      * (zero router or VPS IP exposure).
@@ -6627,6 +7091,216 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "fetchOutageAlerts failed", e)
+            Result.failure(e)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Splitter / FAT Boxes (`splitter_boxes` collection — zero IP exposure)
+    // -------------------------------------------------------------------------
+
+    private fun mapDocumentToSplitterBox(doc: DocumentSnapshot): SplitterBox? {
+        val data = doc.data ?: return null
+        val boxCode = extractScalarString(data, "boxCode", "box_code", "code", "name").ifBlank { doc.id }
+        val landmark = extractScalarString(data, "landmark", "location", "poleLocation", "pole_location")
+        val area = extractScalarString(data, "area", "locality", "zone")
+        val olt = extractScalarString(data, "olt", "oltName", "olt_name").ifBlank { "OLT-1" }
+        val pon = extractScalarString(data, "pon", "ponPort", "pon_port").ifBlank { "PON-1" }
+        val ratio = extractScalarString(data, "ratio", "splitRatio", "split_ratio").let {
+            if (it.contains("16")) "1:16" else "1:8"
+        }
+        val inputPower = extractScalarString(data, "inputPower", "input_power", "opticalInput")
+        val mapsUrl = extractScalarString(data, "mapsUrl", "maps_url", "mapsLink", "googleMapsLink")
+        val createdAt = (data["createdAt"] as? Timestamp) ?: extractTimestamp(data)
+        val updatedAt = (data["updatedAt"] as? Timestamp) ?: createdAt
+
+        return SplitterBox(
+            id = doc.id,
+            boxCode = boxCode.trim().uppercase(Locale.ROOT),
+            landmark = landmark.trim(),
+            area = area.trim(),
+            olt = olt.trim().uppercase(Locale.ROOT).replace("_", "-"),
+            pon = pon.trim().uppercase(Locale.ROOT),
+            ratio = ratio,
+            inputPower = inputPower.trim(),
+            mapsUrl = UnifiedCustomerEntry.sanitizeHttpUrl(mapsUrl),
+            createdAt = createdAt,
+            updatedAt = updatedAt
+        )
+    }
+
+    fun observeSplitterBoxes(): Flow<Result<List<SplitterBox>>> = callbackFlow {
+        val registration = db.collection("splitter_boxes")
+            .limit(500L)
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    Log.w("OneClickRepo", "observeSplitterBoxes error: ${error.message}")
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val boxes = snapshot?.documents
+                    ?.mapNotNull(::mapDocumentToSplitterBox)
+                    ?.sortedWith(
+                        compareBy<SplitterBox>(
+                            { it.olt.uppercase(Locale.ROOT) },
+                            { it.pon.uppercase(Locale.ROOT) },
+                            { it.displayCode.uppercase(Locale.ROOT) }
+                        )
+                    )
+                    .orEmpty()
+                trySend(Result.success(boxes))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun fetchSplitterBoxes(): Result<List<SplitterBox>> = withContext(Dispatchers.IO) {
+        try {
+            val snap = db.collection("splitter_boxes")
+                .limit(500L)
+                .get()
+                .await()
+            val boxes = snap.documents
+                .mapNotNull(::mapDocumentToSplitterBox)
+                .sortedWith(
+                    compareBy<SplitterBox>(
+                        { it.olt.uppercase(Locale.ROOT) },
+                        { it.pon.uppercase(Locale.ROOT) },
+                        { it.displayCode.uppercase(Locale.ROOT) }
+                    )
+                )
+            Result.success(boxes)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "fetchSplitterBoxes failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveSplitterBox(box: SplitterBox): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanCode = box.boxCode.trim().uppercase(Locale.ROOT)
+            if (cleanCode.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Box Code is required (e.g. FAT-01)."))
+            }
+            val cleanRatio = if (box.ratio.contains("16")) "1:16" else "1:8"
+            val cleanOlt = box.olt.trim().uppercase(Locale.ROOT).replace("_", "-").ifBlank { "OLT-1" }
+            val cleanPon = box.pon.trim().uppercase(Locale.ROOT).ifBlank { "PON-1" }
+            val cleanMaps = box.mapsUrl.trim().let {
+                if (it.isBlank()) "" else UnifiedCustomerEntry.sanitizeHttpUrl(it)
+            }
+            if (box.mapsUrl.trim().isNotBlank() && cleanMaps.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Maps URL must start with https:// or http://"))
+            }
+
+            val isNew = box.id.isBlank()
+            val docRef = if (isNew) {
+                val safeId = cleanCode
+                    .replace(Regex("[^A-Z0-9_-]"), "_")
+                    .trim('_')
+                    .ifBlank { db.collection("splitter_boxes").document().id }
+                db.collection("splitter_boxes").document("${safeId}_${System.currentTimeMillis().toString().takeLast(4)}")
+            } else {
+                db.collection("splitter_boxes").document(box.id.trim())
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "boxCode" to cleanCode,
+                "landmark" to box.landmark.trim(),
+                "area" to box.area.trim(),
+                "olt" to cleanOlt,
+                "pon" to cleanPon,
+                "ratio" to cleanRatio,
+                "totalPorts" to (if (cleanRatio == "1:16") 16 else 8),
+                "inputPower" to box.inputPower.trim(),
+                "mapsUrl" to cleanMaps,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "admin"
+            )
+            if (isNew) {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+
+            docRef.set(payload, SetOptions.merge()).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "saveSplitterBox failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSplitterBox(
+        box: SplitterBox,
+        linkedCustomers: List<UnifiedCustomerEntry>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (box.id.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Invalid splitter box ID."))
+            }
+            val batch = db.batch()
+            batch.delete(db.collection("splitter_boxes").document(box.id))
+            linkedCustomers.take(400).forEach { cust ->
+                val targetCol = cust.collection.ifBlank { "customers" }
+                val targetDoc = cust.id.trim()
+                if (targetDoc.isNotBlank()) {
+                    batch.set(
+                        db.collection(targetCol).document(targetDoc),
+                        mapOf(
+                            "splitterBoxId" to "",
+                            "splitterBoxCode" to "",
+                            "splitterPort" to 0,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "deleteSplitterBox failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun assignCustomerToSplitter(
+        customer: UnifiedCustomerEntry,
+        splitterBox: SplitterBox?,
+        port: Int
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val targetCol = customer.collection.ifBlank { "customers" }
+            val docId = customer.id.trim().ifBlank { customer.userId.trim() }
+            if (docId.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Customer document ID is missing."))
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "splitterBoxId" to (splitterBox?.id?.trim().orEmpty()),
+                "splitterBoxCode" to (splitterBox?.displayCode?.trim().orEmpty()),
+                "splitterPort" to if (splitterBox != null) port.coerceIn(0, splitterBox.totalPorts) else 0,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "admin"
+            )
+            if (splitterBox != null) {
+                if (splitterBox.olt.isNotBlank()) payload["oltPort"] = splitterBox.olt
+                if (splitterBox.pon.isNotBlank()) payload["ponPort"] = splitterBox.pon
+            }
+
+            db.collection(targetCol)
+                .document(docId)
+                .set(payload, SetOptions.merge())
+                .await()
+
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "assignCustomerToSplitter failed for ${customer.id}", e)
             Result.failure(e)
         }
     }

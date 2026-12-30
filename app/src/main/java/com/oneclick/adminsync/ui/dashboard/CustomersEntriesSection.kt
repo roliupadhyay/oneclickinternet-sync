@@ -43,7 +43,10 @@ fun LazyListScope.allCustomersAndEntriesItems(
     onAssignTechnician: (UnifiedCustomerEntry) -> Unit = {},
     onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit = {},
     onDeleteLead: (UnifiedCustomerEntry) -> Unit = {},
-    onOpenOntProvisioning: (UnifiedCustomerEntry) -> Unit = {}
+    onOpenOntProvisioning: (UnifiedCustomerEntry) -> Unit = {},
+    onAssignSplitter: (UnifiedCustomerEntry) -> Unit = {},
+    onEditCustomer: (UnifiedCustomerEntry) -> Unit = {},
+    onOpenKycCapture: (UnifiedCustomerEntry) -> Unit = {}
 ) {
     val websiteCount = entries.count { !it.isFiberApp }
     val appCount = entries.count { it.isFiberApp }
@@ -101,6 +104,7 @@ fun LazyListScope.allCustomersAndEntriesItems(
     item(key = "cust_filters") {
         val filters = listOf(
             "All",
+            "KYC Pending",
             "Website",
             "Fiber App",
             "Bookings",
@@ -148,10 +152,13 @@ fun LazyListScope.allCustomersAndEntriesItems(
             item.area.contains(searchQuery, ignoreCase = true) ||
             item.fullAddress.contains(searchQuery, ignoreCase = true) ||
             item.kycDocumentType.contains(searchQuery, ignoreCase = true) ||
+            item.kycIdType.contains(searchQuery, ignoreCase = true) ||
+            item.kycIdLast4.contains(searchQuery, ignoreCase = true) ||
             item.sourceBadge.contains(searchQuery, ignoreCase = true) ||
             item.userId.contains(searchQuery, ignoreCase = true)
 
         val matchesFilter = when (entryFilter) {
+            "KYC Pending" -> !item.isKycVerified
             "Website" -> !item.isFiberApp
             "Fiber App" -> item.isFiberApp
             "Bookings" -> item.collection == "bookings"
@@ -234,7 +241,10 @@ fun LazyListScope.allCustomersAndEntriesItems(
                 onAssignTechnician = { onAssignTechnician(entry) },
                 onOpenOtpVerify = { onOpenOtpVerify(entry) },
                 onDeleteLead = { onDeleteLead(entry) },
-                onOpenOntProvisioning = { onOpenOntProvisioning(entry) }
+                onOpenOntProvisioning = { onOpenOntProvisioning(entry) },
+                onAssignSplitter = { onAssignSplitter(entry) },
+                onEditCustomer = { onEditCustomer(entry) },
+                onOpenKycCapture = { onOpenKycCapture(entry) }
             )
         }
     }
@@ -270,6 +280,7 @@ private fun dialPhone(context: Context, digits: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UnifiedCustomerEntryCard(
     entry: UnifiedCustomerEntry,
@@ -277,7 +288,10 @@ private fun UnifiedCustomerEntryCard(
     onAssignTechnician: () -> Unit,
     onOpenOtpVerify: () -> Unit,
     onDeleteLead: () -> Unit = {},
-    onOpenOntProvisioning: () -> Unit = {}
+    onOpenOntProvisioning: () -> Unit = {},
+    onAssignSplitter: () -> Unit = {},
+    onEditCustomer: () -> Unit = {},
+    onOpenKycCapture: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var menuExpanded by remember { mutableStateOf(false) }
@@ -310,17 +324,17 @@ private fun UnifiedCustomerEntryCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Header Row: Name + Source/Type (weight 1f) | Status Pill + Single ⋮ Menu
+            // Header Row: Name + Wrapping Badge FlowRow (weight 1f) | Payment Pill + Single ⋮ Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = entry.name,
@@ -329,13 +343,13 @@ private fun UnifiedCustomerEntryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Surface(color = sourceBg, shape = RoundedCornerShape(6.dp)) {
                             Text(
-                                text = entry.sourceBadge,
+                                text = entry.sourceShortBadge,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = sourceFg,
@@ -356,6 +370,10 @@ private fun UnifiedCustomerEntryCard(
                                 maxLines = 1
                             )
                         }
+                        KycStatusBadgePill(
+                            isVerified = entry.isKycVerified,
+                            modifier = Modifier.testTag("customer_kyc_badge_${entry.collection}_${entry.id}")
+                        )
                     }
                 }
                 Surface(color = statusBg, shape = RoundedCornerShape(999.dp)) {
@@ -390,6 +408,24 @@ private fun UnifiedCustomerEntryCard(
                                 onOpenProfile()
                             },
                             modifier = Modifier.testTag("open_profile_btn_${entry.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("KYC Capture & Verify") },
+                            leadingIcon = { Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = Color(0xFF059669)) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenKycCapture()
+                            },
+                            modifier = Modifier.testTag("kyc_capture_menu_btn_${entry.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit Customer") },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, tint = Color(0xFF0284C7)) },
+                            onClick = {
+                                menuExpanded = false
+                                onEditCustomer()
+                            },
+                            modifier = Modifier.testTag("edit_customer_btn_${entry.id}")
                         )
                         DropdownMenuItem(
                             text = { Text("Call") },
@@ -441,6 +477,17 @@ private fun UnifiedCustomerEntryCard(
                                     onOpenOntProvisioning()
                                 },
                                 modifier = Modifier.testTag("ont_provision_btn_${entry.id}")
+                            )
+                        }
+                        if (entry.collection == "customers" || entry.collection == "bookings") {
+                            DropdownMenuItem(
+                                text = { Text(if (entry.hasSplitterAssigned) "Edit Splitter / Port" else "Assign Splitter / Port") },
+                                leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, tint = Color(0xFF0D9488)) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAssignSplitter()
+                                },
+                                modifier = Modifier.testTag("assign_splitter_menu_btn_${entry.id}")
                             )
                         }
                         if (entry.collection == "bookings" && !entry.isInstalledOrActive) {
@@ -525,6 +572,37 @@ private fun UnifiedCustomerEntryCard(
                         label = "Address",
                         value = addressText
                     )
+                    if (entry.expiryDate.isNotBlank()) {
+                        EntryInfoRow(
+                            icon = Icons.Default.Event,
+                            label = "Expiry",
+                            value = entry.expiryDate
+                        )
+                    }
+                    if (entry.onuMac.isNotBlank()) {
+                        EntryInfoRow(
+                            icon = Icons.Default.Router,
+                            label = "MAC",
+                            value = entry.onuMac
+                        )
+                    }
+                    if (entry.hasSplitterAssigned) {
+                        EntryInfoRow(
+                            icon = Icons.Default.Hub,
+                            label = "FAT Box",
+                            value = entry.splitterBadgeLabel
+                        )
+                    }
+                    if (entry.displayKycIdType.isNotBlank() || entry.kycIdLast4.isNotBlank()) {
+                        EntryInfoRow(
+                            icon = Icons.Default.VerifiedUser,
+                            label = "KYC ID",
+                            value = listOfNotNull(
+                                entry.displayKycIdType.takeIf { it.isNotBlank() },
+                                entry.kycIdLast4.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                            ).joinToString(" • ")
+                        )
+                    }
                 }
             }
 

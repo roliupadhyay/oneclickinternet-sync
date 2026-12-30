@@ -3,6 +3,7 @@ package com.oneclick.adminsync.pdf
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.oneclick.adminsync.data.model.OltOnuItem
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.Locale
@@ -16,9 +17,11 @@ data class ParsedCustomerRow(
     val userId: String = "",
     val name: String = "",
     val mobile: String = "",
+    val email: String = "",
     val plan: String = "",
     val address: String = "",
     val expiryDate: String = "",
+    val activationDate: String = "",
     val selected: Boolean = true
 ) {
     val cleanUserId: String
@@ -33,6 +36,14 @@ data class ParsedCustomerRow(
                 else -> digits.takeLast(10)
             }
         }
+
+    val cleanEmail: String
+        get() = email.trim().takeUnless {
+            it.equals("N/A", ignoreCase = true) ||
+                it.equals("NA", ignoreCase = true) ||
+                it == "-" ||
+                it == "--"
+        }.orEmpty()
 
     val isValid: Boolean
         get() = cleanUserId.isNotBlank() && (name.isNotBlank() || normalizedMobile.length == 10)
@@ -241,7 +252,7 @@ object PdfCustomerListParser {
         // Parse beginbfrange ... endbfrange
         Regex("""beginbfrange(.*?)endbfrange""", setOf(RegexOption.DOT_MATCHES_ALL)).findAll(cmapText).forEach { block ->
             val rangeBody = block.groupValues[1]
-            // Format: <start> <end> <destStart>
+            // Format 1: <start> <end> <destStart>
             Regex("""<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>""").findAll(rangeBody).forEach { m ->
                 val start = m.groupValues[1].toIntOrNull(16) ?: return@forEach
                 val end = m.groupValues[2].toIntOrNull(16) ?: return@forEach
@@ -251,6 +262,20 @@ object PdfCustomerListParser {
                         val cp = dest + offset
                         if (cp in 0..0x10FFFF) {
                             out[start + offset] = String(Character.toChars(cp))
+                        }
+                    }
+                }
+            }
+            // Format 2: <start> <end> [<dest1> <dest2> ...]
+            Regex("""<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[(.*?)]""", setOf(RegexOption.DOT_MATCHES_ALL)).findAll(rangeBody).forEach { m ->
+                val start = m.groupValues[1].toIntOrNull(16) ?: return@forEach
+                val end = m.groupValues[2].toIntOrNull(16) ?: return@forEach
+                if (end >= start && (end - start) <= 4096) {
+                    val dests = Regex("""<([0-9A-Fa-f]+)>""").findAll(m.groupValues[3]).toList()
+                    dests.forEachIndexed { offset, hexMatch ->
+                        if (start + offset <= end) {
+                            val unicode = decodeHexUtf16Be(hexMatch.groupValues[1])
+                            if (unicode.isNotEmpty()) out[start + offset] = unicode
                         }
                     }
                 }
@@ -470,10 +495,11 @@ object PdfCustomerListParser {
     }
 
     // =========================================================================
-    // Smart Customer Row Parser (CSV + Labeled Blocks + Table Rows)
+    // Smart Customer Row Parser (8-Column Table + CSV + Labeled Blocks + Rows)
     // =========================================================================
 
     private val mobileRegex = Regex("""(?<!\d)(?:\+?91[\s-]?)?([6-9]\d{9})(?!\d)""")
+    private val emailRegex = Regex("""\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b""")
     private val dateRegex = Regex(
         """\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*[\s,-]+\d{2,4})\b""",
         RegexOption.IGNORE_CASE
@@ -483,75 +509,307 @@ object PdfCustomerListParser {
         RegexOption.IGNORE_CASE
     )
 
+    private data class ColumnHeaderMap(
+        val headerLineIndex: Int,
+        val delimiterKind: String,
+        val headerCount: Int,
+        val nameIdx: Int,
+        val userIdIdx: Int,
+        val mobileIdx: Int,
+        val emailIdx: Int,
+        val addressIdx: Int,
+        val planIdx: Int,
+        val expiryIdx: Int,
+        val activationIdx: Int,
+        val srNoIdx: Int
+    ) {
+        val matchedCount: Int
+            get() = listOf(nameIdx, userIdIdx, mobileIdx, emailIdx, addressIdx, planIdx, expiryIdx, activationIdx)
+                .count { it >= 0 }
+    }
+
     fun parseCustomersFromText(rawText: String): List<ParsedCustomerRow> {
         val lines = rawText.lines()
             .map { it.trim() }
             .filter { it.isNotBlank() }
         if (lines.isEmpty()) return emptyList()
 
-        // 1. Check if CSV/TSV with clear header
-        val csvRows = tryParseDelimited(lines)
-        if (csvRows.isNotEmpty()) return deduplicateRows(csvRows)
+        // 1. Check for exact/general multi-column header table (8-column Name, User ID, Mobile, Email, Address, Plan, Expiry, Activation or CSV/TSV/Pipe)
+        val tabularRows = tryParseDelimitedOrTabular(lines)
+        if (tabularRows.isNotEmpty()) return deduplicateRows(tabularRows)
 
-        // 2. Try labeled multi-line block format (User ID:, Name:, Mobile:, Plan:, Address:, Expiry:)
+        // 2. Try labeled multi-line block format (User ID:, Name:, Mobile:, Email:, Plan:, Address:, Expiry:, Activation:)
         val labeledRows = tryParseLabeledBlocks(lines)
         if (labeledRows.isNotEmpty()) return deduplicateRows(labeledRows)
 
-        // 3. Fallback: intelligent single-line / pipe-separated table row extraction
+        // 3. Fallback: intelligent single-line / pipe-separated 8-column or heuristic row extraction
         val tableRows = parseTableRows(lines)
         return deduplicateRows(tableRows)
     }
 
-    private fun tryParseDelimited(lines: List<String>): List<ParsedCustomerRow> {
-        val first = lines.firstOrNull() ?: return emptyList()
-        val delimiter = when {
-            first.count { it == ',' } >= 2 -> ","
-            first.count { it == '\t' } >= 2 -> "\t"
-            first.count { it == ';' } >= 2 -> ";"
-            else -> return emptyList()
+    private fun splitLineCells(line: String, delimiterKind: String): List<String> {
+        val raw = when (delimiterKind) {
+            "pipe" -> line.split("|")
+            "tab" -> line.split("\t")
+            "comma" -> line.split(",")
+            "semicolon" -> line.split(";")
+            "spaces" -> line.split(Regex("""\s{2,}"""))
+            else -> listOf(line)
         }
-        val headers = first.split(delimiter).map { it.trim().lowercase(Locale.ROOT).replace("\"", "") }
-        val userIdIdx = headers.indexOfFirst { it.contains("user") || it.contains("uid") || it == "id" || it.contains("login") }
-        val nameIdx = headers.indexOfFirst { it.contains("name") || it.contains("subscriber") || it.contains("customer") }
-        val mobileIdx = headers.indexOfFirst { it.contains("mobile") || it.contains("phone") || it.contains("contact") || it.contains("cell") }
-        val planIdx = headers.indexOfFirst { it.contains("plan") || it.contains("package") || it.contains("speed") || it.contains("tariff") }
-        val addrIdx = headers.indexOfFirst { it.contains("addr") || it.contains("area") || it.contains("location") || it.contains("locality") }
-        val expIdx = headers.indexOfFirst { it.contains("exp") || it.contains("valid") || it.contains("renew") || it.contains("due") }
+        return raw.map { it.trim().trim('"') }
+    }
 
-        if (mobileIdx < 0 && userIdIdx < 0 && nameIdx < 0) return emptyList()
+    private fun normalizeHeaderCell(cell: String): String {
+        return cell.trim().lowercase(Locale.ROOT)
+            .replace(Regex("""[_\-]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+    }
 
-        val result = mutableListOf<ParsedCustomerRow>()
-        for (line in lines.drop(1)) {
-            val cols = line.split(delimiter).map { it.trim().trim('"') }
-            val mobile = mobileIdx.takeIf { it in cols.indices }?.let { cols[it] }.orEmpty()
-                .let { mobileRegex.find(it)?.groupValues?.get(1) ?: it.filter { c -> c.isDigit() }.takeLast(10) }
-            val name = nameIdx.takeIf { it in cols.indices }?.let { cols[it] }.orEmpty()
-            val uidRaw = userIdIdx.takeIf { it in cols.indices }?.let { cols[it] }.orEmpty()
-            val plan = planIdx.takeIf { it in cols.indices }?.let { cols[it] }.orEmpty()
-            val addr = addrIdx.takeIf { it in cols.indices }?.let { cols[it] }.orEmpty()
-            val exp = expIdx.takeIf { it in cols.indices }?.let { cols[it] }.orEmpty()
+    private fun cleanOptionalCell(value: String): String {
+        val trimmed = value.trim()
+        return if (
+            trimmed.equals("N/A", ignoreCase = true) ||
+            trimmed.equals("NA", ignoreCase = true) ||
+            trimmed.equals("null", ignoreCase = true) ||
+            trimmed == "--" ||
+            trimmed == "-"
+        ) {
+            ""
+        } else {
+            trimmed
+        }
+    }
 
-            if (uidRaw.isBlank() && mobile.length != 10 && name.isBlank()) continue
-            val finalUid = uidRaw.ifBlank { if (mobile.length == 10) "cust_$mobile" else "" }
-            if (finalUid.isNotBlank()) {
-                result.add(
-                    ParsedCustomerRow(
-                        userId = finalUid,
-                        name = name.ifBlank { finalUid },
-                        mobile = mobile,
-                        plan = plan,
-                        address = addr,
-                        expiryDate = exp
-                    )
+    private fun detectHeaderRow(lines: List<String>): ColumnHeaderMap? {
+        val scanLimit = lines.size.coerceAtMost(25)
+        var best: ColumnHeaderMap? = null
+
+        for (idx in 0 until scanLimit) {
+            val line = lines[idx]
+            val candidateKinds = buildList {
+                if (line.count { it == '|' } >= 2) add("pipe")
+                if (line.count { it == '\t' } >= 2) add("tab")
+                if (line.count { it == ',' } >= 2) add("comma")
+                if (line.count { it == ';' } >= 2) add("semicolon")
+                if (Regex("""\s{2,}""").findAll(line).count() >= 2) add("spaces")
+            }
+
+            for (kind in candidateKinds) {
+                val headers = splitLineCells(line, kind).map(::normalizeHeaderCell)
+                if (headers.size < 3) continue
+
+                val srNoIdx = headers.indexOfFirst {
+                    it == "sr" || it == "sr no" || it == "sr.no" || it == "s.no" || it == "sno" || it == "#"
+                }
+                val nameIdx = headers.indexOfFirst {
+                    it == "name" || it.contains("customer name") || it.contains("subscriber") || it == "full name"
+                }
+                val userIdIdx = headers.indexOfFirst {
+                    it == "user id" || it == "userid" || it == "uid" || it == "username" ||
+                        it.contains("user id") || it.contains("login") || it.contains("account id") || it == "id"
+                }
+                val mobileIdx = headers.indexOfFirst {
+                    it.contains("mobile") || it.contains("phone") || it.contains("contact") || it == "mob" || it.contains("cell")
+                }
+                val emailIdx = headers.indexOfFirst {
+                    it.contains("email") || it == "e mail" || it == "mail"
+                }
+                val addressIdx = headers.indexOfFirst {
+                    it.contains("addr") || it.contains("location") || it == "area" || it.contains("locality")
+                }
+                val planIdx = headers.indexOfFirst {
+                    it.contains("plan") || it.contains("package") || it.contains("speed") || it.contains("tariff")
+                }
+                val expiryIdx = headers.indexOfFirst {
+                    it.contains("exp") || it.contains("valid") || it.contains("renew") || it.contains("due")
+                }
+                val activationIdx = headers.indexOfFirst {
+                    it.contains("activ") || it.contains("start date") || it.contains("joined") || it.contains("install date")
+                }
+
+                val map = ColumnHeaderMap(
+                    headerLineIndex = idx,
+                    delimiterKind = kind,
+                    headerCount = headers.size,
+                    nameIdx = nameIdx,
+                    userIdIdx = userIdIdx,
+                    mobileIdx = mobileIdx,
+                    emailIdx = emailIdx,
+                    addressIdx = addressIdx,
+                    planIdx = planIdx,
+                    expiryIdx = expiryIdx,
+                    activationIdx = activationIdx,
+                    srNoIdx = srNoIdx
                 )
+
+                val hasCoreColumns = map.matchedCount >= 3 && (userIdIdx >= 0 || mobileIdx >= 0 || nameIdx >= 0)
+                if (hasCoreColumns && (best == null || map.matchedCount > best.matchedCount)) {
+                    best = map
+                }
+            }
+        }
+        return best
+    }
+
+    private fun isLikelyRepeatedHeaderOrFooter(line: String, cols: List<String>, header: ColumnHeaderMap): Boolean {
+        val lower = line.lowercase(Locale.ROOT)
+        if (Regex("""\b(page\s+\d+\s+of|total\s+(?:customers|subscribers|records)|generated\s+on|powered\s+by)\b""").containsMatchIn(lower)) {
+            return true
+        }
+        val normalized = cols.map(::normalizeHeaderCell)
+        var headerMatches = 0
+        if (header.nameIdx in normalized.indices && normalized[header.nameIdx].contains("name")) headerMatches++
+        if (header.userIdIdx in normalized.indices && (normalized[header.userIdIdx].contains("user") || normalized[header.userIdIdx] == "uid")) headerMatches++
+        if (header.mobileIdx in normalized.indices && (normalized[header.mobileIdx].contains("mobile") || normalized[header.mobileIdx].contains("phone"))) headerMatches++
+        if (header.emailIdx in normalized.indices && normalized[header.emailIdx].contains("email")) headerMatches++
+        if (header.planIdx in normalized.indices && normalized[header.planIdx].contains("plan")) headerMatches++
+        if (header.expiryIdx in normalized.indices && normalized[header.expiryIdx].contains("exp")) headerMatches++
+        if (header.activationIdx in normalized.indices && normalized[header.activationIdx].contains("activ")) headerMatches++
+        return headerMatches >= 3
+    }
+
+    private fun tryParseDelimitedOrTabular(lines: List<String>): List<ParsedCustomerRow> {
+        val header = detectHeaderRow(lines) ?: return emptyList()
+        val result = mutableListOf<ParsedCustomerRow>()
+
+        for (rawLine in lines.drop(header.headerLineIndex + 1)) {
+            val cols = splitLineCells(rawLine, header.delimiterKind)
+                .let { list ->
+                    // Drop empty trailing artifact if trailing delimiter
+                    if (list.isNotEmpty() && list.last().isBlank() && list.size > header.headerCount) list.dropLast(1) else list
+                }
+            if (cols.size < 2) continue
+            if (isLikelyRepeatedHeaderOrFooter(rawLine, cols, header)) continue
+
+            // Exact column alignment (e.g. 8 columns -> 8 cells)
+            if (cols.size == header.headerCount) {
+                val mobileRaw = header.mobileIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                val mobile = mobileRegex.find(mobileRaw)?.groupValues?.get(1)
+                    ?: mobileRaw.filter { it.isDigit() }.takeLast(10)
+                val name = header.nameIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                val uidRaw = header.userIdIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                val emailRaw = header.emailIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                val email = emailRegex.find(emailRaw)?.value ?: emailRaw
+                val address = header.addressIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                val plan = header.planIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                val expiry = header.expiryIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                    .let { dateRegex.find(it)?.value ?: it }
+                val activation = header.activationIdx.takeIf { it in cols.indices }?.let { cleanOptionalCell(cols[it]) }.orEmpty()
+                    .let { dateRegex.find(it)?.value ?: it }
+
+                if (uidRaw.isBlank() && mobile.length != 10 && name.isBlank()) continue
+                val finalUid = uidRaw.ifBlank { if (mobile.length == 10) "cust_$mobile" else "" }
+                if (finalUid.isNotBlank()) {
+                    result.add(
+                        ParsedCustomerRow(
+                            userId = finalUid,
+                            name = name.ifBlank { finalUid },
+                            mobile = mobile,
+                            email = email,
+                            plan = plan,
+                            address = address,
+                            expiryDate = expiry,
+                            activationDate = activation
+                        )
+                    )
+                }
+            } else {
+                // Shifted cell count (e.g., blank Email/Address column skipped by PDF spacing): classify cells smartly
+                parseShiftedRowWithHeaderHints(cols, header)?.let { result.add(it) }
             }
         }
         return result
     }
 
+    private fun parseShiftedRowWithHeaderHints(
+        rawCols: List<String>,
+        header: ColumnHeaderMap
+    ): ParsedCustomerRow? {
+        val cols = rawCols.map(::cleanOptionalCell).filter { it.isNotBlank() }
+        if (cols.size < 2) return null
+
+        var mobile = ""
+        var email = ""
+        var uid = ""
+        var name = ""
+        var plan = ""
+        val dates = mutableListOf<String>()
+        val otherText = mutableListOf<String>()
+
+        cols.forEachIndexed { idx, cell ->
+            when {
+                idx == header.srNoIdx && Regex("""^\d{1,4}$""").matches(cell) -> Unit
+                mobile.isBlank() && mobileRegex.containsMatchIn(cell) && cell.filter { it.isDigit() }.length <= 13 -> {
+                    mobile = mobileRegex.find(cell)?.groupValues?.get(1) ?: cell.filter { it.isDigit() }.takeLast(10)
+                }
+                email.isBlank() && emailRegex.containsMatchIn(cell) -> {
+                    email = emailRegex.find(cell)?.value.orEmpty()
+                }
+                dateRegex.matches(cell) || (dateRegex.containsMatchIn(cell) && cell.length <= 24) -> {
+                    dates.add(dateRegex.find(cell)?.value ?: cell)
+                }
+                plan.isBlank() && planRegex.containsMatchIn(cell) -> {
+                    plan = cell
+                }
+                else -> otherText.add(cell)
+            }
+        }
+
+        val nameBeforeUid = header.nameIdx >= 0 && header.userIdIdx >= 0 && header.nameIdx < header.userIdIdx
+        val remainingForAddr = mutableListOf<String>()
+
+        for (cell in otherText) {
+            val looksLikeUidToken = Regex("""^[A-Za-z0-9._@-]{3,36}$""").matches(cell) && !cell.contains(" ")
+            when {
+                nameBeforeUid -> {
+                    when {
+                        name.isBlank() && !looksLikeUidToken -> name = cell
+                        uid.isBlank() && looksLikeUidToken -> uid = cell
+                        name.isBlank() -> name = cell
+                        else -> remainingForAddr.add(cell)
+                    }
+                }
+                else -> {
+                    when {
+                        uid.isBlank() && looksLikeUidToken -> uid = cell
+                        name.isBlank() -> name = cell
+                        else -> remainingForAddr.add(cell)
+                    }
+                }
+            }
+        }
+
+        if (uid.isBlank() && mobile.length != 10 && name.isBlank()) return null
+        val finalUid = uid.ifBlank { if (mobile.length == 10) "cust_$mobile" else "" }
+        if (finalUid.isBlank()) return null
+
+        val activationBeforeExpiry = header.activationIdx >= 0 && header.expiryIdx >= 0 && header.activationIdx < header.expiryIdx
+        val expiry = when {
+            dates.size >= 2 && activationBeforeExpiry -> dates[1]
+            dates.isNotEmpty() -> dates[0]
+            else -> ""
+        }
+        val activation = when {
+            dates.size >= 2 && activationBeforeExpiry -> dates[0]
+            dates.size >= 2 -> dates[1]
+            else -> ""
+        }
+
+        return ParsedCustomerRow(
+            userId = finalUid,
+            name = name.ifBlank { finalUid },
+            mobile = mobile,
+            email = email,
+            plan = plan,
+            address = remainingForAddr.joinToString(", "),
+            expiryDate = expiry,
+            activationDate = activation
+        )
+    }
+
     private fun tryParseLabeledBlocks(lines: List<String>): List<ParsedCustomerRow> {
         val labelRegex = Regex(
-            """^(user\s*id|userid|uid|login|account\s*id|customer\s*name|subscriber\s*name|full\s*name|name|mobile(?:\s*no\.?|\s*number)?|phone(?:\s*no\.?|\s*number)?|contact|plan(?:\s*/\s*speed|\s*name)?|package|speed|address|installation\s*address|area|expiry(?:\s*date)?|valid\s*(?:till|upto|until)|renewal\s*date)\s*[:=-]\s*(.+)$""",
+            """^(user\s*id|userid|uid|login|account\s*id|customer\s*name|subscriber\s*name|full\s*name|name|mobile(?:\s*no\.?|\s*number)?|phone(?:\s*no\.?|\s*number)?|contact|e?-?mail(?:\s*id)?|plan(?:\s*/\s*speed|\s*name)?|package|speed|address|installation\s*address|area|expiry(?:\s*date)?|valid\s*(?:till|upto|until)|renewal\s*date|activation(?:\s*date)?|activated\s*(?:on|date)?|start\s*date)\s*[:=-]\s*(.+)$""",
             RegexOption.IGNORE_CASE
         )
         var labelHits = 0
@@ -560,9 +818,11 @@ object PdfCustomerListParser {
         var curUid = ""
         var curName = ""
         var curMobile = ""
+        var curEmail = ""
         var curPlan = ""
         var curAddr = ""
         var curExp = ""
+        var curAct = ""
 
         fun flush() {
             if (curUid.isNotBlank() || curMobile.length == 10 || (curName.isNotBlank() && curPlan.isNotBlank())) {
@@ -573,9 +833,11 @@ object PdfCustomerListParser {
                             userId = resolvedUid,
                             name = curName.ifBlank { resolvedUid },
                             mobile = curMobile,
+                            email = curEmail,
                             plan = curPlan,
                             address = curAddr,
-                            expiryDate = curExp
+                            expiryDate = curExp,
+                            activationDate = curAct
                         )
                     )
                 }
@@ -583,9 +845,11 @@ object PdfCustomerListParser {
             curUid = ""
             curName = ""
             curMobile = ""
+            curEmail = ""
             curPlan = ""
             curAddr = ""
             curExp = ""
+            curAct = ""
         }
 
         for (line in lines) {
@@ -593,7 +857,7 @@ object PdfCustomerListParser {
             if (m == null) continue
             labelHits++
             val key = m.groupValues[1].lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ").trim()
-            val value = m.groupValues[2].trim()
+            val value = cleanOptionalCell(m.groupValues[2])
 
             when {
                 key in listOf("user id", "userid", "uid", "login", "account id") -> {
@@ -608,6 +872,9 @@ object PdfCustomerListParser {
                     curMobile = mobileRegex.find(value)?.groupValues?.get(1)
                         ?: value.filter { it.isDigit() }.takeLast(10)
                 }
+                key.contains("mail") -> {
+                    curEmail = emailRegex.find(value)?.value ?: value
+                }
                 key.startsWith("plan") || key == "package" || key == "speed" -> {
                     curPlan = value
                 }
@@ -616,6 +883,9 @@ object PdfCustomerListParser {
                 }
                 key.startsWith("expiry") || key.startsWith("valid") || key.startsWith("renewal") -> {
                     curExp = dateRegex.find(value)?.value ?: value
+                }
+                key.startsWith("activ") || key.startsWith("start") -> {
+                    curAct = dateRegex.find(value)?.value ?: value
                 }
             }
         }
@@ -638,25 +908,56 @@ object PdfCustomerListParser {
 
             // Split by pipe if table columns were preserved, otherwise work with tokens
             val cells = if (rawLine.contains("|")) {
-                rawLine.split("|").map { it.trim() }.filter { it.isNotBlank() }
+                rawLine.split("|").map { it.trim() }
             } else {
                 emptyList()
             }
 
-            if (cells.size >= 3) {
+            // Positional 8-column fallback: Name | User ID | Mobile | Email | Address | Plan | Expiry | Activation
+            if (cells.size == 8 && mobileRegex.containsMatchIn(cells[2])) {
+                val name = cleanOptionalCell(cells[0])
+                val uid = cleanOptionalCell(cells[1]).ifBlank { "cust_$mobile" }
+                val email = cleanOptionalCell(cells[3]).let { emailRegex.find(it)?.value ?: it }
+                val address = cleanOptionalCell(cells[4])
+                val plan = cleanOptionalCell(cells[5])
+                val expiry = cleanOptionalCell(cells[6]).let { dateRegex.find(it)?.value ?: it }
+                val activation = cleanOptionalCell(cells[7]).let { dateRegex.find(it)?.value ?: it }
+                results.add(
+                    ParsedCustomerRow(
+                        userId = uid,
+                        name = name.ifBlank { uid },
+                        mobile = mobile,
+                        email = email,
+                        plan = plan,
+                        address = address,
+                        expiryDate = expiry,
+                        activationDate = activation
+                    )
+                )
+                continue
+            }
+
+            val nonEmptyCells = cells.map(::cleanOptionalCell).filter { it.isNotBlank() }
+            if (nonEmptyCells.size >= 3) {
                 var uid = ""
                 var name = ""
+                var email = ""
                 var plan = ""
                 var exp = ""
+                var act = ""
                 val addrParts = mutableListOf<String>()
 
-                for (cell in cells) {
+                for (cell in nonEmptyCells) {
                     val lower = cell.lowercase(Locale.ROOT)
                     when {
                         Regex("""^\d{1,4}$""").matches(cell) -> continue // Sr No
                         mobileRegex.containsMatchIn(cell) && cell.filter { it.isDigit() }.length <= 13 -> continue
-                        dateRegex.containsMatchIn(cell) && exp.isBlank() && cell.length <= 24 -> {
-                            exp = dateRegex.find(cell)?.value.orEmpty()
+                        email.isBlank() && emailRegex.containsMatchIn(cell) -> {
+                            email = emailRegex.find(cell)?.value.orEmpty()
+                        }
+                        dateRegex.containsMatchIn(cell) && cell.length <= 24 -> {
+                            val d = dateRegex.find(cell)?.value.orEmpty()
+                            if (exp.isBlank()) exp = d else if (act.isBlank()) act = d
                         }
                         planRegex.containsMatchIn(cell) && plan.isBlank() -> {
                             plan = cell
@@ -676,18 +977,29 @@ object PdfCustomerListParser {
                         userId = resolvedUid,
                         name = name.ifBlank { resolvedUid },
                         mobile = mobile,
+                        email = email,
                         plan = plan,
                         address = addrParts.joinToString(", "),
-                        expiryDate = exp
+                        expiryDate = exp,
+                        activationDate = act
                     )
                 )
             } else {
-                val exp = dateRegex.find(rawLine)?.value.orEmpty()
+                val emailMatch = emailRegex.find(rawLine)
+                val email = emailMatch?.value.orEmpty()
+                val allDates = dateRegex.findAll(rawLine).map { it.value }.toList()
+                val exp = allDates.getOrNull(0).orEmpty()
+                val act = allDates.getOrNull(1).orEmpty()
                 val plan = planRegex.find(rawLine)?.value.orEmpty()
 
                 var remainder = rawLine
                     .replace(mobMatch.value, " ")
-                    .let { if (exp.isNotBlank()) it.replace(exp, " ") else it }
+                    .let { if (email.isNotBlank()) it.replace(email, " ") else it }
+                    .let { s ->
+                        var out = s
+                        allDates.forEach { d -> out = out.replace(d, " ") }
+                        out
+                    }
                     .let { if (plan.isNotBlank()) it.replace(plan, " ") else it }
                     .replace(Regex("""^\s*\d{1,4}[.)]?\s+"""), "")
                     .replace(Regex("""\s+"""), " ")
@@ -724,9 +1036,11 @@ object PdfCustomerListParser {
                         userId = uid,
                         name = name,
                         mobile = mobile,
+                        email = email,
                         plan = plan,
                         address = address,
-                        expiryDate = exp
+                        expiryDate = exp,
+                        activationDate = act
                     )
                 )
             }
@@ -746,12 +1060,86 @@ object PdfCustomerListParser {
                 map[key] = existing.copy(
                     name = existing.name.ifBlank { row.name },
                     mobile = existing.normalizedMobile.takeIf { it.length == 10 } ?: row.mobile,
+                    email = existing.email.ifBlank { row.email },
                     plan = existing.plan.ifBlank { row.plan },
                     address = existing.address.ifBlank { row.address },
-                    expiryDate = existing.expiryDate.ifBlank { row.expiryDate }
+                    expiryDate = existing.expiryDate.ifBlank { row.expiryDate },
+                    activationDate = existing.activationDate.ifBlank { row.activationDate }
                 )
             }
         }
         return map.values.toList()
+    }
+
+    /**
+     * Matches a parsed PDF subscriber row against live ONUs from `olt_onus_v2`
+     * by `userId` / `name` / `mobile` compared against `onu.displayDescription`, preferring Online ONUs on ties.
+     */
+    fun matchBestOltOnu(
+        row: ParsedCustomerRow,
+        allOnus: List<OltOnuItem>
+    ): OltOnuItem? {
+        if (allOnus.isEmpty()) return null
+        val assigned = allOnus.filter { !it.isUnassignedDescription }
+        if (assigned.isEmpty()) return null
+
+        val sortedByOnline = assigned.sortedByDescending { it.isOnline }
+        val uidLower = row.cleanUserId.trim().lowercase(Locale.ROOT)
+        val rawUidLower = row.userId.trim().lowercase(Locale.ROOT)
+        val uidCompact = uidLower.replace(Regex("""[^a-z0-9]"""), "")
+        val nameLower = row.name.trim().lowercase(Locale.ROOT)
+        val nameCompact = nameLower.replace(Regex("""[^a-z0-9]"""), "")
+        val mob10 = row.normalizedMobile
+
+        val uidCandidates = listOf(uidLower, rawUidLower).filter { it.length >= 3 }.distinct()
+
+        // 1. Exact description == userId
+        if (uidCandidates.isNotEmpty()) {
+            sortedByOnline.firstOrNull { onu ->
+                val desc = onu.displayDescription.lowercase(Locale.ROOT)
+                uidCandidates.any { desc == it } ||
+                    (uidCompact.length >= 4 && desc.replace(Regex("""[^a-z0-9]"""), "") == uidCompact)
+            }?.let { return it }
+        }
+
+        // 2. Exact description == customer name
+        if (nameLower.length >= 4 && !nameLower.equals("customer", ignoreCase = true)) {
+            sortedByOnline.firstOrNull { onu ->
+                val desc = onu.displayDescription.lowercase(Locale.ROOT)
+                desc == nameLower || (nameCompact.length >= 5 && desc.replace(Regex("""[^a-z0-9]"""), "") == nameCompact)
+            }?.let { return it }
+        }
+
+        // 3. Description contains userId or mobile
+        if (uidCandidates.isNotEmpty()) {
+            sortedByOnline.firstOrNull { onu ->
+                val desc = onu.displayDescription.lowercase(Locale.ROOT)
+                uidCandidates.any { desc.contains(it) || (desc.length >= 4 && it.contains(desc)) }
+            }?.let { return it }
+        }
+
+        if (mob10.length == 10) {
+            sortedByOnline.firstOrNull { onu ->
+                onu.displayDescription.filter { it.isDigit() }.contains(mob10)
+            }?.let { return it }
+        }
+
+        // 4. Description contains full customer name or all significant name words
+        if (nameLower.length >= 4 && !nameLower.equals("customer", ignoreCase = true)) {
+            sortedByOnline.firstOrNull { onu ->
+                val desc = onu.displayDescription.lowercase(Locale.ROOT)
+                desc.contains(nameLower)
+            }?.let { return it }
+
+            val words = nameLower.split(Regex("""\s+""")).filter { it.length >= 3 }
+            if (words.size >= 2) {
+                sortedByOnline.firstOrNull { onu ->
+                    val desc = onu.displayDescription.lowercase(Locale.ROOT)
+                    words.all { desc.contains(it) }
+                }?.let { return it }
+            }
+        }
+
+        return null
     }
 }

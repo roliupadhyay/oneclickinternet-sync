@@ -58,6 +58,7 @@ import com.oneclick.adminsync.data.model.OltOnuResponse
 import com.oneclick.adminsync.data.model.OltOutageAlertsSnapshot
 import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
+import com.oneclick.adminsync.data.model.SplitterBox
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
 import com.oneclick.adminsync.data.model.PromoBannerConfig
@@ -194,10 +195,32 @@ fun DashboardScreen(
     var ontProvisioningTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
     var showCreateCustomerDialog by remember { mutableStateOf(false) }
     var isCreatingCustomer by remember { mutableStateOf(false) }
+    var isImportingCustomersFromOlt by remember { mutableStateOf(false) }
+    var importOltCustomersFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var showAddEditCustomerDialog by remember { mutableStateOf(false) }
+    var editingCustomerTarget by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
+    var isSavingCustomerProfile by remember { mutableStateOf(false) }
+    var addEditCustomerError by remember { mutableStateOf<String?>(null) }
+    var kycCaptureTargetEntry by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
     var availablePlans by remember { mutableStateOf<List<BroadbandPlanOption>>(BroadbandPlanCatalog.DEFAULT_PLANS) }
     var oltOnuResponse by remember { mutableStateOf<OltOnuResponse?>(null) }
     var oltStatusSnapshot by remember { mutableStateOf<OltStatusSnapshot?>(null) }
     var outageAlertsSnapshot by remember { mutableStateOf<OltOutageAlertsSnapshot?>(null) }
+    var splitterBoxes by remember { mutableStateOf<List<SplitterBox>>(emptyList()) }
+    var isLoadingSplitterBoxes by remember { mutableStateOf(false) }
+    var splitterSearchQuery by remember { mutableStateOf("") }
+    var splitterSelectedFilter by remember { mutableStateOf("All") }
+    var expandedSplitterBoxIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showSplitterFormDialog by remember { mutableStateOf(false) }
+    var editingSplitterBox by remember { mutableStateOf<SplitterBox?>(null) }
+    var isSavingSplitterBox by remember { mutableStateOf(false) }
+    var splitterBoxFormError by remember { mutableStateOf<String?>(null) }
+    var deleteSplitterTarget by remember { mutableStateOf<Pair<SplitterBox, List<UnifiedCustomerEntry>>?>(null) }
+    var isDeletingSplitterBox by remember { mutableStateOf(false) }
+    var assignCustomerToBoxTarget by remember { mutableStateOf<SplitterBox?>(null) }
+    var assignSplitterForCustomer by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
+    var isAssigningSplitterPort by remember { mutableStateOf(false) }
+    var assignSplitterPortError by remember { mutableStateOf<String?>(null) }
     var isLoadingOltOnus by remember { mutableStateOf(false) }
     var isRefreshingOltCommand by remember { mutableStateOf(false) }
     var isAutoLinkingOlt by remember { mutableStateOf(false) }
@@ -296,7 +319,7 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster" || initialTab == "olt_monitor" || initialTab == "genieacs" || initialTab == "olt_health") {
+        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster" || initialTab == "olt_monitor" || initialTab == "genieacs" || initialTab == "olt_health" || initialTab == "splitter_boxes") {
             activeSection = initialTab
             onTabHandled()
         }
@@ -356,6 +379,18 @@ fun DashboardScreen(
             }
         } else if (activeSection == "olt_health" && oltOnuResponse == null) {
             refreshOltOnus()
+        } else if (activeSection == "splitter_boxes") {
+            if (oltOnuResponse == null) {
+                refreshOltOnus()
+            }
+            if (splitterBoxes.isEmpty() && !isLoadingSplitterBoxes) {
+                isLoadingSplitterBoxes = true
+                scope.launch {
+                    val res = repository.fetchSplitterBoxes()
+                    isLoadingSplitterBoxes = false
+                    res.onSuccess { splitterBoxes = it }
+                }
+            }
         }
     }
 
@@ -875,6 +910,15 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(Unit) {
+        repository.observeSplitterBoxes().collectLatest { res ->
+            res.onSuccess { boxes ->
+                splitterBoxes = boxes
+                isLoadingSplitterBoxes = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
         repository.observeGenieAcsDevices().collectLatest { res ->
             res.fold(
                 onSuccess = { snap ->
@@ -1263,6 +1307,9 @@ fun DashboardScreen(
             allDocuments = customerDocuments,
             allTransactions = transactions,
             repository = repository,
+            splitterBoxes = splitterBoxes,
+            allCustomers = customerEntries,
+            plans = availablePlans,
             onBack = { selectedCustomerProfile = null },
             onHome = {
                 selectedCustomerProfile = null
@@ -1534,6 +1581,7 @@ fun DashboardScreen(
     if (showSmartPdfLoader) {
         SmartPdfCustomerLoaderScreen(
             repository = repository,
+            oltOnus = oltOnuResponse?.data.orEmpty(),
             onBack = { showSmartPdfLoader = false },
             onHome = {
                 showSmartPdfLoader = false
@@ -1785,6 +1833,11 @@ fun DashboardScreen(
                         "olt_status_v2 • Ports & Unauth ONUs",
                         "olt_health_back_button"
                     )
+                    "splitter_boxes" -> Triple(
+                        "Splitter / FAT Boxes",
+                        "1:8 / 1:16 Ports • Live Rx & Pole Maps",
+                        "splitter_boxes_back_button"
+                    )
                     else -> Triple("Home", null, "section_back_button")
                 }
                 TopAppBar(
@@ -1892,6 +1945,27 @@ fun DashboardScreen(
                                     contentDescription = "Refresh Routers"
                                 )
                             }
+                        } else if (activeSection == "splitter_boxes") {
+                            IconButton(
+                                onClick = {
+                                    if (!isLoadingSplitterBoxes) {
+                                        isLoadingSplitterBoxes = true
+                                        scope.launch {
+                                            val res = repository.fetchSplitterBoxes()
+                                            isLoadingSplitterBoxes = false
+                                            res.onSuccess { splitterBoxes = it }
+                                        }
+                                    }
+                                    refreshOltOnus()
+                                },
+                                enabled = !isLoadingSplitterBoxes,
+                                modifier = Modifier.testTag("splitter_boxes_topbar_refresh")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh Splitter Boxes"
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { activeSection = "home" },
@@ -1919,6 +1993,19 @@ fun DashboardScreen(
                     modifier = Modifier.testTag("create_extra_bill_fab"),
                     icon = { Icon(Icons.Default.Add, contentDescription = null) },
                     text = { Text("Create Extra Bill", fontWeight = FontWeight.SemiBold) }
+                )
+            } else if (activeSection == "splitter_boxes") {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        editingSplitterBox = null
+                        splitterBoxFormError = null
+                        showSplitterFormDialog = true
+                    },
+                    containerColor = Color(0xFF0D9488),
+                    contentColor = Color.White,
+                    modifier = Modifier.testTag("add_splitter_box_fab"),
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("Add FAT Box", fontWeight = FontWeight.SemiBold) }
                 )
             }
         }
@@ -2322,10 +2409,12 @@ fun DashboardScreen(
                         onOpenOltMonitor = { activeSection = "olt_monitor" },
                         onOpenGenieAcs = { activeSection = "genieacs" },
                         onOpenOltHealth = { activeSection = "olt_health" },
+                        onOpenSplitterBoxes = { activeSection = "splitter_boxes" },
                         oltTotalCount = oltOnuResponse?.resolvedTotal ?: 0,
                         oltHealthAlertCount = (oltStatusSnapshot?.mergedLoopAlerts(oltOnuResponse?.data.orEmpty())?.size ?: 0) +
                             (oltStatusSnapshot?.allUnauthOnus?.size ?: 0) +
                             (if (outageAlertsSnapshot?.hasOutage == true) maxOf(1, outageAlertsSnapshot?.outages?.size ?: 1) else 0),
+                        splitterBoxesCount = splitterBoxes.size,
                         onOpenRequests = { activeSection = "requests" },
                         onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },
@@ -2652,6 +2741,139 @@ fun DashboardScreen(
                     }
                 }
 
+                item(key = "cust_olt_import_and_add_card") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customers_olt_import_card")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "OLT Customer Sync & Quick Profile",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Sync all 324 ONUs from olt_commands or add/update mobile, plan & expiry",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    if (!isImportingCustomersFromOlt) {
+                                        isImportingCustomersFromOlt = true
+                                        importOltCustomersFeedback = null
+                                        scope.launch {
+                                            val res = repository.importCustomersFromOlt()
+                                            isImportingCustomersFromOlt = false
+                                            res.fold(
+                                                onSuccess = { cmdId ->
+                                                    importOltCustomersFeedback = true to "Queued import_customers_from_olt ($cmdId) in olt_commands. Live ONU MAC & Rx Power will sync to Customer profiles shortly."
+                                                    Toast.makeText(
+                                                        context,
+                                                        "⚡ Queued import_customers_from_olt in olt_commands!",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                },
+                                                onFailure = { err ->
+                                                    val msg = err.localizedMessage ?: "Failed to queue OLT import command."
+                                                    importOltCustomersFeedback = false to msg
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                }
+                                            )
+                                        }
+                                    }
+                                },
+                                enabled = !isImportingCustomersFromOlt,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF0284C7),
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("customers_import_from_olt_button")
+                            ) {
+                                if (isImportingCustomersFromOlt) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Queuing OLT Import...", fontWeight = FontWeight.Bold, maxLines = 1)
+                                } else {
+                                    Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "⚡ Import Customers from OLT",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    editingCustomerTarget = null
+                                    addEditCustomerError = null
+                                    showAddEditCustomerDialog = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF059669).copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF059669)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("customers_add_customer_button")
+                            ) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "+ Add / Edit Customer",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            importOltCustomersFeedback?.let { (ok, msg) ->
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (ok) Color(0xFF059669).copy(alpha = 0.12f) else MaterialTheme.colorScheme.errorContainer
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (ok) Color(0xFF047857) else MaterialTheme.colorScheme.onErrorContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "cust_smart_pdf_loader_bar") {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
@@ -2668,13 +2890,15 @@ fun DashboardScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "📥 Smart PDF Customer Loader",
+                                    text = "📄 Import from PDF",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Auto-parse ISP list .pdf & merge into customers/{userId}",
+                                    text = "8-Col Subscriber PDF • Auto-link OLT ONUs",
                                     fontSize = 10.5.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2691,10 +2915,11 @@ fun DashboardScreen(
                                     .testTag("customers_smart_pdf_loader_button")
                             ) {
                                 Text(
-                                    text = "Load .PDF",
+                                    text = "📄 Import from PDF",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -2759,7 +2984,19 @@ fun DashboardScreen(
                         )
                     },
                     onDeleteLead = { entry -> deleteLeadTarget = entry },
-                    onOpenOntProvisioning = { entry -> ontProvisioningTarget = entry }
+                    onOpenOntProvisioning = { entry -> ontProvisioningTarget = entry },
+                    onAssignSplitter = { entry ->
+                        assignSplitterPortError = null
+                        assignSplitterForCustomer = entry
+                    },
+                    onEditCustomer = { entry ->
+                        editingCustomerTarget = entry
+                        addEditCustomerError = null
+                        showAddEditCustomerDialog = true
+                    },
+                    onOpenKycCapture = { entry ->
+                        kycCaptureTargetEntry = entry
+                    }
                 )
             } else if (activeSection == "requests") {
                 item(key = "req_search_bar") {
@@ -3374,6 +3611,49 @@ fun DashboardScreen(
                         }
                     }
                 )
+            } else if (activeSection == "splitter_boxes") {
+                splitterBoxesItems(
+                    boxes = splitterBoxes,
+                    allCustomers = customerEntries,
+                    allOnus = oltOnuResponse?.data.orEmpty(),
+                    searchQuery = splitterSearchQuery,
+                    selectedFilter = splitterSelectedFilter,
+                    isLoading = isLoadingSplitterBoxes,
+                    expandedBoxIds = expandedSplitterBoxIds,
+                    onSearchChange = { splitterSearchQuery = it },
+                    onFilterChange = { splitterSelectedFilter = it },
+                    onToggleExpand = { boxId ->
+                        expandedSplitterBoxIds = if (boxId in expandedSplitterBoxIds) {
+                            expandedSplitterBoxIds - boxId
+                        } else {
+                            expandedSplitterBoxIds + boxId
+                        }
+                    },
+                    onAddBox = {
+                        editingSplitterBox = null
+                        splitterBoxFormError = null
+                        showSplitterFormDialog = true
+                    },
+                    onEditBox = { box ->
+                        editingSplitterBox = box
+                        splitterBoxFormError = null
+                        showSplitterFormDialog = true
+                    },
+                    onDeleteBox = { box, linked ->
+                        deleteSplitterTarget = box to linked
+                    },
+                    onAssignCustomerToBox = { box ->
+                        assignSplitterPortError = null
+                        assignCustomerToBoxTarget = box
+                    },
+                    onEditCustomerPort = { cust ->
+                        assignSplitterPortError = null
+                        assignSplitterForCustomer = cust
+                    },
+                    onOpenCustomerProfile = { cust ->
+                        selectedCustomerProfile = cust
+                    }
+                )
             } else {
             // Compact Payments Action Row (Create Extra Bill + Add UTR)
             item(key = "payments_action_row") {
@@ -3597,9 +3877,11 @@ fun DashboardScreen(
     if (showCreateCustomerDialog) {
         CreateCustomerByAdminDialog(
             plans = availablePlans,
+            splitterBoxes = splitterBoxes,
+            allCustomers = customerEntries,
             isSaving = isCreatingCustomer,
             onDismiss = { if (!isCreatingCustomer) showCreateCustomerDialog = false },
-            onSubmit = { name, uid, mobile, address, plan, mode, actDate, expDate ->
+            onSubmit = { name, uid, mobile, address, plan, mode, actDate, expDate, splitterBox, splitterPort ->
                 isCreatingCustomer = true
                 scope.launch {
                     val res = repository.createCustomerByAdmin(
@@ -3610,7 +3892,9 @@ fun DashboardScreen(
                         plan = plan,
                         paymentMode = mode,
                         activationDateIso = actDate,
-                        expiryDateIso = expDate
+                        expiryDateIso = expDate,
+                        splitterBox = splitterBox,
+                        splitterPort = splitterPort
                     )
                     isCreatingCustomer = false
                     res.fold(
@@ -3631,6 +3915,253 @@ fun DashboardScreen(
                             ).show()
                         }
                     )
+                }
+            }
+        )
+    }
+
+    if (kycCaptureTargetEntry != null) {
+        CustomerKycCaptureBottomSheet(
+            entry = kycCaptureTargetEntry!!,
+            repository = repository,
+            onDismiss = { kycCaptureTargetEntry = null },
+            onSaved = { kycCaptureTargetEntry = null }
+        )
+    }
+
+    if (showAddEditCustomerDialog) {
+        val currentEditEntry = editingCustomerTarget
+        AddEditCustomerDialog(
+            initialEntry = currentEditEntry,
+            plans = availablePlans,
+            splitterBoxes = splitterBoxes,
+            allCustomers = customerEntries,
+            isSaving = isSavingCustomerProfile,
+            errorText = addEditCustomerError,
+            onDismiss = {
+                if (!isSavingCustomerProfile) {
+                    showAddEditCustomerDialog = false
+                    editingCustomerTarget = null
+                    addEditCustomerError = null
+                }
+            },
+            onSave = { name, uid, mobile, area, address, plan, expiryIso, status, mac, box, port ->
+                isSavingCustomerProfile = true
+                addEditCustomerError = null
+                scope.launch {
+                    val res = repository.addOrUpdateCustomerProfile(
+                        existingEntry = currentEditEntry,
+                        customerName = name,
+                        userId = uid,
+                        mobile = mobile,
+                        area = area,
+                        address = address,
+                        plan = plan,
+                        expiryDateIso = expiryIso,
+                        accountStatus = status,
+                        onuMac = mac,
+                        splitterBox = box,
+                        splitterPort = port
+                    )
+                    isSavingCustomerProfile = false
+                    res.fold(
+                        onSuccess = { docId ->
+                            showAddEditCustomerDialog = false
+                            editingCustomerTarget = null
+                            Toast.makeText(
+                                context,
+                                if (currentEditEntry != null) {
+                                    "Updated customer $name ($docId)"
+                                } else {
+                                    "Added customer $name ($docId)"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            addEditCustomerError = err.localizedMessage ?: "Failed to save customer profile."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (showSplitterFormDialog) {
+        CreateEditSplitterBoxDialog(
+            initialBox = editingSplitterBox,
+            isSaving = isSavingSplitterBox,
+            errorText = splitterBoxFormError,
+            onDismiss = {
+                if (!isSavingSplitterBox) {
+                    showSplitterFormDialog = false
+                    editingSplitterBox = null
+                    splitterBoxFormError = null
+                }
+            },
+            onSave = { box ->
+                isSavingSplitterBox = true
+                splitterBoxFormError = null
+                scope.launch {
+                    val res = repository.saveSplitterBox(box)
+                    isSavingSplitterBox = false
+                    res.fold(
+                        onSuccess = { savedId ->
+                            showSplitterFormDialog = false
+                            editingSplitterBox = null
+                            expandedSplitterBoxIds = expandedSplitterBoxIds + savedId
+                            Toast.makeText(
+                                context,
+                                "Saved ${box.displayCode} (${box.displayRatio})",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            splitterBoxFormError = err.localizedMessage ?: "Failed to save splitter box."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (assignSplitterForCustomer != null) {
+        val targetCust = assignSplitterForCustomer!!
+        AssignSplitterPortDialog(
+            customer = targetCust,
+            splitterBoxes = splitterBoxes,
+            allCustomers = customerEntries,
+            isSaving = isAssigningSplitterPort,
+            errorText = assignSplitterPortError,
+            onDismiss = {
+                if (!isAssigningSplitterPort) {
+                    assignSplitterForCustomer = null
+                    assignSplitterPortError = null
+                }
+            },
+            onSave = { box, port ->
+                isAssigningSplitterPort = true
+                assignSplitterPortError = null
+                scope.launch {
+                    val res = repository.assignCustomerToSplitter(targetCust, box, port)
+                    isAssigningSplitterPort = false
+                    res.fold(
+                        onSuccess = {
+                            assignSplitterForCustomer = null
+                            Toast.makeText(
+                                context,
+                                if (box != null) {
+                                    "Assigned ${targetCust.name} to ${box.displayCode}${if (port > 0) " • P$port" else ""}"
+                                } else {
+                                    "Removed splitter mapping for ${targetCust.name}"
+                                },
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            assignSplitterPortError = err.localizedMessage ?: "Failed to update port mapping."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (assignCustomerToBoxTarget != null) {
+        val box = assignCustomerToBoxTarget!!
+        AssignCustomerToBoxDialog(
+            box = box,
+            allCustomers = customerEntries,
+            isSaving = isAssigningSplitterPort,
+            errorText = assignSplitterPortError,
+            onDismiss = {
+                if (!isAssigningSplitterPort) {
+                    assignCustomerToBoxTarget = null
+                    assignSplitterPortError = null
+                }
+            },
+            onAssign = { customer, port ->
+                isAssigningSplitterPort = true
+                assignSplitterPortError = null
+                scope.launch {
+                    val res = repository.assignCustomerToSplitter(customer, box, port)
+                    isAssigningSplitterPort = false
+                    res.fold(
+                        onSuccess = {
+                            assignCustomerToBoxTarget = null
+                            expandedSplitterBoxIds = expandedSplitterBoxIds + box.id
+                            Toast.makeText(
+                                context,
+                                "Mapped ${customer.name} to ${box.displayCode} • P$port",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            assignSplitterPortError = err.localizedMessage ?: "Failed to assign customer."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (deleteSplitterTarget != null) {
+        val (box, linked) = deleteSplitterTarget!!
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingSplitterBox) deleteSplitterTarget = null },
+            title = {
+                Text(
+                    text = "Delete ${box.displayCode}?",
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Text(
+                    text = if (linked.isNotEmpty()) {
+                        "This deletes ${box.displayCode} from splitter_boxes and clears the splitter port mapping on ${linked.size} linked customer(s)."
+                    } else {
+                        "This permanently deletes ${box.displayCode} (${box.parentPortLabel}) from Firestore."
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isDeletingSplitterBox,
+                    onClick = {
+                        isDeletingSplitterBox = true
+                        scope.launch {
+                            val res = repository.deleteSplitterBox(box, linked)
+                            isDeletingSplitterBox = false
+                            res.fold(
+                                onSuccess = {
+                                    deleteSplitterTarget = null
+                                    Toast.makeText(context, "Deleted ${box.displayCode}", Toast.LENGTH_SHORT).show()
+                                },
+                                onFailure = { err ->
+                                    Toast.makeText(
+                                        context,
+                                        "Delete failed: ${err.localizedMessage ?: "Check connection"}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            )
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text(if (isDeletingSplitterBox) "Deleting..." else "Delete Box", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isDeletingSplitterBox,
+                    onClick = { deleteSplitterTarget = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
                 }
             }
         )

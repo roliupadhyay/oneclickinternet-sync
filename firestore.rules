@@ -40,5 +40,8 @@ service cloud.firestore {
     match /customer_logs/{logId} {
       allow read, write: if true;
     }
+    match /splitter_boxes/{boxId} {
+      allow read, write: if true;
+    }
   }
 }

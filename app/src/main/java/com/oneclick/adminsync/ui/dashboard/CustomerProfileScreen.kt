@@ -27,13 +27,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
+import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
+import com.oneclick.adminsync.data.model.SplitterBox
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.data.repository.OneClickRepository
@@ -56,7 +61,10 @@ fun CustomerProfileScreen(
     onDeleted: (UnifiedCustomerEntry) -> Unit,
     onOpenInvoice: (TransactionItem) -> Unit,
     onAssignTechnician: (UnifiedCustomerEntry) -> Unit,
-    onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit
+    onOpenOtpVerify: (UnifiedCustomerEntry) -> Unit,
+    splitterBoxes: List<SplitterBox> = emptyList(),
+    allCustomers: List<UnifiedCustomerEntry> = emptyList(),
+    plans: List<BroadbandPlanOption> = BroadbandPlanCatalog.DEFAULT_PLANS
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -78,6 +86,13 @@ fun CustomerProfileScreen(
     var isSendingPppoeCommand by remember { mutableStateOf(false) }
     var pppoeCommandStatus by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var showConfirmBlockPppoe by remember { mutableStateOf(false) }
+    var showAssignSplitterDialog by remember { mutableStateOf(false) }
+    var isSavingSplitter by remember { mutableStateOf(false) }
+    var assignSplitterError by remember { mutableStateOf<String?>(null) }
+    var showEditCustomerDialog by remember { mutableStateOf(false) }
+    var isSavingCustomerEdit by remember { mutableStateOf(false) }
+    var editCustomerError by remember { mutableStateOf<String?>(null) }
+    var showKycCaptureSheet by remember { mutableStateOf(false) }
 
     val entryUidLower = remember(entry.userId) { entry.userId.trim().lowercase(Locale.ROOT) }
     val entryMobile10 = remember(entry.mobile) { entry.safePhoneDigits.takeLast(10) }
@@ -269,7 +284,7 @@ fun CustomerProfileScreen(
                             }
                         }
 
-                        // KYC Status & 1-Tap Verify/Pending Switch
+                        // KYC Status, Photo Capture & 1-Tap Verify/Pending Switch
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isKycVerified) Color(0xFF10B981).copy(alpha = 0.12f)
@@ -281,74 +296,163 @@ fun CustomerProfileScreen(
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Row(
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.weight(1f)
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Icon(
-                                        imageVector = if (isKycVerified) Icons.Default.VerifiedUser else Icons.Default.HourglassTop,
-                                        contentDescription = null,
-                                        tint = if (isKycVerified) Color(0xFF059669) else Color(0xFFD97706),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Column {
-                                        Text(
-                                            text = if (isKycVerified) "KYC Verified ✓" else "KYC Pending",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = if (isKycVerified) Color(0xFF059669) else Color(0xFFB45309)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isKycVerified) Icons.Default.VerifiedUser else Icons.Default.HourglassTop,
+                                            contentDescription = null,
+                                            tint = if (isKycVerified) Color(0xFF059669) else Color(0xFFD97706),
+                                            modifier = Modifier.size(20.dp)
                                         )
+                                        Column {
+                                            Text(
+                                                text = if (isKycVerified) "KYC Verified ✓" else "KYC Pending",
+                                                fontSize = 12.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = if (isKycVerified) Color(0xFF059669) else Color(0xFFB45309)
+                                            )
+                                            val kycMetaLine = listOfNotNull(
+                                                entry.displayKycIdType.takeIf { it.isNotBlank() },
+                                                entry.kycIdLast4.takeIf { it.isNotBlank() }?.let { "•••• $it" }
+                                            ).joinToString(" • ").ifBlank { "No KYC ID captured yet" }
+                                            Text(
+                                                text = kycMetaLine,
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        enabled = !isTogglingKyc,
+                                        onClick = {
+                                            isTogglingKyc = true
+                                            scope.launch {
+                                                val res = repository.updateCustomerKycStatus(
+                                                    userId = entry.userId,
+                                                    mobileNumber = entry.mobile,
+                                                    customerName = entry.name,
+                                                    verified = !isKycVerified,
+                                                    knownCustomerDocId = if (entry.collection == "customers") entry.id else ""
+                                                )
+                                                isTogglingKyc = false
+                                                res.fold(
+                                                    onSuccess = {
+                                                        val next = if (!isKycVerified) "KYC Verified" else "KYC Pending"
+                                                        Toast.makeText(context, "${entry.name}: $next synced live!", Toast.LENGTH_SHORT).show()
+                                                    },
+                                                    onFailure = { err ->
+                                                        Toast.makeText(context, "KYC update failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                                    }
+                                                )
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("profile_toggle_kyc_button")
+                                    ) {
                                         Text(
-                                            text = entry.kycDocumentType.ifBlank { "No document label set" },
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            text = if (isTogglingKyc) "..." else if (isKycVerified) "Mark Pending" else "Quick Verify",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
-                                FilledTonalButton(
-                                    enabled = !isTogglingKyc,
-                                    onClick = {
-                                        isTogglingKyc = true
-                                        scope.launch {
-                                            val res = repository.updateCustomerKycStatus(
-                                                userId = entry.userId,
-                                                mobileNumber = entry.mobile,
-                                                customerName = entry.name,
-                                                verified = !isKycVerified,
-                                                knownCustomerDocId = if (entry.collection == "customers") entry.id else ""
-                                            )
-                                            isTogglingKyc = false
-                                            res.fold(
-                                                onSuccess = {
-                                                    val next = if (!isKycVerified) "KYC Verified" else "KYC Pending"
-                                                    Toast.makeText(context, "${entry.name}: $next synced live!", Toast.LENGTH_SHORT).show()
-                                                },
-                                                onFailure = { err ->
-                                                    Toast.makeText(context, "KYC update failed: ${err.message}", Toast.LENGTH_LONG).show()
+
+                                if (entry.hasAnyKycPhotos) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(
+                                            "Live Photo" to entry.safeKycLivePhotoUrl,
+                                            "ID Front" to entry.safeKycIdFrontUrl,
+                                            "ID Back" to entry.safeKycIdBackUrl
+                                        ).forEach { (slotLabel, url) ->
+                                            if (url.isNotBlank()) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(66.dp)
+                                                        .clickable {
+                                                            previewSource = PreviewFileSource.RemoteOrDataUrl(
+                                                                url = url,
+                                                                title = "$slotLabel (${entry.displayKycIdType.ifBlank { "KYC" }})",
+                                                                subtitle = "${entry.name} • ${entry.userId.ifBlank { entry.mobile }}",
+                                                                suggestedFileName = "${entry.name.replace(" ", "_")}_${slotLabel.replace(" ", "_")}.jpg",
+                                                                isPdfHint = false
+                                                            )
+                                                        }
+                                                ) {
+                                                    Box(modifier = Modifier.fillMaxSize()) {
+                                                        AsyncImage(
+                                                            model = url,
+                                                            contentDescription = slotLabel,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomCenter)
+                                                                .fillMaxWidth()
+                                                                .background(Color.Black.copy(alpha = 0.58f))
+                                                                .padding(vertical = 2.dp),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Text(
+                                                                text = slotLabel,
+                                                                color = Color.White,
+                                                                fontSize = 9.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                    }
                                                 }
-                                            )
+                                            }
                                         }
-                                    },
+                                    }
+                                }
+
+                                Button(
+                                    onClick = { showKycCaptureSheet = true },
                                     shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isKycVerified) MaterialTheme.colorScheme.primary else Color(0xFF059669),
+                                        contentColor = Color.White
+                                    ),
                                     modifier = Modifier
+                                        .fillMaxWidth()
                                         .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("profile_toggle_kyc_button")
+                                        .testTag("profile_open_kyc_capture_button")
                                 ) {
+                                    Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (isTogglingKyc) "..." else if (isKycVerified) "Mark Pending" else "Verify KYC",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                        text = if (isKycVerified) "View / Update KYC Photos & ID" else "Capture KYC Photos & Verify",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -402,6 +506,28 @@ fun CustomerProfileScreen(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Maps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                editCustomerError = null
+                                showEditCustomerDialog = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("profile_edit_customer_button")
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Customer", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Edit Mobile, Plan & Expiry Date",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -479,6 +605,100 @@ fun CustomerProfileScreen(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+
+                        // Splitter / FAT Box & Port Mapping Strip
+                        val assignedBox = remember(entry, splitterBoxes) {
+                            splitterBoxes.firstOrNull { it.matchesCustomer(entry) }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF0D9488).copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, Color(0xFF0D9488).copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Hub,
+                                        contentDescription = "Splitter Box",
+                                        tint = Color(0xFF0D9488),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (entry.hasSplitterAssigned) entry.splitterBadgeLabel else "No Splitter / FAT Box Assigned",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (assignedBox != null) {
+                                            Text(
+                                                text = listOf(assignedBox.parentPortLabel, assignedBox.locationSummary)
+                                                    .filter { it.isNotBlank() }
+                                                    .joinToString(" • "),
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            assignSplitterError = null
+                                            showAssignSplitterDialog = true
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, Color(0xFF0D9488).copy(alpha = 0.6f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF0D9488)),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("profile_assign_splitter_button")
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = if (entry.hasSplitterAssigned) "Edit Port" else "Assign FAT",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    if (assignedBox?.hasMapsUrl == true) {
+                                        FilledTonalButton(
+                                            onClick = { profileOpenUri(context, assignedBox.safeMapsUrl, "Pole Maps URL unavailable") },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("profile_open_pole_maps_button")
+                                        ) {
+                                            Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text("Pole Map", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         // MikroTik PPPoE Block / Activate Controls (mikrotik_commands — zero IP exposure)
@@ -1064,6 +1284,89 @@ fun CustomerProfileScreen(
             entry = entry,
             repository = repository,
             onDismiss = { showOntProvisionDialog = false }
+        )
+    }
+
+    if (showEditCustomerDialog) {
+        AddEditCustomerDialog(
+            initialEntry = entry,
+            plans = plans,
+            splitterBoxes = splitterBoxes,
+            allCustomers = allCustomers,
+            isSaving = isSavingCustomerEdit,
+            errorText = editCustomerError,
+            onDismiss = { if (!isSavingCustomerEdit) showEditCustomerDialog = false },
+            onSave = { name, uid, mobile, area, address, plan, expiryDate, status, mac, box, port ->
+                isSavingCustomerEdit = true
+                editCustomerError = null
+                scope.launch {
+                    val res = repository.addOrUpdateCustomerProfile(
+                        existingEntry = entry,
+                        customerName = name,
+                        userId = uid,
+                        mobile = mobile,
+                        area = area,
+                        address = address,
+                        plan = plan,
+                        expiryDateIso = expiryDate,
+                        accountStatus = status,
+                        onuMac = mac,
+                        splitterBox = box,
+                        splitterPort = port
+                    )
+                    isSavingCustomerEdit = false
+                    res.fold(
+                        onSuccess = {
+                            showEditCustomerDialog = false
+                            Toast.makeText(context, "Customer profile updated live!", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            editCustomerError = err.localizedMessage ?: "Failed to update customer."
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    if (showKycCaptureSheet) {
+        CustomerKycCaptureBottomSheet(
+            entry = entry,
+            repository = repository,
+            onDismiss = { showKycCaptureSheet = false },
+            onSaved = { showKycCaptureSheet = false }
+        )
+    }
+
+    if (showAssignSplitterDialog) {
+        AssignSplitterPortDialog(
+            customer = entry,
+            splitterBoxes = splitterBoxes,
+            allCustomers = allCustomers,
+            isSaving = isSavingSplitter,
+            errorText = assignSplitterError,
+            onDismiss = { if (!isSavingSplitter) showAssignSplitterDialog = false },
+            onSave = { box, port ->
+                isSavingSplitter = true
+                assignSplitterError = null
+                scope.launch {
+                    val res = repository.assignCustomerToSplitter(entry, box, port)
+                    isSavingSplitter = false
+                    res.fold(
+                        onSuccess = {
+                            showAssignSplitterDialog = false
+                            Toast.makeText(
+                                context,
+                                if (box != null) "Assigned to ${box.displayCode}${if (port > 0) " • P$port" else ""}" else "Removed splitter assignment",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        },
+                        onFailure = { err ->
+                            assignSplitterError = err.localizedMessage ?: "Failed to save splitter mapping."
+                        }
+                    )
+                }
+            }
         )
     }
 

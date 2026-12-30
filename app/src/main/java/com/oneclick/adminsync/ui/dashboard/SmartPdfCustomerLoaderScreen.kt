@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.repository.OneClickRepository
 import com.oneclick.adminsync.pdf.ParsedCustomerRow
 import com.oneclick.adminsync.pdf.PdfCustomerListParser
@@ -41,6 +42,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SmartPdfCustomerLoaderScreen(
     repository: OneClickRepository,
+    oltOnus: List<OltOnuItem> = emptyList(),
     onBack: () -> Unit,
     onHome: () -> Unit = onBack,
     onLoadCompleted: (upsertedCount: Int) -> Unit = {}
@@ -62,9 +64,20 @@ fun SmartPdfCustomerLoaderScreen(
 
     var previewSearch by remember { mutableStateOf("") }
     var rows by remember { mutableStateOf<List<ParsedCustomerRow>>(emptyList()) }
+    var liveOnus by remember(oltOnus) { mutableStateOf(oltOnus) }
+
+    LaunchedEffect(oltOnus) {
+        if (liveOnus.isEmpty()) {
+            val res = repository.fetchOltOnusFromFirestore()
+            val fetched = res.getOrNull()?.data.orEmpty()
+            if (fetched.isNotEmpty()) {
+                liveOnus = fetched
+            }
+        }
+    }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         isParsing = true
@@ -91,6 +104,15 @@ fun SmartPdfCustomerLoaderScreen(
         }
     }
 
+    val matchedOnuByRowId = remember(rows, liveOnus) {
+        if (liveOnus.isEmpty()) emptyMap()
+        else rows.associate { row -> row.localId to PdfCustomerListParser.matchBestOltOnu(row, liveOnus) }
+    }
+
+    val linkedOnuPreviewCount = remember(rows, matchedOnuByRowId) {
+        rows.count { it.selected && it.isValid && matchedOnuByRowId[it.localId] != null }
+    }
+
     val filteredRows = remember(rows, previewSearch) {
         val q = previewSearch.trim()
         if (q.isBlank()) rows
@@ -98,8 +120,11 @@ fun SmartPdfCustomerLoaderScreen(
             r.userId.contains(q, ignoreCase = true) ||
                 r.name.contains(q, ignoreCase = true) ||
                 r.mobile.contains(q, ignoreCase = true) ||
+                r.email.contains(q, ignoreCase = true) ||
                 r.plan.contains(q, ignoreCase = true) ||
-                r.address.contains(q, ignoreCase = true)
+                r.address.contains(q, ignoreCase = true) ||
+                r.expiryDate.contains(q, ignoreCase = true) ||
+                r.activationDate.contains(q, ignoreCase = true)
         }
     }
 
@@ -130,14 +155,14 @@ fun SmartPdfCustomerLoaderScreen(
                 title = {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Smart PDF Loader",
+                            text = "Import from PDF",
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Auto-Extract & Merge into Firestore",
+                            text = "8-Col Subscriber PDF • Auto-Link OLT ONUs",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -187,14 +212,17 @@ fun SmartPdfCustomerLoaderScreen(
                                 val toSave = selectedValidRows
                                 saveProgress = 0 to toSave.size
                                 scope.launch {
-                                    val res = repository.batchUpsertCustomers(toSave) { done, total ->
+                                    val res = repository.batchUpsertCustomers(
+                                        rows = toSave,
+                                        oltOnus = liveOnus
+                                    ) { done, total ->
                                         saveProgress = done to total
                                     }
                                     isSaving = false
                                     saveProgress = null
                                     res.fold(
                                         onSuccess = { stats ->
-                                            val msg = "Loaded ${stats.upsertedCount} customer(s) into customers/{userId} (zero duplicates, merged live)!"
+                                            val msg = "Saved ${stats.upsertedCount} customer(s) to Firestore (${stats.linkedOnuCount} auto-linked to OLT ONUs)!"
                                             successSummary = msg
                                             Toast.makeText(context, "✅ $msg", Toast.LENGTH_LONG).show()
                                             onLoadCompleted(stats.upsertedCount)
@@ -231,7 +259,7 @@ fun SmartPdfCustomerLoaderScreen(
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "✅ Confirm & Load All Customers (${selectedValidRows.size})",
+                                    text = "✅ Save ${selectedValidRows.size} Customers ($linkedOnuPreviewCount OLT Linked)",
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 13.sp,
                                     maxLines = 1,
@@ -282,12 +310,12 @@ fun SmartPdfCustomerLoaderScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "📥 ISP Customer List Auto-Loader",
+                                    text = "📄 8-Column Subscriber PDF Importer",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = "Extracts User ID, Name, 10-digit Mobile, Plan, Address & Expiry • Merge-upserts to customers/{userId}",
+                                    text = "Parses Name, User ID, Mobile, Email, Address, Plan, Expiry & Activation • Saves to Firestore & auto-links ONUs from olt_onus_v2",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     lineHeight = 16.sp
@@ -302,9 +330,7 @@ fun SmartPdfCustomerLoaderScreen(
                             Button(
                                 enabled = !isParsing && !isSaving,
                                 onClick = {
-                                    pdfPickerLauncher.launch(
-                                        arrayOf("application/pdf", "text/csv", "text/plain")
-                                    )
+                                    pdfPickerLauncher.launch("application/pdf")
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -324,7 +350,7 @@ fun SmartPdfCustomerLoaderScreen(
                                     Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (loadedFileName.isBlank()) "Select Customer List .PDF" else "Pick Another .PDF",
+                                        text = if (loadedFileName.isBlank()) "Pick .PDF File" else "Pick Another .PDF",
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -350,7 +376,7 @@ fun SmartPdfCustomerLoaderScreen(
 
                         if (loadedFileName.isNotBlank()) {
                             Text(
-                                text = "Loaded: $loadedFileName ($loadedPageCount page${if (loadedPageCount == 1) "" else "s"}) • ${rows.size} row(s) extracted",
+                                text = "Loaded: $loadedFileName ($loadedPageCount page${if (loadedPageCount == 1) "" else "s"}) • ${rows.size} row(s) • $linkedOnuPreviewCount ONU link(s)",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
@@ -502,6 +528,7 @@ fun SmartPdfCustomerLoaderScreen(
                     EditableParsedCustomerCard(
                         index = idx + 1,
                         row = row,
+                        matchedOnu = matchedOnuByRowId[row.localId],
                         enabled = !isSaving,
                         onUpdate = { updated -> updateRow(row.localId) { updated } },
                         onRemove = { rows = rows.filterNot { it.localId == row.localId } }
@@ -516,6 +543,7 @@ fun SmartPdfCustomerLoaderScreen(
 private fun EditableParsedCustomerCard(
     index: Int,
     row: ParsedCustomerRow,
+    matchedOnu: OltOnuItem?,
     enabled: Boolean,
     onUpdate: (ParsedCustomerRow) -> Unit,
     onRemove: () -> Unit
@@ -534,7 +562,7 @@ private fun EditableParsedCustomerCard(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -579,6 +607,36 @@ private fun EditableParsedCustomerCard(
                 }
             }
 
+            if (matchedOnu != null) {
+                val onuBg = if (matchedOnu.isOnline) Color(0xFF064E3B).copy(alpha = 0.16f) else Color(0xFFB91C1C).copy(alpha = 0.12f)
+                val onuFg = if (matchedOnu.isOnline) Color(0xFF047857) else Color(0xFFB91C1C)
+                Surface(
+                    color = onuBg,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "🔗 OLT Match (${if (matchedOnu.isOnline) "Online" else "Offline"}): ${matchedOnu.portLabel} ${matchedOnu.onuId} • ${matchedOnu.normalizedMac} • Rx ${matchedOnu.displayRxPower}",
+                        color = onuFg,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = row.name,
+                enabled = enabled,
+                onValueChange = { onUpdate(row.copy(name = it)) },
+                label = { Text("Name", fontSize = 11.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -596,7 +654,7 @@ private fun EditableParsedCustomerCard(
                     value = row.mobile,
                     enabled = enabled,
                     onValueChange = { onUpdate(row.copy(mobile = it)) },
-                    label = { Text("Mobile (10-digit)", fontSize = 11.sp) },
+                    label = { Text("Mobile", fontSize = 11.sp) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     shape = RoundedCornerShape(10.dp),
@@ -605,38 +663,15 @@ private fun EditableParsedCustomerCard(
             }
 
             OutlinedTextField(
-                value = row.name,
+                value = row.email,
                 enabled = enabled,
-                onValueChange = { onUpdate(row.copy(name = it)) },
-                label = { Text("Customer Name", fontSize = 11.sp) },
+                onValueChange = { onUpdate(row.copy(email = it)) },
+                label = { Text("Email", fontSize = 11.sp) },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = row.plan,
-                    enabled = enabled,
-                    onValueChange = { onUpdate(row.copy(plan = it)) },
-                    label = { Text("Plan / Speed", fontSize = 11.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(1.25f)
-                )
-                OutlinedTextField(
-                    value = row.expiryDate,
-                    enabled = enabled,
-                    onValueChange = { onUpdate(row.copy(expiryDate = it)) },
-                    label = { Text("Expiry Date", fontSize = 11.sp) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.weight(0.9f)
-                )
-            }
 
             OutlinedTextField(
                 value = row.address,
@@ -647,6 +682,40 @@ private fun EditableParsedCustomerCard(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth()
             )
+
+            OutlinedTextField(
+                value = row.plan,
+                enabled = enabled,
+                onValueChange = { onUpdate(row.copy(plan = it)) },
+                label = { Text("Plan", fontSize = 11.sp) },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = row.expiryDate,
+                    enabled = enabled,
+                    onValueChange = { onUpdate(row.copy(expiryDate = it)) },
+                    label = { Text("Expiry", fontSize = 11.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = row.activationDate,
+                    enabled = enabled,
+                    onValueChange = { onUpdate(row.copy(activationDate = it)) },
+                    label = { Text("Activation", fontSize = 11.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
