@@ -16,6 +16,7 @@ import com.oneclick.adminsync.data.model.CustomerLogItem
 import com.oneclick.adminsync.data.model.GatewayModesState
 import com.oneclick.adminsync.data.model.NoticeConstants
 import com.oneclick.adminsync.data.model.NoticeType
+import com.oneclick.adminsync.data.model.GenieAcsConnectedDevice
 import com.oneclick.adminsync.data.model.GenieAcsDevice
 import com.oneclick.adminsync.data.model.GenieAcsDevicesSnapshot
 import com.oneclick.adminsync.data.model.OltAlarmItem
@@ -6658,6 +6659,15 @@ class OneClickRepository(context: Context) {
         val lastInform = formatRawTimestampField(
             map["lastInform"] ?: map["last_inform"] ?: map["lastSeen"] ?: map["updatedAt"]
         )
+        val connectedDevices = parseGenieAcsConnectedDevices(
+            map["connectedDevices"] ?: map["connected_devices"] ?: map["hosts"] ?: map["clients"] ?: map["lanHosts"]
+        )
+        val explicitCountRaw = map["connectedCount"] ?: map["connected_count"] ?: map["hostsCount"] ?: map["clientsCount"]
+        val connectedCount = when (explicitCountRaw) {
+            is Number -> explicitCountRaw.toInt().coerceAtLeast(0)
+            is String -> explicitCountRaw.trim().toIntOrNull()?.coerceAtLeast(0) ?: connectedDevices.size
+            else -> connectedDevices.size
+        }
         if (deviceId.isBlank() && serial.isBlank() && mac.isBlank()) return null
         return GenieAcsDevice(
             deviceId = deviceId,
@@ -6671,8 +6681,88 @@ class OneClickRepository(context: Context) {
             wanIp = wanIp,
             mac = mac,
             customerName = customerName,
-            lastInform = lastInform
+            lastInform = lastInform,
+            connectedDevices = connectedDevices,
+            connectedCount = connectedCount
         )
+    }
+
+    private fun parseGenieAcsConnectedDevices(raw: Any?): List<GenieAcsConnectedDevice> {
+        if (raw == null) return emptyList()
+        val itemMaps = mutableListOf<Map<String, Any?>>()
+        when (raw) {
+            is JSONArray -> {
+                for (i in 0 until raw.length()) {
+                    raw.optJSONObject(i)?.let { itemMaps.add(jsonObjectToMap(it)) }
+                }
+            }
+            is List<*> -> {
+                raw.forEach { elem ->
+                    when (elem) {
+                        is JSONObject -> itemMaps.add(jsonObjectToMap(elem))
+                        is Map<*, *> -> {
+                            itemMaps.add(
+                                elem.entries
+                                    .filter { it.key != null }
+                                    .associate { it.key.toString() to it.value }
+                            )
+                        }
+                    }
+                }
+            }
+            is String -> {
+                val trimmed = raw.trim()
+                if (trimmed.startsWith("[")) {
+                    runCatching {
+                        val arr = JSONArray(trimmed)
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { itemMaps.add(jsonObjectToMap(it)) }
+                        }
+                    }
+                }
+            }
+        }
+        return itemMaps.mapNotNull { devMap ->
+            val name = extractScalarString(
+                devMap,
+                "name",
+                "hostName",
+                "hostname",
+                "deviceName",
+                "label"
+            )
+            val ip = extractScalarString(
+                devMap,
+                "ip",
+                "ipAddress",
+                "ip_address",
+                "ipv4"
+            )
+            val mac = extractScalarString(
+                devMap,
+                "mac",
+                "macAddress",
+                "mac_address",
+                "physAddress"
+            )
+            val iface = extractScalarString(
+                devMap,
+                "interface",
+                "interfaceType",
+                "layer2Interface",
+                "type",
+                "connectionType"
+            )
+            val active = extractBoolean(devMap, true, "active", "online", "isOnline")
+            if (name.isBlank() && ip.isBlank() && mac.isBlank()) null
+            else GenieAcsConnectedDevice(
+                name = name,
+                ip = ip,
+                mac = mac,
+                interfaceType = iface,
+                active = active
+            )
+        }
     }
 
     private fun parseGenieAcsSnapshot(doc: DocumentSnapshot?): GenieAcsDevicesSnapshot {

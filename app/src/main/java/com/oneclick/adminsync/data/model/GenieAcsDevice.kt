@@ -2,6 +2,30 @@ package com.oneclick.adminsync.data.model
 
 import java.util.Locale
 
+data class GenieAcsConnectedDevice(
+    val name: String = "",
+    val ip: String = "",
+    val mac: String = "",
+    val interfaceType: String = "",
+    val active: Boolean = true
+) {
+    val displayName: String
+        get() = name.trim().takeIf {
+            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it != "--"
+        } ?: "Connected Device"
+
+    val displayIp: String
+        get() = ip.trim().takeIf {
+            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it != "--"
+        } ?: "N/A"
+
+    val normalizedMac: String
+        get() = OltOnuItem.normalizeMacAddress(mac)
+
+    val hasValidMac: Boolean
+        get() = !normalizedMac.equals("N/A", ignoreCase = true)
+}
+
 data class GenieAcsDevice(
     val deviceId: String = "",
     val serialNumber: String = "",
@@ -14,8 +38,13 @@ data class GenieAcsDevice(
     val wanIp: String = "",
     val mac: String = "",
     val customerName: String = "",
-    val lastInform: String = ""
+    val lastInform: String = "",
+    val connectedDevices: List<GenieAcsConnectedDevice> = emptyList(),
+    val connectedCount: Int = 0
 ) {
+    val resolvedConnectedCount: Int
+        get() = maxOf(connectedDevices.size, connectedCount)
+
     val displaySerial: String
         get() = serialNumber.trim().ifBlank { deviceId.trim() }.ifBlank { "Unknown" }
 

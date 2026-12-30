@@ -1,5 +1,6 @@
 package com.oneclick.adminsync.ui.dashboard
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -26,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.oneclick.adminsync.data.model.GenieAcsConnectedDevice
 import com.oneclick.adminsync.data.model.GenieAcsDevice
 import com.oneclick.adminsync.data.model.GenieAcsDevicesSnapshot
 import com.oneclick.adminsync.data.model.OltOnuItem
@@ -76,7 +78,12 @@ fun LazyListScope.genieAcsAutoConfigItems(
                 dev.normalizedMac.lowercase(Locale.ROOT).contains(q) ||
                 dev.customerName.lowercase(Locale.ROOT).contains(q) ||
                 (matchedCust?.name?.lowercase(Locale.ROOT)?.contains(q) == true) ||
-                (matchedCust?.userId?.lowercase(Locale.ROOT)?.contains(q) == true)
+                (matchedCust?.userId?.lowercase(Locale.ROOT)?.contains(q) == true) ||
+                dev.connectedDevices.any { c ->
+                    c.displayName.lowercase(Locale.ROOT).contains(q) ||
+                        c.displayIp.lowercase(Locale.ROOT).contains(q) ||
+                        c.normalizedMac.lowercase(Locale.ROOT).contains(q)
+                }
         }
         matchesFilter && matchesQuery
     }
@@ -580,6 +587,203 @@ private fun GenieAcsDeviceCard(
                     if (device.lastInform.isNotBlank()) {
                         GenieInfoLine("Last Inform", device.lastInform)
                     }
+                }
+            }
+
+            // Connected LAN / Wi-Fi Clients Count & Expandable List
+            GenieConnectedDevicesPanel(
+                device = device,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun GenieConnectedDevicesPanel(
+    device: GenieAcsDevice,
+    modifier: Modifier = Modifier
+) {
+    var expanded by remember(device.uniqueKey) { mutableStateOf(false) }
+    val count = device.resolvedConnectedCount
+    val canExpand = device.connectedDevices.isNotEmpty()
+    val accentColor = if (count > 0) GenieAccentIndigo else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (count > 0) GenieAccentIndigo.copy(alpha = 0.07f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+        border = BorderStroke(
+            1.dp,
+            if (count > 0) GenieAccentIndigo.copy(alpha = 0.28f)
+            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                onClick = { if (canExpand) expanded = !expanded },
+                enabled = canExpand,
+                color = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("genieacs_connected_devices_toggle_${device.uniqueKey}")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Devices,
+                        contentDescription = "Connected Devices",
+                        tint = accentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Connected Devices ($count)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = when {
+                                canExpand -> if (expanded) "Tap to hide phones & TVs" else "Tap to inspect names, IPs & MACs"
+                                count > 0 -> "Tap ⚡ Refresh Info in ⋮ menu to load client list"
+                                else -> "No active phones, TVs, or PCs reported"
+                            },
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = accentColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "$count",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (canExpand) {
+                        Icon(
+                            imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (expanded) "Collapse devices" else "Expand devices",
+                            tint = accentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = expanded && canExpand) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    device.connectedDevices.forEachIndexed { idx, client ->
+                        GenieConnectedDeviceRow(
+                            index = idx + 1,
+                            client = client
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GenieConnectedDeviceRow(
+    index: Int,
+    client: GenieAcsConnectedDevice
+) {
+    val nameLower = client.displayName.lowercase(Locale.ROOT)
+    val icon = when {
+        listOf("tv", "bravia", "samsung", "lg", "fire", "roku", "androidtv", "mi box", "smarttv").any { nameLower.contains(it) } ->
+            Icons.Default.Tv
+        listOf("iphone", "galaxy", "pixel", "redmi", "poco", "oneplus", "vivo", "oppo", "realme", "phone", "android").any { nameLower.contains(it) } ->
+            Icons.Default.PhoneAndroid
+        listOf("macbook", "laptop", "desktop", "pc", "windows", "thinkpad", "dell", "hp", "asus", "lenovo").any { nameLower.contains(it) } ->
+            Icons.Default.Laptop
+        else -> Icons.Default.DevicesOther
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = GenieAccentIndigo.copy(alpha = 0.1f),
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = client.displayName,
+                        tint = GenieAccentIndigo,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "$index. ${client.displayName}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "IP: ${client.displayIp} • MAC: ${client.normalizedMac}",
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (client.interfaceType.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = GenieCyan.copy(alpha = 0.12f)
+                ) {
+                    Text(
+                        text = client.interfaceType.take(12),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = GenieCyan,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
                 }
             }
         }
