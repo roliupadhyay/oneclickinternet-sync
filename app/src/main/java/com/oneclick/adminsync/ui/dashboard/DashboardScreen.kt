@@ -281,7 +281,7 @@ fun DashboardScreen(
                         oltOnuError = null
                     },
                     onFailure = { err ->
-                        oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus from Firestore."
+                        oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus_v2 from Firestore."
                     }
                 )
             }
@@ -792,7 +792,7 @@ fun DashboardScreen(
                     oltOnuError = null
                 },
                 onFailure = { err ->
-                    oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus from Firestore."
+                    oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus_v2 from Firestore."
                 }
             )
         }
@@ -1748,7 +1748,7 @@ fun DashboardScreen(
                     )
                     "olt_monitor" -> Triple(
                         "📡 Live OLT & Signal Monitor",
-                        "Firestore olt_onus • Zero IP Exposure",
+                        "Firestore olt_onus_v2 • Zero IP Exposure",
                         "olt_monitor_back_button"
                     )
                     else -> Triple("Home", null, "section_back_button")

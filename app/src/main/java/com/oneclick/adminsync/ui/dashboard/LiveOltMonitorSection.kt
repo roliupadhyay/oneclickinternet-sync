@@ -63,7 +63,7 @@ fun LazyListScope.liveOltMonitorItems(
     val allOnus = response?.data.orEmpty()
     val linkedCustomerByMac = registeredCustomers
         .filter { it.onuMac.isNotBlank() }
-        .associateBy { it.onuMac.trim().uppercase(Locale.ROOT) }
+        .associateBy { OltOnuItem.normalizeMacAddress(it.onuMac) }
 
     val extraPorts = allOnus
         .flatMap { listOf(it.olt.trim(), it.ponPort.trim()) }
@@ -72,7 +72,10 @@ fun LazyListScope.liveOltMonitorItems(
         }
         .distinct()
         .sorted()
-    val portChips = STANDARD_OLT_PON_FILTERS + extraPorts
+    val ponAndOtherChips = listOf("PON-1", "PON-2", "PON-3", "PON-4") +
+        extraPorts.filter { ep ->
+            listOf("PON-1", "PON-2", "PON-3", "PON-4").none { it.equals(ep, ignoreCase = true) }
+        }
 
     val filteredOnus = allOnus.filter { onu ->
         val matchesChip = when (selectedFilter) {
@@ -83,13 +86,16 @@ fun LazyListScope.liveOltMonitorItems(
         }
         val matchesPort = onu.matchesPortQuery(selectedOltPort)
         val q = searchQuery.trim().lowercase(Locale.ROOT)
-        val linkedCust = linkedCustomerByMac[onu.mac.trim().uppercase(Locale.ROOT)]
+        val linkedCust = linkedCustomerByMac[onu.normalizedMac]
         val matchesQuery = if (q.isBlank()) {
             true
         } else {
-            onu.description.lowercase(Locale.ROOT).contains(q) ||
-                onu.mac.lowercase(Locale.ROOT).contains(q) ||
+            onu.displayDescription.lowercase(Locale.ROOT).contains(q) ||
+                onu.matchesMacQuery(q) ||
                 onu.matchesPortQuery(q) ||
+                onu.onuId.lowercase(Locale.ROOT).contains(q) ||
+                onu.ponPort.lowercase(Locale.ROOT).contains(q) ||
+                onu.olt.lowercase(Locale.ROOT).contains(q) ||
                 onu.status.lowercase(Locale.ROOT).contains(q) ||
                 (linkedCust?.name?.lowercase(Locale.ROOT)?.contains(q) == true) ||
                 (linkedCust?.userId?.lowercase(Locale.ROOT)?.contains(q) == true)
@@ -137,9 +143,9 @@ fun LazyListScope.liveOltMonitorItems(
                     }
                     Text(
                         text = if (lastUpdatedText.isNotBlank()) {
-                            "Firestore olt_onus • Updated $lastUpdatedText"
+                            "Firestore olt_onus_v2 • Updated $lastUpdatedText"
                         } else {
-                            "Live Firestore olt_onus • Zero IP Exposure"
+                            "Live Firestore olt_onus_v2 • Zero IP Exposure"
                         },
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -195,7 +201,7 @@ fun LazyListScope.liveOltMonitorItems(
                 OltSummaryMetricCard(
                     title = "Total ONUs",
                     count = totalCount,
-                    subtitle = "Firestore olt_onus",
+                    subtitle = "Firestore olt_onus_v2",
                     accentColor = OltAccentCyan,
                     isSelected = selectedFilter == "All",
                     onClick = { onSelectFilter("All") },
@@ -255,7 +261,7 @@ fun LazyListScope.liveOltMonitorItems(
                 onValueChange = onSearchQueryChange,
                 placeholder = {
                     Text(
-                        "Search Description, MAC, OLT-1/2, PON-1..4...",
+                        "Search MAC, description, onuId, or pon...",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -275,63 +281,61 @@ fun LazyListScope.liveOltMonitorItems(
                 singleLine = true
             )
 
-            // Status Filter Chips: All, Online, Offline, Low Signal
-            Row(
+            // Primary Status Filter Tabs: All (N), Online (N), Offline (N) — always visible
+            val statusTabs = listOf(
+                Triple("All", "All (${allOnus.size})", "olt_filter_all"),
+                Triple("Online", "Online (${response?.onlineCount ?: 0})", "olt_filter_online"),
+                Triple("Offline", "Offline (${response?.offlineCount ?: 0})", "olt_filter_offline")
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag("olt_status_tabs")
             ) {
-                val filterOptions = listOf(
-                    Triple("All", "All (${allOnus.size})", "olt_filter_all"),
-                    Triple("Online", "Online (${response?.onlineCount ?: 0})", "olt_filter_online"),
-                    Triple("Offline", "Offline (${response?.offlineCount ?: 0})", "olt_filter_offline"),
-                    Triple("Low Signal", "Low Signal (${response?.lowSignalCount ?: 0})", "olt_filter_low_signal")
-                )
-                filterOptions.forEach { (key, label, tag) ->
-                    val selected = selectedFilter == key
-                    FilterChip(
-                        selected = selected,
-                        onClick = { onSelectFilter(key) },
-                        label = {
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
-                        },
-                        leadingIcon = if (selected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    statusTabs.forEach { (key, label, tag) ->
+                        val selected = selectedFilter == key
+                        val accent = when (key) {
+                            "Online" -> OltOnlineGreen
+                            "Offline" -> OltOfflineRed
+                            else -> OltAccentCyan
+                        }
+                        Surface(
+                            onClick = { onSelectFilter(key) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) accent else Color.Transparent,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag(tag)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        } else null,
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = when (key) {
-                                "Online" -> OltOnlineGreen.copy(alpha = 0.16f)
-                                "Offline" -> OltOfflineRed.copy(alpha = 0.16f)
-                                "Low Signal" -> OltLowSignalAmber.copy(alpha = 0.18f)
-                                else -> MaterialTheme.colorScheme.primaryContainer
-                            },
-                            selectedLabelColor = when (key) {
-                                "Online" -> OltOnlineGreen
-                                "Offline" -> OltOfflineRed
-                                "Low Signal" -> OltLowSignalAmber
-                                else -> MaterialTheme.colorScheme.onPrimaryContainer
-                            }
-                        ),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag(tag)
-                    )
+                        }
+                    }
                 }
             }
 
-            // OLT / PON Port Filter Pills (All, OLT-1, OLT-2, PON-1 .. PON-4)
+            // Secondary Filter Chips: OLT-1, OLT-2, Low Signal, PON-1..PON-4
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -339,20 +343,80 @@ fun LazyListScope.liveOltMonitorItems(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "OLT/PON:",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                val olt1Active = selectedOltPort.equals("OLT-1", ignoreCase = true)
+                FilterChip(
+                    selected = olt1Active,
+                    onClick = { onSelectOltPort(if (olt1Active) "All" else "OLT-1") },
+                    label = {
+                        Text(
+                            text = "OLT-1 (${response?.olt1Count ?: 0})",
+                            fontSize = 11.5.sp,
+                            fontWeight = if (olt1Active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_port_chip_olt-1")
                 )
-                portChips.forEach { port ->
+                val olt2Active = selectedOltPort.equals("OLT-2", ignoreCase = true)
+                FilterChip(
+                    selected = olt2Active,
+                    onClick = { onSelectOltPort(if (olt2Active) "All" else "OLT-2") },
+                    label = {
+                        Text(
+                            text = "OLT-2 (${response?.olt2Count ?: 0})",
+                            fontSize = 11.5.sp,
+                            fontWeight = if (olt2Active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_port_chip_olt-2")
+                )
+                val lowSigSelected = selectedFilter == "Low Signal"
+                FilterChip(
+                    selected = lowSigSelected,
+                    onClick = {
+                        onSelectFilter(if (lowSigSelected) "All" else "Low Signal")
+                    },
+                    label = {
+                        Text(
+                            text = "Low Signal (${response?.lowSignalCount ?: 0})",
+                            fontSize = 11.5.sp,
+                            fontWeight = if (lowSigSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = OltLowSignalAmber.copy(alpha = 0.18f),
+                        selectedLabelColor = OltLowSignalAmber
+                    ),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_filter_low_signal")
+                )
+                val allPortsActive = selectedOltPort.equals("All", ignoreCase = true)
+                FilterChip(
+                    selected = allPortsActive,
+                    onClick = { onSelectOltPort("All") },
+                    label = {
+                        Text(
+                            text = "All Ports",
+                            fontSize = 11.5.sp,
+                            fontWeight = if (allPortsActive) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_port_chip_all")
+                )
+                ponAndOtherChips.forEach { port ->
                     val active = selectedOltPort.equals(port, ignoreCase = true)
                     FilterChip(
                         selected = active,
-                        onClick = { onSelectOltPort(port) },
+                        onClick = { onSelectOltPort(if (active) "All" else port) },
                         label = {
                             Text(
-                                text = if (port == "All") "All Ports" else port,
+                                text = port,
                                 fontSize = 11.5.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
                             )
@@ -391,7 +455,7 @@ fun LazyListScope.liveOltMonitorItems(
                             tint = MaterialTheme.colorScheme.error
                         )
                         Text(
-                            text = "Unable to sync olt_onus from Firestore",
+                            text = "Unable to sync olt_onus_v2 from Firestore",
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.5.sp,
                             color = MaterialTheme.colorScheme.onErrorContainer
@@ -434,7 +498,7 @@ fun LazyListScope.liveOltMonitorItems(
                 ) {
                     CircularProgressIndicator()
                     Text(
-                        text = "Syncing live ONU telemetry from Firestore olt_onus...",
+                        text = "Syncing live ONU telemetry from Firestore olt_onus_v2...",
                         fontSize = 12.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -462,12 +526,12 @@ fun LazyListScope.liveOltMonitorItems(
                         modifier = Modifier.size(32.dp)
                     )
                     Text(
-                        text = if (allOnus.isEmpty()) "No ONUs in Firestore olt_onus yet" else "No matching ONUs",
+                        text = if (allOnus.isEmpty()) "No ONUs in Firestore olt_onus_v2 yet" else "No matching ONUs",
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "Try clearing search/filters or wait for live Firestore olt_onus sync updates.",
+                        text = "Try clearing search/filters or wait for live Firestore olt_onus_v2 sync updates.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -509,7 +573,7 @@ fun LazyListScope.liveOltMonitorItems(
             items = filteredOnus,
             key = { it.uniqueKey }
         ) { onu ->
-            val linkedCustomer = linkedCustomerByMac[onu.mac.trim().uppercase(Locale.ROOT)]
+            val linkedCustomer = linkedCustomerByMac[onu.normalizedMac]
             OltOnuCard(
                 onu = onu,
                 linkedCustomer = linkedCustomer,
@@ -614,83 +678,57 @@ private fun OltOnuCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top Row: OLT / PON / ONU ID + Status Pill + Rx Power Badge
+            // Top Row: OLT • PON • ONU ID + Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    val portSummary = listOf(onu.portLabel, onu.onuId.takeIf { it.isNotBlank() }?.let { "ONU $it" })
-                        .filterNotNull()
-                        .filter { it.isNotBlank() }
-                        .joinToString(" • ")
-                        .ifBlank { "ONU" }
-                    Surface(
-                        color = OltAccentCyan.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text(
-                            text = portSummary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = OltAccentCyan,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    Surface(
-                        color = statusColor.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(999.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(statusColor)
-                            )
-                            Text(
-                                text = onu.status.ifBlank { if (onu.isOnline) "Online" else "Offline" },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = statusColor
-                            )
-                        }
-                    }
-                }
-
-                // Rx Power Pill
-                val rxColor = when {
-                    onu.isLowSignal -> OltOfflineRed
-                    onu.rxPowerDbm != null -> OltOnlineGreen
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                val oltLabel = onu.olt.ifBlank { "N/A" }
+                val ponLabel = onu.ponPort.ifBlank { "N/A" }
+                val onuLabel = onu.onuId.ifBlank { "N/A" }
                 Surface(
-                    color = rxColor.copy(alpha = 0.12f),
+                    color = OltAccentCyan.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(8.dp),
-                    border = if (onu.isLowSignal) BorderStroke(1.dp, OltOfflineRed.copy(alpha = 0.45f)) else null
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Text(
-                        text = if (onu.isLowSignal) "⚠ ${onu.displayRxPower}" else "Rx: ${onu.displayRxPower}",
+                        text = "$oltLabel • $ponLabel • $onuLabel",
                         fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = rxColor,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = OltAccentCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(statusColor)
+                        )
+                        Text(
+                            text = if (onu.isOnline) "Online" else onu.status.ifBlank { "Offline" },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = statusColor
+                        )
+                    }
+                }
             }
 
-            // Description & MAC details
+            // Description & Normalized Uppercase MAC Address
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -703,7 +741,7 @@ private fun OltOnuCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = onu.description.ifBlank { "N/A" },
+                        text = onu.displayDescription,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = if (onu.isUnassignedDescription) OltLowSignalAmber else MaterialTheme.colorScheme.onSurface,
@@ -722,12 +760,96 @@ private fun OltOnuCard(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = "MAC: ${onu.mac.ifBlank { "Unknown" }}",
+                        text = "MAC: ${onu.normalizedMac}",
                         fontSize = 12.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            // Optical Power (Rx / Tx dBm) & Last Seen / UpdatedAt Row
+            val rxColor = when {
+                !onu.isRxAvailable -> MaterialTheme.colorScheme.onSurfaceVariant
+                onu.isLowSignal -> OltOfflineRed
+                else -> OltOnlineGreen
+            }
+            val txColor = when {
+                !onu.isTxAvailable -> MaterialTheme.colorScheme.onSurfaceVariant
+                else -> OltAccentCyan
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Rx:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = if (onu.isLowSignal) "⚠ ${onu.displayRxPower}" else onu.displayRxPower,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = rxColor
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Tx:",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = onu.displayTxPower,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = txColor
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = "Last seen",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "Last Seen / Updated: ${onu.displayLastSeen}",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -767,11 +889,12 @@ private fun OltOnuCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
+                val hasValidMac = !onu.normalizedMac.equals("N/A", ignoreCase = true)
                 val emphasize = onu.isUnassignedDescription && linkedCustomer == null
                 if (emphasize) {
                     Button(
                         onClick = onLinkCustomerClick,
-                        enabled = onu.mac.isNotBlank(),
+                        enabled = hasValidMac,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier
@@ -785,7 +908,7 @@ private fun OltOnuCard(
                 } else {
                     OutlinedButton(
                         onClick = onLinkCustomerClick,
-                        enabled = onu.mac.isNotBlank(),
+                        enabled = hasValidMac,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .defaultMinSize(minHeight = 48.dp)
@@ -818,7 +941,7 @@ fun LinkCustomerMacDialog(
     var selectedCustomer by remember {
         mutableStateOf(
             registeredCustomers.firstOrNull {
-                it.onuMac.equals(onu.mac, ignoreCase = true)
+                OltOnuItem.normalizeMacAddress(it.onuMac).equals(onu.normalizedMac, ignoreCase = true)
             }
         )
     }
@@ -870,7 +993,7 @@ fun LinkCustomerMacDialog(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = listOf(onu.portLabel.ifBlank { "OLT" }, "ONU ${onu.onuId}", onu.mac)
+                            text = listOf(onu.portLabel.ifBlank { "OLT" }, "ONU ${onu.onuId}", onu.normalizedMac)
                                 .filter { it.isNotBlank() }
                                 .joinToString(" • "),
                             fontSize = 11.5.sp,
@@ -1035,7 +1158,7 @@ fun LinkCustomerMacDialog(
                     }
                     Button(
                         onClick = { selectedCustomer?.let(onConfirmLink) },
-                        enabled = !isSaving && selectedCustomer != null && onu.mac.isNotBlank(),
+                        enabled = !isSaving && selectedCustomer != null && !onu.normalizedMac.equals("N/A", ignoreCase = true),
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1.4f)

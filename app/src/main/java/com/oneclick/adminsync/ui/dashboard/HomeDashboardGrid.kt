@@ -360,7 +360,7 @@ fun CompactHomeDashboardContent(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Firestore olt_onus • Rx Signal & Customer Link",
+                            text = "Firestore olt_onus_v2 • Rx/Tx Signal & Customer Link",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = oltAccent,

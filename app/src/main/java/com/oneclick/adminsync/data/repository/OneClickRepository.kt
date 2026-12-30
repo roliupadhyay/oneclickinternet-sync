@@ -5178,9 +5178,9 @@ class OneClickRepository(context: Context) {
         val olt = extractScalarString(data, "olt", "oltName", "oltId", "oltPort", "olt_port")
         val ponPort = extractScalarString(
             data,
+            "pon",
             "ponPort",
             "pon_port",
-            "pon",
             "port",
             "ponId",
             "pon_id",
@@ -5189,24 +5189,42 @@ class OneClickRepository(context: Context) {
         )
         val onuId = extractScalarString(data, "onuId", "onu_id", "onu", "ontId", "ont_id")
         val status = extractScalarString(data, "status", "onuStatus", "onu_status", "ponStatus", "state")
-        val mac = extractScalarString(data, "mac", "onuMac", "onu_mac", "macAddress", "mac_address")
+        val rawMac = extractScalarString(data, "mac", "onuMac", "onu_mac", "macAddress", "mac_address")
+        val mac = OltOnuItem.normalizeMacAddress(rawMac)
         val description = extractScalarString(data, "description", "desc", "customerName", "name", "label")
-            .ifBlank { "N/A" }
+            .let { if (it.isBlank() || it.equals("null", ignoreCase = true) || it == "--") "N/A" else it }
 
         val rxRawField = data["rxPower"] ?: data["rx_power"] ?: data["rxDbm"] ?: data["opticalRx"]
         val rxRawStr = when (rxRawField) {
-            null -> ""
+            null -> "N/A"
             is Number -> String.format(Locale.US, "%.2f", rxRawField.toDouble())
                 .trimEnd('0')
                 .trimEnd('.')
             else -> rxRawField.toString().trim().let {
-                if (it.equals("null", ignoreCase = true)) "" else it
+                if (it.isBlank() || it.equals("null", ignoreCase = true) || it == "--") "N/A" else it
             }
         }
         val rxNumeric = when (rxRawField) {
             is Number -> rxRawField.toDouble().takeIf { it.isFinite() }
             else -> Regex("-?\\d+(?:\\.\\d+)?").find(rxRawStr)?.value?.toDoubleOrNull()
         }
+        val txRawField = data["txPower"] ?: data["tx_power"] ?: data["txDbm"] ?: data["opticalTx"]
+        val txRawStr = when (txRawField) {
+            null -> "N/A"
+            is Number -> String.format(Locale.US, "%.2f", txRawField.toDouble())
+                .trimEnd('0')
+                .trimEnd('.')
+            else -> txRawField.toString().trim().let {
+                if (it.isBlank() || it.equals("null", ignoreCase = true) || it == "--") "N/A" else it
+            }
+        }
+        val txNumeric = when (txRawField) {
+            is Number -> txRawField.toDouble().takeIf { it.isFinite() }
+            else -> Regex("-?\\d+(?:\\.\\d+)?").find(txRawStr)?.value?.toDoubleOrNull()
+        }
+        val lastSeenStr = formatRawTimestampField(
+            data["lastSeen"] ?: data["last_seen"] ?: data["lastOnlineAt"] ?: data["lastSeenAt"]
+        )
         val updatedAtStr = formatRawTimestampField(
             data["updatedAt"] ?: data["lastUpdated"] ?: data["powerUpdatedAt"] ?: data["timestamp"] ?: data["syncedAt"]
         )
@@ -5221,6 +5239,9 @@ class OneClickRepository(context: Context) {
             description = description,
             rxPowerRaw = rxRawStr,
             rxPowerDbm = rxNumeric,
+            txPowerRaw = txRawStr,
+            txPowerDbm = txNumeric,
+            lastSeen = lastSeenStr,
             updatedAt = updatedAtStr
         )
     }
@@ -5245,11 +5266,12 @@ class OneClickRepository(context: Context) {
     }
 
     /**
-     * Real-time listener reading ALL documents directly from Firestore `(default)` DB collection
-     * `olt_onus` with zero `.limit()` cap and zero OLT or VPS IP exposure.
+     * Real-time listener reading strictly from Firestore `(default)` DB collection
+     * `olt_onus_v2` with limit `1000L` and zero OLT or VPS IP exposure.
      */
     fun observeOltOnus(): Flow<Result<OltOnuResponse>> = callbackFlow {
-        val registration = db.collection("olt_onus")
+        val registration = db.collection("olt_onus_v2")
+            .limit(1000L)
             .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
                 if (error != null) {
                     Log.w("OneClickRepo", "observeOltOnus error: ${error.message}")
@@ -5264,12 +5286,13 @@ class OneClickRepository(context: Context) {
     }
 
     /**
-     * Manual refresh fetching ALL `olt_onus` documents directly from Firestore `(default)` DB
-     * with no `.limit()` cap.
+     * Manual refresh fetching strictly from Firestore `(default)` DB collection
+     * `olt_onus_v2` with limit `1000L`.
      */
     suspend fun fetchOltOnusFromFirestore(): Result<OltOnuResponse> = withContext(Dispatchers.IO) {
         try {
-            val snap = db.collection("olt_onus")
+            val snap = db.collection("olt_onus_v2")
+                .limit(1000L)
                 .get()
                 .await()
             Result.success(buildOltOnuResponse(snap.documents))
@@ -5291,9 +5314,9 @@ class OneClickRepository(context: Context) {
         onu: OltOnuItem? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
-            val cleanMac = mac.trim()
-            if (cleanMac.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("ONU MAC address is empty."))
+            val cleanMac = OltOnuItem.normalizeMacAddress(mac)
+            if (cleanMac.isBlank() || cleanMac.equals("N/A", ignoreCase = true)) {
+                return@withContext Result.failure(IllegalArgumentException("ONU MAC address is empty or invalid."))
             }
             val docId = customer.id.trim().ifBlank { customer.userId.trim() }
             if (docId.isBlank()) {

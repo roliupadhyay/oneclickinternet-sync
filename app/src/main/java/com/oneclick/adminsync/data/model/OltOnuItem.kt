@@ -10,8 +10,11 @@ data class OltOnuItem(
     val status: String = "",
     val mac: String = "",
     val description: String = "N/A",
-    val rxPowerRaw: String = "",
+    val rxPowerRaw: String = "N/A",
     val rxPowerDbm: Double? = null,
+    val txPowerRaw: String = "N/A",
+    val txPowerDbm: Double? = null,
+    val lastSeen: String = "",
     val updatedAt: String = ""
 ) {
     /**
@@ -32,20 +35,36 @@ data class OltOnuItem(
     val isLowSignal: Boolean
         get() = rxPowerDbm != null && rxPowerDbm < -25.0
 
+    val normalizedMac: String
+        get() = normalizeMacAddress(mac)
+
+    val displayDescription: String
+        get() = description.trim().let {
+            if (it.isBlank() || it.equals("null", ignoreCase = true) || it == "--") "N/A" else it
+        }
+
     val isUnassignedDescription: Boolean
-        get() = description.isBlank() ||
-            description.equals("N/A", ignoreCase = true) ||
-            description.equals("NA", ignoreCase = true) ||
-            description.equals("null", ignoreCase = true) ||
-            description == "--"
+        get() {
+            val d = displayDescription
+            return d.equals("N/A", ignoreCase = true) || d.equals("NA", ignoreCase = true)
+        }
 
     val displayRxPower: String
-        get() {
-            val trimmed = rxPowerRaw.trim()
-            if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) return "N/A"
-            if (trimmed.equals("N/A", ignoreCase = true) || trimmed == "--") return trimmed
-            return if (trimmed.contains("dbm", ignoreCase = true)) trimmed else "$trimmed dBm"
-        }
+        get() = formatOpticalPower(rxPowerRaw)
+
+    val displayTxPower: String
+        get() = formatOpticalPower(txPowerRaw)
+
+    val isRxAvailable: Boolean
+        get() = !displayRxPower.equals("N/A", ignoreCase = true)
+
+    val isTxAvailable: Boolean
+        get() = !displayTxPower.equals("N/A", ignoreCase = true)
+
+    val displayLastSeen: String
+        get() = lastSeen.trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: updatedAt.trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: "N/A"
 
     val portLabel: String
         get() = listOf(olt.trim(), ponPort.trim())
@@ -63,13 +82,53 @@ data class OltOnuItem(
         }
     }
 
+    fun matchesMacQuery(query: String): Boolean {
+        val rawQ = query.trim().lowercase(Locale.ROOT)
+        if (rawQ.isBlank()) return false
+        val hexQ = rawQ.replace(":", "").replace("-", "").replace(".", "").replace(" ", "")
+        val normLower = normalizedMac.lowercase(Locale.ROOT)
+        val rawLower = mac.lowercase(Locale.ROOT)
+        val hexMac = normLower.replace(":", "")
+        return normLower.contains(rawQ) ||
+            rawLower.contains(rawQ) ||
+            (hexQ.length >= 2 && hexMac.contains(hexQ))
+    }
+
     val uniqueKey: String
         get() = id.ifBlank {
-            listOf(olt, ponPort, onuId, mac)
+            listOf(olt, ponPort, onuId, normalizedMac)
                 .filter { it.isNotBlank() }
                 .joinToString("_")
                 .ifBlank { hashCode().toString() }
         }
+
+    companion object {
+        fun normalizeMacAddress(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) return "N/A"
+            val hexOnly = trimmed.replace(Regex("[^0-9A-Fa-f]"), "").uppercase(Locale.ROOT)
+            return if (hexOnly.length == 12) {
+                hexOnly.chunked(2).joinToString(":")
+            } else {
+                trimmed.uppercase(Locale.ROOT)
+            }
+        }
+
+        private fun formatOpticalPower(raw: String): String {
+            val trimmed = raw.trim()
+            if (
+                trimmed.isBlank() ||
+                trimmed.equals("null", ignoreCase = true) ||
+                trimmed.equals("N/A", ignoreCase = true) ||
+                trimmed.equals("NA", ignoreCase = true) ||
+                trimmed == "--" ||
+                trimmed == "-"
+            ) {
+                return "N/A"
+            }
+            return if (trimmed.contains("dbm", ignoreCase = true)) trimmed else "$trimmed dBm"
+        }
+    }
 }
 
 data class OltOnuResponse(
@@ -88,4 +147,10 @@ data class OltOnuResponse(
 
     val lowSignalCount: Int
         get() = data.count { it.isLowSignal }
+
+    val olt1Count: Int
+        get() = data.count { it.matchesPortQuery("OLT-1") }
+
+    val olt2Count: Int
+        get() = data.count { it.matchesPortQuery("OLT-2") }
 }
