@@ -23,9 +23,12 @@ import com.oneclick.adminsync.data.model.OltDeviceStatus
 import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
+import com.oneclick.adminsync.data.model.OltOutageAlertsSnapshot
+import com.oneclick.adminsync.data.model.OltOutageItem
 import com.oneclick.adminsync.data.model.OltPortStatusItem
 import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.OltUnauthOnuItem
+import com.oneclick.adminsync.data.model.OltWeakSignalItem
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
@@ -5821,7 +5824,9 @@ class OneClickRepository(context: Context) {
 
         docs.forEach { doc ->
             val docId = doc.id.trim()
-            if (docId.equals("GENIEACS_DEVICES", ignoreCase = true)) {
+            if (docId.equals("GENIEACS_DEVICES", ignoreCase = true) ||
+                docId.equals("OUTAGE_ALERTS", ignoreCase = true)
+            ) {
                 return@forEach
             }
             val data = doc.data ?: return@forEach
@@ -6431,4 +6436,198 @@ class OneClickRepository(context: Context) {
 
     suspend fun refreshGenieAcsRouter(device: GenieAcsDevice): Result<String> =
         enqueueRouterCommand(action = "refresh_router", device = device)
+
+    private fun parseOutageItemMap(map: Map<String, Any?>): OltOutageItem? {
+        val olt = extractScalarString(map, "olt", "oltName", "device", "oltId")
+        val pon = extractScalarString(map, "pon", "ponPort", "pon_port", "port", "interface")
+        val offlineCount = extractDouble(map["offlineCount"] ?: map["offline_count"] ?: map["offline"] ?: map["count"]).toInt()
+        val totalCount = extractDouble(map["totalCount"] ?: map["total_count"] ?: map["total"]).toInt()
+        val reason = extractScalarString(map, "reason", "message", "summary", "alert")
+        val detectedAt = formatRawTimestampField(
+            map["detectedAt"] ?: map["detected_at"] ?: map["timestamp"] ?: map["updatedAt"] ?: map["lastSeen"]
+        )
+        val rawDesc = map["descriptions"] ?: map["customers"] ?: map["affectedDescriptions"] ?: map["affectedCustomers"] ?: map["customerNames"] ?: map["description"]
+        val descriptions = when (rawDesc) {
+            is List<*> -> rawDesc.mapNotNull { entry ->
+                when (entry) {
+                    is Map<*, *> -> {
+                        val m = entry.entries.filter { it.key != null }.associate { it.key.toString() to it.value }
+                        extractScalarString(m, "description", "customerName", "name", "label", "onuId")
+                            .takeIf { it.isNotBlank() }
+                    }
+                    else -> entry?.toString()?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                }
+            }.distinct()
+            is String -> rawDesc.split(",", "\n", "|").map { it.trim() }.filter { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            else -> emptyList()
+        }
+        if (olt.isBlank() && pon.isBlank() && offlineCount <= 0 && descriptions.isEmpty() && reason.isBlank()) return null
+        return OltOutageItem(
+            olt = olt.uppercase(Locale.ROOT).replace("_", "-"),
+            ponPort = pon.uppercase(Locale.ROOT),
+            offlineCount = offlineCount,
+            totalCount = totalCount,
+            descriptions = descriptions,
+            reason = reason,
+            detectedAt = detectedAt
+        )
+    }
+
+    private fun parseRxPowerDbm(raw: String): Double? {
+        val cleaned = raw.trim()
+        if (cleaned.isBlank() || cleaned.equals("N/A", ignoreCase = true) || cleaned.equals("null", ignoreCase = true) || cleaned == "--") {
+            return null
+        }
+        return Regex("-?\\d+(?:\\.\\d+)?")
+            .find(cleaned)
+            ?.value
+            ?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() }
+    }
+
+    private fun parseWeakSignalItemMap(map: Map<String, Any?>): OltWeakSignalItem? {
+        val olt = extractScalarString(map, "olt", "oltName", "oltId")
+        val pon = extractScalarString(map, "pon", "ponPort", "pon_port", "port")
+        val onuId = extractScalarString(map, "onuId", "onu_id", "onu", "id")
+        val mac = extractScalarString(map, "mac", "macAddress", "onuMac")
+        val description = extractScalarString(map, "description", "customerName", "label", "name", "desc").ifBlank { "N/A" }
+        val rxRaw = extractScalarString(map, "rxPower", "rx_power", "rx", "rxDbm").ifBlank { "N/A" }
+        val txRaw = extractScalarString(map, "txPower", "tx_power", "tx", "txDbm").ifBlank { "N/A" }
+        val status = extractScalarString(map, "status", "state")
+        val rxDbm = parseRxPowerDbm(rxRaw)
+        if (mac.isBlank() && onuId.isBlank() && description == "N/A" && rxRaw == "N/A") return null
+        return OltWeakSignalItem(
+            olt = olt.uppercase(Locale.ROOT).replace("_", "-"),
+            ponPort = pon.uppercase(Locale.ROOT),
+            onuId = onuId,
+            mac = mac,
+            description = description,
+            rxPowerRaw = rxRaw,
+            rxPowerDbm = rxDbm,
+            txPowerRaw = txRaw,
+            status = status
+        )
+    }
+
+    private fun parseJsonArrayMaps(raw: String): List<Map<String, Any?>> {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true) || trimmed == "[]") return emptyList()
+        return try {
+            val out = mutableListOf<Map<String, Any?>>()
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    out.add(jsonObjectToMap(obj))
+                }
+            } else if (trimmed.startsWith("{")) {
+                val root = JSONObject(trimmed)
+                val arr = root.optJSONArray("outages")
+                    ?: root.optJSONArray("weakSignals")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("data")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        out.add(jsonObjectToMap(obj))
+                    }
+                } else {
+                    out.add(jsonObjectToMap(root))
+                }
+            }
+            out
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Failed parsing OUTAGE_ALERTS JSON array: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun parseOutageAlertsSnapshot(doc: DocumentSnapshot?): OltOutageAlertsSnapshot {
+        val data = doc?.data ?: return OltOutageAlertsSnapshot()
+        val hasOutageRaw = data["hasOutage"] ?: data["has_outage"]
+        val hasOutageFlag = when (hasOutageRaw) {
+            is Boolean -> hasOutageRaw
+            is String -> hasOutageRaw.equals("true", ignoreCase = true)
+            else -> false
+        }
+        val weakCountRaw = extractDouble(data["weakCount"] ?: data["weak_count"]).toInt()
+        val updated = formatRawTimestampField(
+            data["updatedAt"] ?: data["lastUpdated"] ?: data["syncedAt"] ?: data["timestamp"]
+        )
+
+        val outages = mutableListOf<OltOutageItem>()
+        val outagesJson = (data["outagesJson"] ?: data["outages_json"])?.toString().orEmpty()
+        parseJsonArrayMaps(outagesJson).forEach { parseOutageItemMap(it)?.let(outages::add) }
+        if (outages.isEmpty()) {
+            val rawList = data["outages"]
+            if (rawList is List<*>) {
+                rawList.forEach { entry ->
+                    if (entry is Map<*, *>) {
+                        val map = entry.entries.filter { it.key != null }.associate { it.key.toString() to it.value }
+                        parseOutageItemMap(map)?.let(outages::add)
+                    }
+                }
+            }
+        }
+
+        val weakSignals = mutableListOf<OltWeakSignalItem>()
+        val weakJson = (data["weakSignalsJson"] ?: data["weak_signals_json"])?.toString().orEmpty()
+        parseJsonArrayMaps(weakJson).forEach { parseWeakSignalItemMap(it)?.let(weakSignals::add) }
+        if (weakSignals.isEmpty()) {
+            val rawList = data["weakSignals"] ?: data["weak_signals"]
+            if (rawList is List<*>) {
+                rawList.forEach { entry ->
+                    if (entry is Map<*, *>) {
+                        val map = entry.entries.filter { it.key != null }.associate { it.key.toString() to it.value }
+                        parseWeakSignalItemMap(map)?.let(weakSignals::add)
+                    }
+                }
+            }
+        }
+
+        val sortedWeak = weakSignals
+            .distinctBy { it.uniqueKey }
+            .sortedBy { it.rxPowerDbm ?: Double.POSITIVE_INFINITY }
+
+        return OltOutageAlertsSnapshot(
+            hasOutage = hasOutageFlag || outages.isNotEmpty(),
+            outages = outages,
+            weakSignals = sortedWeak,
+            weakCount = maxOf(weakCountRaw, sortedWeak.size),
+            lastUpdated = updated
+        )
+    }
+
+    /**
+     * Real-time listener for Firestore `olt_status_v2/OUTAGE_ALERTS`
+     * (`hasOutage`, `outagesJson`, `weakSignalsJson`, `weakCount`).
+     */
+    fun observeOutageAlerts(): Flow<Result<OltOutageAlertsSnapshot>> = callbackFlow {
+        val registration = db.collection("olt_status_v2")
+            .document("OUTAGE_ALERTS")
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    Log.w("OneClickRepo", "observeOutageAlerts error: ${error.message}")
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                trySend(Result.success(parseOutageAlertsSnapshot(snapshot)))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun fetchOutageAlerts(): Result<OltOutageAlertsSnapshot> = withContext(Dispatchers.IO) {
+        try {
+            val snap = db.collection("olt_status_v2")
+                .document("OUTAGE_ALERTS")
+                .get()
+                .await()
+            Result.success(parseOutageAlertsSnapshot(snap))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "fetchOutageAlerts failed", e)
+            Result.failure(e)
+        }
+    }
 }

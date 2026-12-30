@@ -23,9 +23,12 @@ import com.oneclick.adminsync.data.model.OltAlarmItem
 import com.oneclick.adminsync.data.model.OltDeviceStatus
 import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
+import com.oneclick.adminsync.data.model.OltOutageAlertsSnapshot
+import com.oneclick.adminsync.data.model.OltOutageItem
 import com.oneclick.adminsync.data.model.OltPortStatusItem
 import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.OltUnauthOnuItem
+import com.oneclick.adminsync.data.model.OltWeakSignalItem
 import java.util.Locale
 
 private val HealthGreen = Color(0xFF059669)
@@ -40,6 +43,7 @@ private val HealthCyan = Color(0xFF0284C7)
  */
 fun LazyListScope.oltHealthStatusItems(
     statusSnapshot: OltStatusSnapshot?,
+    outageSnapshot: OltOutageAlertsSnapshot? = null,
     allOnus: List<OltOnuItem>,
     isLoading: Boolean,
     isRefreshingOltCommand: Boolean,
@@ -67,6 +71,10 @@ fun LazyListScope.oltHealthStatusItems(
     val alarms = statusSnapshot?.alarms.orEmpty()
     val totalUplinks = devices.sumOf { it.uplinkPorts.size }
     val totalPons = devices.sumOf { it.ponPorts.size }
+    val hasOutage = outageSnapshot?.hasOutage == true
+    val outages = outageSnapshot?.outages.orEmpty()
+    val weakSignals = outageSnapshot?.weakSignals.orEmpty()
+    val weakCount = outageSnapshot?.resolvedWeakCount ?: 0
 
     // 1. Clean Header + Summary Strip + Primary Vertical Actions
     item(key = "olt_health_header") {
@@ -152,6 +160,18 @@ fun LazyListScope.oltHealthStatusItems(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HealthStatPill(
+                        label = "Cuts",
+                        value = if (hasOutage) "${maxOf(1, outages.size)}" else "0",
+                        accent = if (hasOutage) HealthRed else HealthGreen,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HealthStatPill(
+                        label = "Weak Rx",
+                        value = "$weakCount",
+                        accent = if (weakCount > 0) HealthAmber else HealthGreen,
+                        modifier = Modifier.weight(1f)
+                    )
+                    HealthStatPill(
                         label = "Loops",
                         value = "${loopAlerts.size}",
                         accent = if (loopAlerts.isNotEmpty()) HealthRed else HealthGreen,
@@ -161,18 +181,6 @@ fun LazyListScope.oltHealthStatusItems(
                         label = "Unauth",
                         value = "${unauthOnus.size}",
                         accent = if (unauthOnus.isNotEmpty()) HealthAmber else HealthGreen,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HealthStatPill(
-                        label = "Uplinks",
-                        value = "$totalUplinks",
-                        accent = HealthCyan,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HealthStatPill(
-                        label = "PONs",
-                        value = "$totalPons",
-                        accent = HealthGreen,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -231,6 +239,27 @@ fun LazyListScope.oltHealthStatusItems(
                     }
                 }
             }
+        }
+    }
+
+    // 1b. Red Mass Fiber Cut Alert Card (shown whenever olt_status_v2/OUTAGE_ALERTS hasOutage == true)
+    if (hasOutage) {
+        item(key = "olt_health_mass_outage") {
+            MassFiberCutAlertCard(
+                outages = outages,
+                lastUpdated = outageSnapshot?.lastUpdated.orEmpty()
+            )
+        }
+    }
+
+    // 1c. Weak Signal Watchlist Card List (olt_status_v2/OUTAGE_ALERTS weakSignalsJson / weakCount)
+    if (weakCount > 0 || weakSignals.isNotEmpty()) {
+        item(key = "olt_health_weak_signals") {
+            WeakSignalWatchlistCard(
+                weakCount = weakCount,
+                weakSignals = weakSignals,
+                lastUpdated = outageSnapshot?.lastUpdated.orEmpty()
+            )
         }
     }
 
@@ -983,3 +1012,372 @@ private fun HealthAlarmsCard(alarms: List<OltAlarmItem>) {
         }
     }
 }
+
+@Composable
+private fun MassFiberCutAlertCard(
+    outages: List<OltOutageItem>,
+    lastUpdated: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = HealthRed.copy(alpha = 0.11f),
+        border = BorderStroke(1.5.dp, HealthRed),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("olt_health_mass_outage_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(HealthRed.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = "Mass Fiber Cut Alert",
+                        tint = HealthRed,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "🚨 Mass Fiber Cut Alert",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = HealthRed,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            val affectedPons = maxOf(1, outages.size)
+                            append("$affectedPons PON area${if (affectedPons == 1) "" else "s"} affected")
+                            if (lastUpdated.isNotBlank()) {
+                                append(" • $lastUpdated")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (outages.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, HealthRed.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Mass outage alert is active in OUTAGE_ALERTS. Dispatch field team to check affected PON feeders.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                outages.forEach { outage ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, HealthRed.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("olt_health_outage_${outage.uniqueKey}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = outage.portLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = HealthRed.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(999.dp)
+                                ) {
+                                    Text(
+                                        text = if (outage.totalCount > 0) {
+                                            "${outage.offlineCount}/${outage.totalCount} Offline"
+                                        } else {
+                                            "${outage.offlineCount} Offline"
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = HealthRed,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+
+                            val meta = listOf(outage.reason, outage.detectedAt)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (outage.descriptions.isNotEmpty()) {
+                                HorizontalDivider(
+                                    color = HealthRed.copy(alpha = 0.2f),
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
+                                Text(
+                                    text = "Affected Customers (${outage.descriptions.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = HealthRed
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    val visible = outage.descriptions.take(12)
+                                    visible.forEach { desc ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(HealthRed)
+                                            )
+                                            Text(
+                                                text = desc,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                    val extraCount = outage.descriptions.size - visible.size
+                                    if (extraCount > 0) {
+                                        Text(
+                                            text = "+$extraCount more affected subscribers",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeakSignalWatchlistCard(
+    weakCount: Int,
+    weakSignals: List<OltWeakSignalItem>,
+    lastUpdated: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = HealthAmber.copy(alpha = 0.08f),
+        border = BorderStroke(1.2.dp, HealthAmber.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("olt_health_weak_signal_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(HealthAmber.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.TrendingDown,
+                        contentDescription = "Weak Signal Watchlist",
+                        tint = HealthAmber,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "📉 Weak Signal Watchlist ($weakCount)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = HealthAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (lastUpdated.isNotBlank()) {
+                            "Check weak Rx ONUs before drop • $lastUpdated"
+                        } else {
+                            "Inspect weak Rx power ONUs before disconnection."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (weakSignals.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, HealthAmber.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "$weakCount ONU${if (weakCount == 1) "" else "s"} reported with weak Rx signal power.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    weakSignals.forEach { item ->
+                        val accent = if (item.isCritical) HealthRed else HealthAmber
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.42f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("olt_health_weak_item_${item.uniqueKey}")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = item.displayDescription,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        color = accent.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Rx ${item.displayRxPower}",
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = accent,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                val portMeta = listOf(item.portSummary, item.status)
+                                    .filter { it.isNotBlank() }
+                                    .joinToString(" • ")
+                                if (portMeta.isNotBlank()) {
+                                    Text(
+                                        text = portMeta,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (item.hasValidMac) item.normalizedMac else "MAC: N/A",
+                                        fontSize = 11.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (!item.displayTxPower.equals("N/A", ignoreCase = true)) {
+                                        Text(
+                                            text = "Tx ${item.displayTxPower}",
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

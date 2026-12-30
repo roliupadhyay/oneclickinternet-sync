@@ -55,6 +55,7 @@ import com.oneclick.adminsync.data.model.GenieAcsDevicesSnapshot
 import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
+import com.oneclick.adminsync.data.model.OltOutageAlertsSnapshot
 import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
@@ -196,6 +197,7 @@ fun DashboardScreen(
     var availablePlans by remember { mutableStateOf<List<BroadbandPlanOption>>(BroadbandPlanCatalog.DEFAULT_PLANS) }
     var oltOnuResponse by remember { mutableStateOf<OltOnuResponse?>(null) }
     var oltStatusSnapshot by remember { mutableStateOf<OltStatusSnapshot?>(null) }
+    var outageAlertsSnapshot by remember { mutableStateOf<OltOutageAlertsSnapshot?>(null) }
     var isLoadingOltOnus by remember { mutableStateOf(false) }
     var isRefreshingOltCommand by remember { mutableStateOf(false) }
     var isAutoLinkingOlt by remember { mutableStateOf(false) }
@@ -327,8 +329,10 @@ fun DashboardScreen(
             scope.launch {
                 val res = repository.fetchOltOnusFromFirestore()
                 val statusRes = repository.fetchOltStatusFromFirestore()
+                val outageRes = repository.fetchOutageAlerts()
                 isLoadingOltOnus = false
                 statusRes.onSuccess { snap -> oltStatusSnapshot = snap }
+                outageRes.onSuccess { snap -> outageAlertsSnapshot = snap }
                 res.fold(
                     onSuccess = { data ->
                         oltOnuResponse = data
@@ -858,6 +862,14 @@ fun DashboardScreen(
         repository.observeOltStatus().collectLatest { res ->
             res.onSuccess { snap ->
                 oltStatusSnapshot = snap
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        repository.observeOutageAlerts().collectLatest { res ->
+            res.onSuccess { snap ->
+                outageAlertsSnapshot = snap
             }
         }
     }
@@ -2312,7 +2324,8 @@ fun DashboardScreen(
                         onOpenOltHealth = { activeSection = "olt_health" },
                         oltTotalCount = oltOnuResponse?.resolvedTotal ?: 0,
                         oltHealthAlertCount = (oltStatusSnapshot?.mergedLoopAlerts(oltOnuResponse?.data.orEmpty())?.size ?: 0) +
-                            (oltStatusSnapshot?.allUnauthOnus?.size ?: 0),
+                            (oltStatusSnapshot?.allUnauthOnus?.size ?: 0) +
+                            (if (outageAlertsSnapshot?.hasOutage == true) maxOf(1, outageAlertsSnapshot?.outages?.size ?: 1) else 0),
                         onOpenRequests = { activeSection = "requests" },
                         onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },
@@ -3211,6 +3224,7 @@ fun DashboardScreen(
             } else if (activeSection == "olt_health") {
                 oltHealthStatusItems(
                     statusSnapshot = oltStatusSnapshot,
+                    outageSnapshot = outageAlertsSnapshot,
                     allOnus = oltOnuResponse?.data.orEmpty(),
                     isLoading = isLoadingOltOnus,
                     isRefreshingOltCommand = isRefreshingOltCommand,

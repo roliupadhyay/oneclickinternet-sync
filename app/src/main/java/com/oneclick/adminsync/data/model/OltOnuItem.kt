@@ -377,3 +377,86 @@ data class OltStatusSnapshot(
         return combined.values.toList()
     }
 }
+
+/**
+ * Single affected PON / OLT mass outage entry parsed from `olt_status_v2/OUTAGE_ALERTS` (`outagesJson`).
+ */
+data class OltOutageItem(
+    val olt: String = "",
+    val ponPort: String = "",
+    val offlineCount: Int = 0,
+    val totalCount: Int = 0,
+    val descriptions: List<String> = emptyList(),
+    val reason: String = "",
+    val detectedAt: String = ""
+) {
+    val portLabel: String
+        get() = listOf(olt.trim(), ponPort.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+            .ifBlank { "Affected PON" }
+
+    val uniqueKey: String
+        get() = "${olt}_${ponPort}_${offlineCount}".lowercase(Locale.ROOT)
+}
+
+/**
+ * Single weak Rx signal ONU entry parsed from `olt_status_v2/OUTAGE_ALERTS` (`weakSignalsJson`).
+ */
+data class OltWeakSignalItem(
+    val olt: String = "",
+    val ponPort: String = "",
+    val onuId: String = "",
+    val mac: String = "",
+    val description: String = "N/A",
+    val rxPowerRaw: String = "N/A",
+    val rxPowerDbm: Double? = null,
+    val txPowerRaw: String = "N/A",
+    val status: String = ""
+) {
+    val normalizedMac: String
+        get() = OltOnuItem.normalizeMacAddress(mac)
+
+    val hasValidMac: Boolean
+        get() = !normalizedMac.equals("N/A", ignoreCase = true)
+
+    val displayDescription: String
+        get() = description.trim().let {
+            if (it.isBlank() || it.equals("null", ignoreCase = true) || it == "--") "N/A" else it
+        }
+
+    val displayRxPower: String
+        get() = OltOnuItem.formatOpticalPower(rxPowerRaw)
+
+    val displayTxPower: String
+        get() = OltOnuItem.formatOpticalPower(txPowerRaw)
+
+    val portSummary: String
+        get() = listOf(olt.trim(), ponPort.trim(), onuId.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+
+    val isCritical: Boolean
+        get() = rxPowerDbm != null && rxPowerDbm < -27.0
+
+    val uniqueKey: String
+        get() = listOf(olt, ponPort, onuId, normalizedMac)
+            .filter { it.isNotBlank() }
+            .joinToString("_")
+            .ifBlank { hashCode().toString() }
+}
+
+/**
+ * Real-time snapshot of Firestore document `olt_status_v2/OUTAGE_ALERTS`.
+ */
+data class OltOutageAlertsSnapshot(
+    val hasOutage: Boolean = false,
+    val outages: List<OltOutageItem> = emptyList(),
+    val weakSignals: List<OltWeakSignalItem> = emptyList(),
+    val weakCount: Int = 0,
+    val lastUpdated: String = ""
+) {
+    val resolvedWeakCount: Int
+        get() = maxOf(weakCount, weakSignals.size)
+}
+
