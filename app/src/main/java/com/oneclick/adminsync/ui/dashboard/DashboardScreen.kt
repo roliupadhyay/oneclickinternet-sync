@@ -49,8 +49,10 @@ import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerActivityItem
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
 import com.oneclick.adminsync.data.model.CustomerLogItem
+import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
+import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
@@ -190,7 +192,10 @@ fun DashboardScreen(
     var isCreatingCustomer by remember { mutableStateOf(false) }
     var availablePlans by remember { mutableStateOf<List<BroadbandPlanOption>>(BroadbandPlanCatalog.DEFAULT_PLANS) }
     var oltOnuResponse by remember { mutableStateOf<OltOnuResponse?>(null) }
+    var oltStatusSnapshot by remember { mutableStateOf<OltStatusSnapshot?>(null) }
     var isLoadingOltOnus by remember { mutableStateOf(false) }
+    var isRefreshingOltCommand by remember { mutableStateOf(false) }
+    var busyOltCommandKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var oltOnuError by remember { mutableStateOf<String?>(null) }
     var oltSearchQuery by remember { mutableStateOf("") }
     var oltSelectedFilter by remember { mutableStateOf("All") }
@@ -198,6 +203,9 @@ fun DashboardScreen(
     var linkMacTargetOnu by remember { mutableStateOf<OltOnuItem?>(null) }
     var isSavingOnuMac by remember { mutableStateOf(false) }
     var linkMacError by remember { mutableStateOf<String?>(null) }
+    var editDescTargetOnu by remember { mutableStateOf<OltOnuItem?>(null) }
+    var isSavingOnuDesc by remember { mutableStateOf(false) }
+    var editDescError by remember { mutableStateOf<String?>(null) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
@@ -274,7 +282,9 @@ fun DashboardScreen(
             oltOnuError = null
             scope.launch {
                 val res = repository.fetchOltOnusFromFirestore()
+                val statusRes = repository.fetchOltStatusFromFirestore()
                 isLoadingOltOnus = false
+                statusRes.onSuccess { snap -> oltStatusSnapshot = snap }
                 res.fold(
                     onSuccess = { data ->
                         oltOnuResponse = data
@@ -795,6 +805,14 @@ fun DashboardScreen(
                     oltOnuError = err.localizedMessage ?: "Failed to sync olt_onus_v2 from Firestore."
                 }
             )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        repository.observeOltStatus().collectLatest { res ->
+            res.onSuccess { snap ->
+                oltStatusSnapshot = snap
+            }
         }
     }
 
@@ -1747,8 +1765,8 @@ fun DashboardScreen(
                         "referrals_back_button"
                     )
                     "olt_monitor" -> Triple(
-                        "📡 Live OLT & Signal Monitor",
-                        "Firestore olt_onus_v2 • Zero IP Exposure",
+                        "📡 OLT Port, Loop & MAC Control Center",
+                        "olt_onus_v2 • olt_status_v2 • olt_commands",
                         "olt_monitor_back_button"
                     )
                     else -> Triple("Home", null, "section_back_button")
@@ -2741,7 +2759,10 @@ fun DashboardScreen(
                 val registeredCustomers = customerEntries.filter { it.collection == "customers" }
                 liveOltMonitorItems(
                     response = oltOnuResponse,
+                    statusSnapshot = oltStatusSnapshot,
                     isLoading = isLoadingOltOnus,
+                    isRefreshingOltCommand = isRefreshingOltCommand,
+                    busyCommandKeys = busyOltCommandKeys,
                     errorMessage = oltOnuError,
                     searchQuery = oltSearchQuery,
                     selectedFilter = oltSelectedFilter,
@@ -2751,6 +2772,151 @@ fun DashboardScreen(
                     onSelectFilter = { oltSelectedFilter = it },
                     onSelectOltPort = { oltSelectedPort = it },
                     onRefresh = { refreshOltOnus() },
+                    onRefreshOltNow = {
+                        if (!isRefreshingOltCommand) {
+                            isRefreshingOltCommand = true
+                            scope.launch {
+                                val res = repository.requestRefreshOlt()
+                                isRefreshingOltCommand = false
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "⚡ Sent refresh_olt command to olt_commands",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Refresh command failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onBlacklistLoopAlert = { alert ->
+                        val busyKey = "blacklist_${alert.normalizedMac}"
+                        if (alert.hasValidMac && busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.blacklistOnuMac(
+                                    mac = alert.normalizedMac,
+                                    olt = alert.olt,
+                                    ponPort = alert.ponPort,
+                                    onuId = alert.onuId,
+                                    reason = alert.reason.ifBlank { "Loop detected" }
+                                )
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "⛔ Blacklist command queued for ${alert.normalizedMac}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Blacklist failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onWhitelistMacClick = { onu ->
+                        val busyKey = "whitelist_${onu.uniqueKey}"
+                        if (busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.whitelistOnuMac(onu)
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "✅ Whitelist command queued for ${onu.normalizedMac}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Whitelist failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onBlacklistMacClick = { onu ->
+                        val busyKey = "blacklist_${onu.uniqueKey}"
+                        if (busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.blacklistOnuMac(
+                                    mac = onu.normalizedMac,
+                                    olt = onu.olt,
+                                    ponPort = onu.ponPort,
+                                    onuId = onu.onuId,
+                                    reason = if (onu.loopDetected) onu.loopReason.ifBlank { "Loop detected" } else "Manual admin blacklist"
+                                )
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "⛔ Blacklist command queued for ${onu.normalizedMac}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Blacklist failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onRebootOnuClick = { onu ->
+                        val busyKey = "reboot_${onu.uniqueKey}"
+                        if (busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.rebootOnu(onu)
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "🔄 Reboot ONU command queued for ${onu.onuId.ifBlank { onu.normalizedMac }}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Reboot failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onEditDescriptionClick = { onu ->
+                        editDescError = null
+                        editDescTargetOnu = onu
+                    },
                     onLinkCustomerClick = { onu ->
                         linkMacError = null
                         linkMacTargetOnu = onu
@@ -3566,6 +3732,43 @@ fun DashboardScreen(
                             },
                             onFailure = { err ->
                                 linkMacError = err.localizedMessage ?: "Failed to save onuMac in Firestore."
+                            }
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    editDescTargetOnu?.let { targetOnu ->
+        EditOnuDescriptionDialog(
+            onu = targetOnu,
+            isSaving = isSavingOnuDesc,
+            errorText = editDescError,
+            onDismiss = {
+                if (!isSavingOnuDesc) {
+                    editDescTargetOnu = null
+                    editDescError = null
+                }
+            },
+            onConfirmSave = { newDesc ->
+                if (!isSavingOnuDesc) {
+                    isSavingOnuDesc = true
+                    editDescError = null
+                    scope.launch {
+                        val res = repository.editOnuDescription(targetOnu, newDesc)
+                        isSavingOnuDesc = false
+                        res.fold(
+                            onSuccess = {
+                                editDescTargetOnu = null
+                                Toast.makeText(
+                                    context,
+                                    "✏️ Queued description update: \"$newDesc\"",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                editDescError = err.localizedMessage ?: "Failed to queue edit_description command."
                             }
                         )
                     }

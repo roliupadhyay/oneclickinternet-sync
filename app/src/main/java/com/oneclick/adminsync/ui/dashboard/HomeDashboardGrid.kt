@@ -352,7 +352,7 @@ fun CompactHomeDashboardContent(
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "📡 Live OLT & Signal Monitor",
+                            text = "📡 OLT Port, Loop & MAC Center",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -360,7 +360,7 @@ fun CompactHomeDashboardContent(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Firestore olt_onus_v2 • Rx/Tx Signal & Customer Link",
+                            text = "olt_onus_v2 • Ports, Loop Guard & MAC Control",
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = oltAccent,

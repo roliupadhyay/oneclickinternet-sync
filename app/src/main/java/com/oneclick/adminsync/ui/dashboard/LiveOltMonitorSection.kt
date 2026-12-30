@@ -26,8 +26,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.oneclick.adminsync.data.model.OltDeviceStatus
+import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
+import com.oneclick.adminsync.data.model.OltPortStatusItem
+import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import java.util.Locale
 
@@ -48,7 +52,10 @@ private val STANDARD_OLT_PON_FILTERS = listOf(
 
 fun LazyListScope.liveOltMonitorItems(
     response: OltOnuResponse?,
+    statusSnapshot: OltStatusSnapshot?,
     isLoading: Boolean,
+    isRefreshingOltCommand: Boolean,
+    busyCommandKeys: Set<String>,
     errorMessage: String?,
     searchQuery: String,
     selectedFilter: String,
@@ -58,9 +65,25 @@ fun LazyListScope.liveOltMonitorItems(
     onSelectFilter: (String) -> Unit,
     onSelectOltPort: (String) -> Unit,
     onRefresh: () -> Unit,
+    onRefreshOltNow: () -> Unit,
+    onBlacklistLoopAlert: (OltLoopAlert) -> Unit,
+    onWhitelistMacClick: (OltOnuItem) -> Unit,
+    onBlacklistMacClick: (OltOnuItem) -> Unit,
+    onRebootOnuClick: (OltOnuItem) -> Unit,
+    onEditDescriptionClick: (OltOnuItem) -> Unit,
     onLinkCustomerClick: (OltOnuItem) -> Unit
 ) {
     val allOnus = response?.data.orEmpty()
+    val loopAlerts = statusSnapshot?.mergedLoopAlerts(allOnus)
+        ?: allOnus.filter { it.loopDetected }.map { onu ->
+            OltLoopAlert(
+                mac = onu.normalizedMac,
+                olt = onu.olt,
+                ponPort = onu.ponPort,
+                onuId = onu.onuId,
+                reason = onu.loopReason.ifBlank { "Loop detected on ONU" }
+            )
+        }
     val linkedCustomerByMac = registeredCustomers
         .filter { it.onuMac.isNotBlank() }
         .associateBy { OltOnuItem.normalizeMacAddress(it.onuMac) }
@@ -103,9 +126,10 @@ fun LazyListScope.liveOltMonitorItems(
         matchesChip && matchesPort && matchesQuery
     }
 
-    // 1. Live Firestore Sync Header (Zero OLT/VPS IP exposure)
+    // 1. Control Center Header (Zero OLT/VPS IP exposure) + "⚡ Refresh OLT Now"
     item(key = "olt_live_header") {
-        val lastUpdatedText = response?.lastUpdated.orEmpty()
+        val lastUpdatedText = statusSnapshot?.lastUpdated?.takeIf { it.isNotBlank() }
+            ?: response?.lastUpdated.orEmpty()
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = OltAccentCyan.copy(alpha = 0.09f),
@@ -114,76 +138,133 @@ fun LazyListScope.liveOltMonitorItems(
                 .fillMaxWidth()
                 .testTag("olt_live_header_card")
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Router,
-                            contentDescription = "Live OLT & Signal Monitor",
-                            tint = OltAccentCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Router,
+                                contentDescription = "OLT Port, Loop & MAC Control Center",
+                                tint = OltAccentCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "OLT Port, Loop & MAC Control Center",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
-                            text = "Live OLT & Signal Monitor",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = if (lastUpdatedText.isNotBlank()) {
+                                "olt_onus_v2 • olt_status_v2 • Updated $lastUpdatedText"
+                            } else {
+                                "Live Firestore Control • Zero IP Exposure"
+                            },
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = if (lastUpdatedText.isNotBlank()) {
-                            "Firestore olt_onus_v2 • Updated $lastUpdatedText"
+                    Spacer(modifier = Modifier.width(6.dp))
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isLoading,
+                        modifier = Modifier.testTag("olt_refresh_button")
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
                         } else {
-                            "Live Firestore olt_onus_v2 • Zero IP Exposure"
-                        },
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Reload Firestore Data",
+                                tint = OltAccentCyan
+                            )
+                        }
+                    }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                FilledTonalButton(
-                    onClick = onRefresh,
-                    enabled = !isLoading,
+                Button(
+                    onClick = onRefreshOltNow,
+                    enabled = !isRefreshingOltCommand,
                     shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = OltAccentCyan,
+                        contentColor = Color.White
+                    ),
                     modifier = Modifier
+                        .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
-                        .testTag("olt_refresh_button")
+                        .testTag("olt_refresh_now_button")
                 ) {
-                    if (isLoading) {
+                    if (isRefreshingOltCommand) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sending refresh_olt command...",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh OLT Data",
+                            imageVector = Icons.Default.Bolt,
+                            contentDescription = null,
                             modifier = Modifier.size(18.dp)
                         )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "⚡ Refresh OLT Now",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isLoading) "Syncing" else "Refresh",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
         }
+    }
+
+    // 1b. Red Loop Detection Banner (shown whenever any looping MAC is detected)
+    if (loopAlerts.isNotEmpty()) {
+        item(key = "olt_loop_detection_banner") {
+            OltLoopDetectionBanner(
+                alerts = loopAlerts,
+                busyCommandKeys = busyCommandKeys,
+                onBlacklistAlert = onBlacklistLoopAlert
+            )
+        }
+    }
+
+    // 1c. Uplink & PON Port Status Card (olt_status_v2) for OLT-1 & OLT-2
+    item(key = "olt_port_status_card") {
+        OltPortStatusCard(
+            statusSnapshot = statusSnapshot,
+            onRefreshOltNow = onRefreshOltNow,
+            isRefreshingOltCommand = isRefreshingOltCommand
+        )
     }
 
     // 2. Top Summary Cards (2x2 Grid: Total ONUs, Online Green, Offline Red, Low Signal Alerts)
@@ -577,8 +658,384 @@ fun LazyListScope.liveOltMonitorItems(
             OltOnuCard(
                 onu = onu,
                 linkedCustomer = linkedCustomer,
+                busyCommandKeys = busyCommandKeys,
+                onWhitelistMacClick = { onWhitelistMacClick(onu) },
+                onBlacklistMacClick = { onBlacklistMacClick(onu) },
+                onRebootOnuClick = { onRebootOnuClick(onu) },
+                onEditDescriptionClick = { onEditDescriptionClick(onu) },
                 onLinkCustomerClick = { onLinkCustomerClick(onu) }
             )
+        }
+    }
+}
+
+@Composable
+private fun OltLoopDetectionBanner(
+    alerts: List<OltLoopAlert>,
+    busyCommandKeys: Set<String>,
+    onBlacklistAlert: (OltLoopAlert) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = OltOfflineRed.copy(alpha = 0.12f),
+        border = BorderStroke(1.5.dp, OltOfflineRed),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("olt_loop_detection_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = OltOfflineRed,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = "Loop Alert",
+                        tint = Color.White,
+                        modifier = Modifier
+                            .padding(6.dp)
+                            .size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LOOP DETECTED (${alerts.size})",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = OltOfflineRed
+                    )
+                    Text(
+                        text = "Immediate action recommended to protect PON traffic",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            alerts.forEach { alert ->
+                val busyKey = "blacklist_${alert.normalizedMac}"
+                val isBusy = busyKey in busyCommandKeys
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, OltOfflineRed.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = if (alert.hasValidMac) alert.normalizedMac else "Loop Alert",
+                                fontSize = 12.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = OltOfflineRed,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val detailLine = listOf(alert.portSummary, alert.reason)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • ")
+                            if (detailLine.isNotBlank()) {
+                                Text(
+                                    text = detailLine,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = { onBlacklistAlert(alert) },
+                            enabled = alert.hasValidMac && !isBusy,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = OltOfflineRed,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("olt_loop_blacklist_${alert.uniqueKey}")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Block,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Blacklist MAC",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OltPortStatusCard(
+    statusSnapshot: OltStatusSnapshot?,
+    onRefreshOltNow: () -> Unit,
+    isRefreshingOltCommand: Boolean
+) {
+    val devices = statusSnapshot?.devices.orEmpty()
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("olt_port_status_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SettingsEthernet,
+                        contentDescription = "Uplink and PON Ports",
+                        tint = OltAccentCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Uplink & PON Port Status",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Text(
+                    text = "olt_status_v2",
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OltAccentCyan
+                )
+            }
+
+            if (devices.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Waiting for live OLT-1 & OLT-2 uplink / PON telemetry in olt_status_v2.",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(
+                            onClick = onRefreshOltNow,
+                            enabled = !isRefreshingOltCommand,
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Send refresh_olt command",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else {
+                devices.forEachIndexed { idx, device ->
+                    OltDeviceStatusBlock(device = device)
+                    if (idx < devices.lastIndex) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OltDeviceStatusBlock(device: OltDeviceStatus) {
+    val deviceColor = if (device.isOnline) OltOnlineGreen else OltOfflineRed
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(deviceColor)
+                )
+                Text(
+                    text = device.displayName,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (device.loopDetected) {
+                    Surface(
+                        color = OltOfflineRed.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "LOOP",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = OltOfflineRed,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Text(
+                text = device.overallStatus.ifBlank { if (device.isOnline) "ONLINE" else "CHECK" }
+                    .uppercase(Locale.ROOT),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = deviceColor
+            )
+        }
+
+        if (device.uplinkPorts.isNotEmpty()) {
+            Text(
+                text = "Uplink Ports",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            PortStatusChipRow(ports = device.uplinkPorts)
+        }
+
+        if (device.ponPorts.isNotEmpty()) {
+            Text(
+                text = "PON Ports",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            PortStatusChipRow(ports = device.ponPorts)
+        }
+
+        if (device.uplinkPorts.isEmpty() && device.ponPorts.isEmpty()) {
+            Text(
+                text = "No port breakdown reported yet.",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun PortStatusChipRow(ports: List<OltPortStatusItem>) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ports.forEach { port ->
+            val portColor = when {
+                port.isUp -> OltOnlineGreen
+                port.isDown -> OltOfflineRed
+                else -> OltLowSignalAmber
+            }
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = portColor.copy(alpha = 0.09f),
+                border = BorderStroke(1.dp, portColor.copy(alpha = 0.4f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 96.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(portColor)
+                        )
+                        Text(
+                            text = port.name.ifBlank { port.portType },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = port.displayStatus,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = portColor
+                    )
+                    Text(
+                        text = "SFP: ${port.displaySfpPower}",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }
@@ -654,10 +1111,16 @@ private fun OltSummaryMetricCard(
 private fun OltOnuCard(
     onu: OltOnuItem,
     linkedCustomer: UnifiedCustomerEntry?,
+    busyCommandKeys: Set<String>,
+    onWhitelistMacClick: () -> Unit,
+    onBlacklistMacClick: () -> Unit,
+    onRebootOnuClick: () -> Unit,
+    onEditDescriptionClick: () -> Unit,
     onLinkCustomerClick: () -> Unit
 ) {
     val statusColor = if (onu.isOnline) OltOnlineGreen else OltOfflineRed
     val borderColor = when {
+        onu.loopDetected -> OltOfflineRed
         onu.isOffline -> OltOfflineRed.copy(alpha = 0.45f)
         onu.isLowSignal -> OltLowSignalAmber.copy(alpha = 0.55f)
         else -> MaterialTheme.colorScheme.outlineVariant
@@ -667,7 +1130,7 @@ private fun OltOnuCard(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 1.dp,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(if (onu.loopDetected) 1.5.dp else 1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("olt_onu_card_${onu.uniqueKey}")
@@ -724,6 +1187,56 @@ private fun OltOnuCard(
                             fontWeight = FontWeight.Bold,
                             color = statusColor
                         )
+                    }
+                }
+            }
+
+            // Optional Loop / MAC ACL Status Badges
+            if (onu.loopDetected || onu.isBlacklisted || onu.isWhitelisted) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onu.loopDetected) {
+                        Surface(
+                            color = OltOfflineRed.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "⚠ LOOP DETECTED",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = OltOfflineRed,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    if (onu.isBlacklisted) {
+                        Surface(
+                            color = OltOfflineRed.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "BLACKLISTED",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = OltOfflineRed,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    } else if (onu.isWhitelisted) {
+                        Surface(
+                            color = OltOnlineGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "WHITELISTED",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = OltOnlineGreen,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -884,12 +1397,142 @@ private fun OltOnuCard(
                 }
             }
 
+            // Per-ONU Control Actions (olt_commands) — all >= 48.dp touch targets
+            val hasValidMac = onu.hasValidMac
+            val isWhitelistBusy = "whitelist_${onu.uniqueKey}" in busyCommandKeys
+            val isBlacklistBusy = "blacklist_${onu.normalizedMac}" in busyCommandKeys ||
+                "blacklist_${onu.uniqueKey}" in busyCommandKeys
+            val isRebootBusy = "reboot_${onu.uniqueKey}" in busyCommandKeys
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onWhitelistMacClick,
+                        enabled = hasValidMac && !isWhitelistBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OltOnlineGreen.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = OltOnlineGreen),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("olt_whitelist_${onu.uniqueKey}")
+                    ) {
+                        if (isWhitelistBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = OltOnlineGreen
+                            )
+                        } else {
+                            Icon(Icons.Default.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Whitelist MAC",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onBlacklistMacClick,
+                        enabled = hasValidMac && !isBlacklistBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OltOfflineRed.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = OltOfflineRed),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("olt_blacklist_${onu.uniqueKey}")
+                    ) {
+                        if (isBlacklistBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = OltOfflineRed
+                            )
+                        } else {
+                            Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Blacklist MAC",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onRebootOnuClick,
+                        enabled = !isRebootBusy,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OltLowSignalAmber.copy(alpha = 0.65f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = OltLowSignalAmber),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("olt_reboot_${onu.uniqueKey}")
+                    ) {
+                        if (isRebootBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = OltLowSignalAmber
+                            )
+                        } else {
+                            Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Reboot ONU",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onEditDescriptionClick,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, OltAccentCyan.copy(alpha = 0.6f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = OltAccentCyan),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("olt_edit_desc_${onu.uniqueKey}")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Edit Description",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             // Link to Customer Action Button (always >= 48.dp touch target)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                val hasValidMac = !onu.normalizedMac.equals("N/A", ignoreCase = true)
                 val emphasize = onu.isUnassignedDescription && linkedCustomer == null
                 if (emphasize) {
                     Button(
@@ -898,6 +1541,7 @@ private fun OltOnuCard(
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier
+                            .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("olt_link_customer_${onu.uniqueKey}")
                     ) {
@@ -911,6 +1555,7 @@ private fun OltOnuCard(
                         enabled = hasValidMac,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
+                            .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("olt_link_customer_${onu.uniqueKey}")
                     ) {
@@ -921,6 +1566,142 @@ private fun OltOnuCard(
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EditOnuDescriptionDialog(
+    onu: OltOnuItem,
+    isSaving: Boolean,
+    errorText: String?,
+    onDismiss: () -> Unit,
+    onConfirmSave: (String) -> Unit
+) {
+    var descriptionText by remember(onu.uniqueKey) {
+        mutableStateOf(if (onu.isUnassignedDescription) "" else onu.displayDescription)
+    }
+
+    Dialog(
+        onDismissRequest = { if (!isSaving) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 500.dp)
+                .testTag("edit_onu_description_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Edit ONU Description",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = listOf(onu.portLabel.ifBlank { "OLT" }, onu.onuId, onu.normalizedMac)
+                                .filter { it.isNotBlank() }
+                                .joinToString(" • "),
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = OltAccentCyan
+                        )
+                    }
+                    IconButton(
+                        onClick = { if (!isSaving) onDismiss() },
+                        modifier = Modifier.testTag("edit_onu_desc_close_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                if (!errorText.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.errorContainer
+                    ) {
+                        Text(
+                            text = errorText,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = descriptionText,
+                    onValueChange = { descriptionText = it },
+                    label = { Text("Subscriber / ONU Label") },
+                    placeholder = { Text("e.g. Rajesh_Flat302") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_onu_desc_input")
+                )
+
+                Text(
+                    text = "Queues an edit_description command in Firestore olt_commands.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        enabled = !isSaving,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("edit_onu_desc_cancel_button")
+                    ) {
+                        Text("Cancel", fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { onConfirmSave(descriptionText.trim()) },
+                        enabled = !isSaving && descriptionText.trim().isNotEmpty(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = OltAccentCyan),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("edit_onu_desc_save_button")
+                    ) {
+                        if (isSaving) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Sending...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save Description", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

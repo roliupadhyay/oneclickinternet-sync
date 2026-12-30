@@ -16,8 +16,12 @@ import com.oneclick.adminsync.data.model.CustomerLogItem
 import com.oneclick.adminsync.data.model.GatewayModesState
 import com.oneclick.adminsync.data.model.NoticeConstants
 import com.oneclick.adminsync.data.model.NoticeType
+import com.oneclick.adminsync.data.model.OltDeviceStatus
+import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
+import com.oneclick.adminsync.data.model.OltPortStatusItem
+import com.oneclick.adminsync.data.model.OltStatusSnapshot
 import com.oneclick.adminsync.data.model.PaymentGatewayKey
 import com.oneclick.adminsync.data.model.PaymentGatewaysConfig
 import com.oneclick.adminsync.data.model.PaymentModeKey
@@ -5228,6 +5232,41 @@ class OneClickRepository(context: Context) {
         val updatedAtStr = formatRawTimestampField(
             data["updatedAt"] ?: data["lastUpdated"] ?: data["powerUpdatedAt"] ?: data["timestamp"] ?: data["syncedAt"]
         )
+        val loopDetected = extractBooleanFlag(
+            data["loopDetected"] ?: data["loop_detected"] ?: data["isLoop"] ?: data["loopAlert"]
+        )
+        val loopReason = extractScalarString(
+            data,
+            "loopReason",
+            "loop_reason",
+            "loopMessage",
+            "loop_message",
+            "loopStatus",
+            "loop_status"
+        )
+        val explicitMacStatus = extractScalarString(
+            data,
+            "macListStatus",
+            "mac_list_status",
+            "macStatus",
+            "mac_status",
+            "aclStatus",
+            "acl_status",
+            "filterStatus",
+            "filter_status"
+        )
+        val isBlacklisted = extractBooleanFlag(
+            data["blacklisted"] ?: data["isBlacklisted"] ?: data["blocked"]
+        )
+        val isWhitelisted = extractBooleanFlag(
+            data["whitelisted"] ?: data["isWhitelisted"] ?: data["allowed"]
+        )
+        val resolvedMacListStatus = when {
+            explicitMacStatus.isNotBlank() -> explicitMacStatus
+            isBlacklisted -> "blacklisted"
+            isWhitelisted -> "whitelisted"
+            else -> ""
+        }
 
         return OltOnuItem(
             id = doc.id,
@@ -5242,7 +5281,10 @@ class OneClickRepository(context: Context) {
             txPowerRaw = txRawStr,
             txPowerDbm = txNumeric,
             lastSeen = lastSeenStr,
-            updatedAt = updatedAtStr
+            updatedAt = updatedAtStr,
+            loopDetected = loopDetected,
+            loopReason = loopReason,
+            macListStatus = resolvedMacListStatus
         )
     }
 
@@ -5349,4 +5391,391 @@ class OneClickRepository(context: Context) {
             Result.failure(e)
         }
     }
+
+    private fun extractBooleanFlag(raw: Any?): Boolean = when (raw) {
+        is Boolean -> raw
+        is Number -> raw.toInt() != 0
+        is String -> raw.trim().lowercase(Locale.ROOT) in setOf("true", "1", "yes", "loop", "detected", "active")
+        else -> false
+    }
+
+    private fun formatPowerValue(raw: Any?): String = when (raw) {
+        null -> "N/A"
+        is Number -> String.format(Locale.US, "%.2f", raw.toDouble())
+            .trimEnd('0')
+            .trimEnd('.')
+        else -> raw.toString().trim().let {
+            if (it.isBlank() || it.equals("null", ignoreCase = true) || it == "--" || it == "-") "N/A" else it
+        }
+    }
+
+    private fun parsePortEntry(
+        defaultName: String,
+        portType: String,
+        raw: Any?
+    ): OltPortStatusItem? {
+        return when (raw) {
+            is String -> OltPortStatusItem(
+                name = defaultName.ifBlank { portType },
+                portType = portType,
+                status = raw.trim().ifBlank { "Unknown" }
+            )
+            is Map<*, *> -> {
+                val map = raw.entries
+                    .filter { it.key != null }
+                    .associate { it.key.toString() to it.value }
+                val name = extractScalarString(
+                    map,
+                    "name",
+                    "port",
+                    "portName",
+                    "port_name",
+                    "interface",
+                    "id",
+                    "pon",
+                    "uplink"
+                ).ifBlank { defaultName }
+                val typeVal = extractScalarString(map, "portType", "port_type", "type", "category")
+                    .ifBlank { portType }
+                val statusVal = extractScalarString(map, "status", "state", "linkStatus", "link_status", "adminStatus")
+                    .ifBlank { "Unknown" }
+                val sfpRaw = formatPowerValue(
+                    map["sfpPower"] ?: map["sfp_power"] ?: map["opticalPower"] ?: map["optical_power"] ?: map["power"]
+                )
+                val txRaw = formatPowerValue(map["txPower"] ?: map["tx_power"] ?: map["txDbm"] ?: map["opticalTx"])
+                val rxRaw = formatPowerValue(map["rxPower"] ?: map["rx_power"] ?: map["rxDbm"] ?: map["opticalRx"])
+                val desc = extractScalarString(map, "description", "desc", "label")
+                OltPortStatusItem(
+                    name = name.ifBlank { typeVal },
+                    portType = typeVal,
+                    status = statusVal,
+                    sfpPowerRaw = sfpRaw,
+                    txPowerRaw = txRaw,
+                    rxPowerRaw = rxRaw,
+                    description = desc
+                )
+            }
+            else -> null
+        }
+    }
+
+    private fun parsePortList(raw: Any?, portType: String): List<OltPortStatusItem> {
+        return when (raw) {
+            is List<*> -> raw.mapIndexedNotNull { idx, entry ->
+                parsePortEntry("$portType-${idx + 1}", portType, entry)
+            }
+            is Map<*, *> -> raw.entries
+                .sortedBy { it.key.toString().uppercase(Locale.ROOT) }
+                .mapNotNull { (key, value) ->
+                    parsePortEntry(key.toString(), portType, value)
+                }
+            else -> emptyList()
+        }
+    }
+
+    private fun parseLoopAlerts(
+        data: Map<String, Any>,
+        defaultOlt: String
+    ): List<OltLoopAlert> {
+        val alerts = mutableListOf<OltLoopAlert>()
+        val rawLists = listOfNotNull(
+            data["loopAlerts"],
+            data["loop_alerts"],
+            data["loopingMacs"],
+            data["looping_macs"],
+            data["loopMacs"],
+            data["loop_macs"],
+            data["loops"]
+        )
+        rawLists.forEach { rawList ->
+            when (rawList) {
+                is List<*> -> rawList.forEach { entry ->
+                    when (entry) {
+                        is String -> {
+                            val norm = OltOnuItem.normalizeMacAddress(entry)
+                            if (!norm.equals("N/A", ignoreCase = true)) {
+                                alerts.add(
+                                    OltLoopAlert(
+                                        mac = norm,
+                                        olt = defaultOlt,
+                                        reason = "Loop detected on $defaultOlt"
+                                    )
+                                )
+                            }
+                        }
+                        is Map<*, *> -> {
+                            val map = entry.entries
+                                .filter { it.key != null }
+                                .associate { it.key.toString() to it.value }
+                            val mac = OltOnuItem.normalizeMacAddress(
+                                extractScalarString(map, "mac", "onuMac", "macAddress", "mac_address")
+                            )
+                            val olt = extractScalarString(map, "olt", "oltName", "oltId").ifBlank { defaultOlt }
+                            val pon = extractScalarString(map, "pon", "ponPort", "pon_port", "port")
+                            val onuId = extractScalarString(map, "onuId", "onu_id", "onu")
+                            val reason = extractScalarString(map, "reason", "message", "status", "loopReason")
+                                .ifBlank { "Loop detected on port" }
+                            if (!mac.equals("N/A", ignoreCase = true) || pon.isNotBlank() || olt.isNotBlank()) {
+                                alerts.add(
+                                    OltLoopAlert(
+                                        mac = if (mac.equals("N/A", ignoreCase = true)) "" else mac,
+                                        olt = olt,
+                                        ponPort = pon,
+                                        onuId = onuId,
+                                        reason = reason
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+                is String -> {
+                    val norm = OltOnuItem.normalizeMacAddress(rawList)
+                    if (!norm.equals("N/A", ignoreCase = true)) {
+                        alerts.add(
+                            OltLoopAlert(
+                                mac = norm,
+                                olt = defaultOlt,
+                                reason = "Loop detected on $defaultOlt"
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val singleMac = extractScalarString(data, "loopMac", "loop_mac", "loopingMac", "looping_mac")
+        if (singleMac.isNotBlank()) {
+            val norm = OltOnuItem.normalizeMacAddress(singleMac)
+            if (!norm.equals("N/A", ignoreCase = true) && alerts.none { it.normalizedMac == norm }) {
+                alerts.add(
+                    OltLoopAlert(
+                        mac = norm,
+                        olt = defaultOlt,
+                        ponPort = extractScalarString(data, "loopPon", "loop_pon", "pon", "ponPort"),
+                        onuId = extractScalarString(data, "loopOnuId", "onuId", "onu_id"),
+                        reason = extractScalarString(data, "loopReason", "loop_reason", "loopMessage")
+                            .ifBlank { "Loop detected on $defaultOlt" }
+                    )
+                )
+            }
+        }
+        return alerts
+    }
+
+    private fun buildOltStatusSnapshot(docs: List<DocumentSnapshot>): OltStatusSnapshot {
+        val deviceMap = LinkedHashMap<String, OltDeviceStatus>()
+        val topLevelLoops = mutableListOf<OltLoopAlert>()
+        var latestUpdated = ""
+
+        docs.forEach { doc ->
+            val data = doc.data ?: return@forEach
+            val docId = doc.id.trim()
+            val oltRaw = extractScalarString(data, "olt", "oltName", "oltId", "name")
+            val oltKey = when {
+                oltRaw.isNotBlank() -> oltRaw.uppercase(Locale.ROOT)
+                docId.contains("olt", ignoreCase = true) -> docId.uppercase(Locale.ROOT)
+                else -> docId.uppercase(Locale.ROOT)
+            }.replace("_", "-")
+            val updated = formatRawTimestampField(
+                data["updatedAt"] ?: data["lastUpdated"] ?: data["timestamp"] ?: data["syncedAt"]
+            )
+            if (latestUpdated.isBlank() && updated.isNotBlank()) {
+                latestUpdated = updated
+            }
+
+            val uplinks = parsePortList(
+                data["uplinkPorts"] ?: data["uplink_ports"] ?: data["uplinks"] ?: data["uplink"],
+                "Uplink"
+            )
+            val pons = parsePortList(
+                data["ponPorts"] ?: data["pon_ports"] ?: data["pons"] ?: data["pon"],
+                "PON"
+            )
+            val loopFlag = extractBooleanFlag(
+                data["loopDetected"] ?: data["loop_detected"] ?: data["isLoop"] ?: data["loopAlert"]
+            )
+            val docLoops = parseLoopAlerts(data, oltKey)
+            topLevelLoops.addAll(docLoops)
+
+            val isFlatPortDoc = uplinks.isEmpty() && pons.isEmpty() &&
+                (data.containsKey("port") || data.containsKey("portName") || data.containsKey("portType") || data.containsKey("sfpPower") || data.containsKey("sfp_power"))
+            if (isFlatPortDoc) {
+                val pTypeRaw = extractScalarString(data, "portType", "port_type", "type", "category")
+                val portName = extractScalarString(data, "port", "portName", "port_name", "name", "interface").ifBlank { docId }
+                val isUplink = pTypeRaw.contains("uplink", ignoreCase = true) ||
+                    portName.contains("uplink", ignoreCase = true) ||
+                    portName.startsWith("GE", ignoreCase = true) ||
+                    portName.startsWith("XGE", ignoreCase = true)
+                val parsed = parsePortEntry(portName, if (isUplink) "Uplink" else "PON", data)
+                val existing = deviceMap[oltKey] ?: OltDeviceStatus(id = oltKey, oltName = oltKey)
+                val updatedUplinks = if (parsed != null && isUplink) existing.uplinkPorts + parsed else existing.uplinkPorts
+                val updatedPons = if (parsed != null && !isUplink) existing.ponPorts + parsed else existing.ponPorts
+                deviceMap[oltKey] = existing.copy(
+                    uplinkPorts = updatedUplinks,
+                    ponPorts = updatedPons,
+                    loopDetected = existing.loopDetected || loopFlag || docLoops.isNotEmpty(),
+                    loopAlerts = existing.loopAlerts + docLoops,
+                    lastUpdated = existing.lastUpdated.ifBlank { updated }
+                )
+            } else {
+                val overall = extractScalarString(data, "status", "oltStatus", "state")
+                val existing = deviceMap[oltKey]
+                deviceMap[oltKey] = OltDeviceStatus(
+                    id = docId,
+                    oltName = oltKey,
+                    overallStatus = overall.ifBlank { existing?.overallStatus.orEmpty() },
+                    uplinkPorts = (existing?.uplinkPorts.orEmpty() + uplinks)
+                        .distinctBy { "${it.portType}_${it.name}" },
+                    ponPorts = (existing?.ponPorts.orEmpty() + pons)
+                        .distinctBy { "${it.portType}_${it.name}" },
+                    loopDetected = (existing?.loopDetected == true) || loopFlag || docLoops.isNotEmpty(),
+                    loopAlerts = (existing?.loopAlerts.orEmpty() + docLoops).distinctBy { it.uniqueKey },
+                    lastUpdated = updated.ifBlank { existing?.lastUpdated.orEmpty() }
+                )
+            }
+        }
+
+        val sortedDevices = deviceMap.values.sortedBy { it.displayName.uppercase(Locale.ROOT) }
+        return OltStatusSnapshot(
+            devices = sortedDevices,
+            loopAlerts = topLevelLoops.distinctBy { it.uniqueKey },
+            lastUpdated = latestUpdated
+        )
+    }
+
+    /**
+     * Real-time listener reading Uplink/PON port status, SFP power, and loop alerts
+     * strictly from Firestore `olt_status_v2` (zero OLT/VPS IP exposure).
+     */
+    fun observeOltStatus(): Flow<Result<OltStatusSnapshot>> = callbackFlow {
+        val registration = db.collection("olt_status_v2")
+            .limit(100L)
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    Log.w("OneClickRepo", "observeOltStatus error: ${error.message}")
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                if (snapshot != null) {
+                    trySend(Result.success(buildOltStatusSnapshot(snapshot.documents)))
+                }
+            }
+        awaitClose { registration.remove() }
+    }
+
+    /**
+     * Manual fetch of Uplink/PON port status and SFP power from Firestore `olt_status_v2`.
+     */
+    suspend fun fetchOltStatusFromFirestore(): Result<OltStatusSnapshot> = withContext(Dispatchers.IO) {
+        try {
+            val snap = db.collection("olt_status_v2")
+                .limit(100L)
+                .get()
+                .await()
+            Result.success(buildOltStatusSnapshot(snap.documents))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "fetchOltStatusFromFirestore failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Writes an operator control command into Firestore `olt_commands` for the private
+     * sync service to execute against the OLTs (zero OLT/VPS IP exposure).
+     */
+    suspend fun enqueueOltCommand(
+        action: String,
+        olt: String = "",
+        ponPort: String = "",
+        onuId: String = "",
+        mac: String = "",
+        description: String = "",
+        reason: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanAction = action.trim().lowercase(Locale.ROOT)
+            if (cleanAction.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("OLT command action is required."))
+            }
+            val normalizedMac = if (mac.isNotBlank()) OltOnuItem.normalizeMacAddress(mac) else ""
+            val payload = hashMapOf<String, Any>(
+                "action" to cleanAction,
+                "status" to "pending",
+                "requestedBy" to "admin",
+                "source" to "OneClickAdmin_Sync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            if (olt.isNotBlank()) payload["olt"] = olt.trim()
+            if (ponPort.isNotBlank()) {
+                payload["pon"] = ponPort.trim()
+                payload["ponPort"] = ponPort.trim()
+            }
+            if (onuId.isNotBlank()) payload["onuId"] = onuId.trim()
+            if (normalizedMac.isNotBlank() && !normalizedMac.equals("N/A", ignoreCase = true)) {
+                payload["mac"] = normalizedMac
+            }
+            if (description.isNotBlank()) payload["description"] = description.trim()
+            if (reason.isNotBlank()) payload["reason"] = reason.trim()
+
+            val docRef = db.collection("olt_commands")
+                .add(payload)
+                .await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "enqueueOltCommand($action) failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun requestRefreshOlt(): Result<String> =
+        enqueueOltCommand(action = "refresh_olt", reason = "Manual admin refresh from Control Center")
+
+    suspend fun whitelistOnuMac(onu: OltOnuItem): Result<String> =
+        enqueueOltCommand(
+            action = "whitelist_mac",
+            olt = onu.olt,
+            ponPort = onu.ponPort,
+            onuId = onu.onuId,
+            mac = onu.normalizedMac
+        )
+
+    suspend fun blacklistOnuMac(
+        mac: String,
+        olt: String = "",
+        ponPort: String = "",
+        onuId: String = "",
+        reason: String = ""
+    ): Result<String> =
+        enqueueOltCommand(
+            action = "blacklist_mac",
+            olt = olt,
+            ponPort = ponPort,
+            onuId = onuId,
+            mac = mac,
+            reason = reason
+        )
+
+    suspend fun rebootOnu(onu: OltOnuItem): Result<String> =
+        enqueueOltCommand(
+            action = "reboot_onu",
+            olt = onu.olt,
+            ponPort = onu.ponPort,
+            onuId = onu.onuId,
+            mac = onu.normalizedMac
+        )
+
+    suspend fun editOnuDescription(onu: OltOnuItem, newDescription: String): Result<String> =
+        enqueueOltCommand(
+            action = "edit_description",
+            olt = onu.olt,
+            ponPort = onu.ponPort,
+            onuId = onu.onuId,
+            mac = onu.normalizedMac,
+            description = newDescription.trim()
+        )
 }

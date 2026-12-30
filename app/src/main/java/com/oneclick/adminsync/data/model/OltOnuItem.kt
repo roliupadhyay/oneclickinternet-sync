@@ -15,7 +15,10 @@ data class OltOnuItem(
     val txPowerRaw: String = "N/A",
     val txPowerDbm: Double? = null,
     val lastSeen: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    val loopDetected: Boolean = false,
+    val loopReason: String = "",
+    val macListStatus: String = ""
 ) {
     /**
      * Online strictly when status.trim().equals("Online", ignoreCase = true).
@@ -37,6 +40,19 @@ data class OltOnuItem(
 
     val normalizedMac: String
         get() = normalizeMacAddress(mac)
+
+    val hasValidMac: Boolean
+        get() = !normalizedMac.equals("N/A", ignoreCase = true)
+
+    val isBlacklisted: Boolean
+        get() = macListStatus.trim().equals("blacklisted", ignoreCase = true) ||
+            macListStatus.trim().equals("blacklist", ignoreCase = true) ||
+            macListStatus.trim().equals("blocked", ignoreCase = true)
+
+    val isWhitelisted: Boolean
+        get() = macListStatus.trim().equals("whitelisted", ignoreCase = true) ||
+            macListStatus.trim().equals("whitelist", ignoreCase = true) ||
+            macListStatus.trim().equals("allowed", ignoreCase = true)
 
     val displayDescription: String
         get() = description.trim().let {
@@ -114,7 +130,7 @@ data class OltOnuItem(
             }
         }
 
-        private fun formatOpticalPower(raw: String): String {
+        fun formatOpticalPower(raw: String): String {
             val trimmed = raw.trim()
             if (
                 trimmed.isBlank() ||
@@ -153,4 +169,144 @@ data class OltOnuResponse(
 
     val olt2Count: Int
         get() = data.count { it.matchesPortQuery("OLT-2") }
+
+    val loopingOnus: List<OltOnuItem>
+        get() = data.filter { it.loopDetected }
+}
+
+data class OltPortStatusItem(
+    val name: String = "",
+    val portType: String = "PON",
+    val status: String = "Unknown",
+    val sfpPowerRaw: String = "N/A",
+    val txPowerRaw: String = "N/A",
+    val rxPowerRaw: String = "N/A",
+    val description: String = ""
+) {
+    val isUp: Boolean
+        get() {
+            val s = status.trim().lowercase(Locale.ROOT)
+            return s == "up" || s == "online" || s == "link up" || s == "link-up" || s == "active" || s == "connected" || s == "ok"
+        }
+
+    val isDown: Boolean
+        get() {
+            val s = status.trim().lowercase(Locale.ROOT)
+            return s == "down" || s == "offline" || s == "link down" || s == "link-down" || s == "los" || s == "inactive" || s == "disconnected" || s == "error"
+        }
+
+    val displayStatus: String
+        get() = when {
+            isUp -> "UP"
+            isDown -> "DOWN"
+            status.isBlank() || status.equals("null", ignoreCase = true) -> "N/A"
+            else -> status.trim().uppercase(Locale.ROOT)
+        }
+
+    val displaySfpPower: String
+        get() {
+            val direct = OltOnuItem.formatOpticalPower(sfpPowerRaw)
+            if (!direct.equals("N/A", ignoreCase = true)) return direct
+            val tx = OltOnuItem.formatOpticalPower(txPowerRaw)
+            val rx = OltOnuItem.formatOpticalPower(rxPowerRaw)
+            return when {
+                !tx.equals("N/A", ignoreCase = true) && !rx.equals("N/A", ignoreCase = true) -> "Tx $tx / Rx $rx"
+                !tx.equals("N/A", ignoreCase = true) -> "Tx $tx"
+                !rx.equals("N/A", ignoreCase = true) -> "Rx $rx"
+                else -> "N/A"
+            }
+        }
+}
+
+data class OltLoopAlert(
+    val mac: String = "",
+    val olt: String = "",
+    val ponPort: String = "",
+    val onuId: String = "",
+    val reason: String = "Loop detected on port"
+) {
+    val normalizedMac: String
+        get() = OltOnuItem.normalizeMacAddress(mac)
+
+    val hasValidMac: Boolean
+        get() = !normalizedMac.equals("N/A", ignoreCase = true)
+
+    val portSummary: String
+        get() = listOf(olt.trim(), ponPort.trim(), onuId.trim())
+            .filter { it.isNotBlank() }
+            .joinToString(" • ")
+
+    val uniqueKey: String
+        get() = listOf(olt, ponPort, onuId, normalizedMac)
+            .filter { it.isNotBlank() }
+            .joinToString("_")
+            .ifBlank { hashCode().toString() }
+}
+
+data class OltDeviceStatus(
+    val id: String = "",
+    val oltName: String = "",
+    val overallStatus: String = "",
+    val uplinkPorts: List<OltPortStatusItem> = emptyList(),
+    val ponPorts: List<OltPortStatusItem> = emptyList(),
+    val loopDetected: Boolean = false,
+    val loopAlerts: List<OltLoopAlert> = emptyList(),
+    val lastUpdated: String = ""
+) {
+    val displayName: String
+        get() = oltName.ifBlank { id.uppercase(Locale.ROOT) }.ifBlank { "OLT" }
+
+    val isOnline: Boolean
+        get() {
+            val s = overallStatus.trim().lowercase(Locale.ROOT)
+            return s == "online" || s == "up" || s == "ok" || s == "active" ||
+                (s.isBlank() && (uplinkPorts.any { it.isUp } || ponPorts.any { it.isUp }))
+        }
+}
+
+data class OltStatusSnapshot(
+    val devices: List<OltDeviceStatus> = emptyList(),
+    val loopAlerts: List<OltLoopAlert> = emptyList(),
+    val lastUpdated: String = ""
+) {
+    fun mergedLoopAlerts(onus: List<OltOnuItem>): List<OltLoopAlert> {
+        val fromOnus = onus
+            .filter { it.loopDetected }
+            .map { onu ->
+                OltLoopAlert(
+                    mac = onu.normalizedMac,
+                    olt = onu.olt,
+                    ponPort = onu.ponPort,
+                    onuId = onu.onuId,
+                    reason = onu.loopReason.ifBlank { "Loop detected on ONU" }
+                )
+            }
+        val fromDevices = devices.flatMap { dev ->
+            if (dev.loopAlerts.isNotEmpty()) {
+                dev.loopAlerts
+            } else if (dev.loopDetected) {
+                listOf(
+                    OltLoopAlert(
+                        mac = "",
+                        olt = dev.displayName,
+                        reason = "Loop detected on ${dev.displayName}"
+                    )
+                )
+            } else {
+                emptyList()
+            }
+        }
+        val combined = LinkedHashMap<String, OltLoopAlert>()
+        (loopAlerts + fromDevices + fromOnus).forEach { alert ->
+            val key = if (alert.hasValidMac) {
+                "${alert.normalizedMac}_${alert.olt.uppercase(Locale.ROOT)}"
+            } else {
+                alert.uniqueKey
+            }
+            if (!combined.containsKey(key)) {
+                combined[key] = alert
+            }
+        }
+        return combined.values.toList()
+    }
 }
