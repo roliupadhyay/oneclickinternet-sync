@@ -16,7 +16,10 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -277,6 +280,7 @@ private fun UnifiedCustomerEntryCard(
     onOpenOntProvisioning: () -> Unit = {}
 ) {
     val context = LocalContext.current
+    var menuExpanded by remember { mutableStateOf(false) }
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     val dateStr = try {
         dateFormat.format(entry.timestamp.toDate())
@@ -289,6 +293,8 @@ private fun UnifiedCustomerEntryCard(
 
     val statusBg = if (entry.isPaid) Color(0xFF064E3B) else Color(0xFF451A03)
     val statusFg = if (entry.isPaid) Color(0xFF34D399) else Color(0xFFFBBF24)
+    val isLeadEntry = entry.collection == "partial_leads" ||
+        (entry.collection == "bookings" && !entry.isPaid && !entry.isKycVerified)
 
     Card(
         onClick = onOpenProfile,
@@ -297,21 +303,25 @@ private fun UnifiedCustomerEntryCard(
             .testTag("customer_entry_card_${entry.collection}_${entry.id}"),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Header: Name + Source Badge + Status Badge
+            // Header Row: Name + Source/Type (weight 1f) | Status Pill + Single ⋮ Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
                         text = entry.name,
                         style = MaterialTheme.typography.titleMedium,
@@ -319,7 +329,6 @@ private fun UnifiedCustomerEntryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -327,10 +336,11 @@ private fun UnifiedCustomerEntryCard(
                         Surface(color = sourceBg, shape = RoundedCornerShape(6.dp)) {
                             Text(
                                 text = entry.sourceBadge,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = sourceFg,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
                             )
                         }
                         Surface(
@@ -339,48 +349,139 @@ private fun UnifiedCustomerEntryCard(
                         ) {
                             Text(
                                 text = entry.collectionLabel.uppercase(),
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
-                        Text(
-                            text = entry.paymentStatus.uppercase(),
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = statusFg,
-                            fontWeight = FontWeight.Bold
+                Surface(color = statusBg, shape = RoundedCornerShape(999.dp)) {
+                    Text(
+                        text = entry.paymentStatus.uppercase(),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = statusFg,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.testTag("customer_menu_btn_${entry.collection}_${entry.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = "Customer actions"
                         )
                     }
-                    if (entry.collection == "partial_leads") {
-                        IconButton(
-                            onClick = onDeleteLead,
-                            modifier = Modifier.testTag("delete_lead_icon_btn_${entry.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Delete Lead",
-                                tint = MaterialTheme.colorScheme.error
+                    DropdownMenu(
+                        expanded = menuExpanded,
+                        onDismissRequest = { menuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("View Profile") },
+                            leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenProfile()
+                            },
+                            modifier = Modifier.testTag("open_profile_btn_${entry.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Call") },
+                            enabled = entry.safePhoneDigits.isNotBlank(),
+                            leadingIcon = { Icon(Icons.Default.Call, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                dialPhone(context, entry.safePhoneDigits)
+                            },
+                            modifier = Modifier.testTag("call_btn_${entry.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("WhatsApp") },
+                            enabled = entry.whatsAppUrl.isNotBlank(),
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = Color(0xFF16A34A)) },
+                            onClick = {
+                                menuExpanded = false
+                                openExternalUri(context, entry.whatsAppUrl, "WhatsApp number not available")
+                            },
+                            modifier = Modifier.testTag("whatsapp_btn_${entry.id}")
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open Maps") },
+                            enabled = entry.mapsUrl.isNotBlank(),
+                            leadingIcon = { Icon(Icons.Default.Map, contentDescription = null) },
+                            onClick = {
+                                menuExpanded = false
+                                openExternalUri(context, entry.mapsUrl, "Google Maps location not available")
+                            },
+                            modifier = Modifier.testTag("maps_btn_${entry.id}")
+                        )
+                        if (entry.safeDocumentUrl.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("View Document") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    openExternalUri(context, entry.safeDocumentUrl, "Unable to open KYC document link")
+                                },
+                                modifier = Modifier.testTag("view_doc_btn_${entry.id}")
+                            )
+                        }
+                        if (entry.collection == "customers") {
+                            DropdownMenuItem(
+                                text = { Text("Router Config") },
+                                leadingIcon = { Icon(Icons.Default.Router, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenOntProvisioning()
+                                },
+                                modifier = Modifier.testTag("ont_provision_btn_${entry.id}")
+                            )
+                        }
+                        if (entry.collection == "bookings" && !entry.isInstalledOrActive) {
+                            DropdownMenuItem(
+                                text = { Text(if (entry.isTechnicianAssigned) "Change Technician" else "Assign Technician") },
+                                leadingIcon = { Icon(Icons.Default.Engineering, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAssignTechnician()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Verify Install OTP") },
+                                leadingIcon = { Icon(Icons.Default.VerifiedUser, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenOtpVerify()
+                                }
+                            )
+                        }
+                        if (isLeadEntry) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Delete Lead", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) },
+                                leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onDeleteLead()
+                                },
+                                modifier = Modifier.testTag("delete_lead_btn_${entry.collection}_${entry.id}")
                             )
                         }
                     }
                 }
             }
 
-            // Full Details Block
+            // Compact, Non-overlapping Details Surface
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp)
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(10.dp)
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
@@ -391,193 +492,39 @@ private fun UnifiedCustomerEntryCard(
                         label = "Mobile",
                         value = entry.mobile.ifBlank { "Not provided" }
                     )
-                    EntryInfoRow(
-                        icon = Icons.Default.Email,
-                        label = "Email",
-                        value = entry.email.ifBlank { "Not provided" }
-                    )
-                    EntryInfoRow(
-                        icon = Icons.Default.Home,
-                        label = "Full Address",
-                        value = buildString {
-                            if (entry.fullAddress.isNotBlank()) append(entry.fullAddress)
-                            if (entry.area.isNotBlank()) {
-                                if (isNotEmpty() && !entry.fullAddress.contains(entry.area, ignoreCase = true)) {
-                                    append(" (").append(entry.area).append(")")
-                                } else if (isEmpty()) {
-                                    append(entry.area)
-                                }
-                            }
-                            if (isEmpty()) append("Not provided")
-                        }
-                    )
-                    EntryInfoRow(
-                        icon = Icons.Default.LocationOn,
-                        label = "Maps Pin",
-                        value = entry.mapsPinDisplay
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Badge,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "KYC: ${entry.kycDocumentType.ifBlank { "Not provided" }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (entry.safeDocumentUrl.isNotBlank()) {
-                            TextButton(
-                                onClick = {
-                                    openExternalUri(
-                                        context,
-                                        entry.safeDocumentUrl,
-                                        "Unable to open KYC document link"
-                                    )
-                                },
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("view_doc_btn_${entry.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = "View Document",
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("View Document", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
+                    if (entry.userId.isNotBlank()) {
+                        EntryInfoRow(
+                            icon = Icons.Default.Badge,
+                            label = "User ID",
+                            value = entry.userId
+                        )
                     }
                     if (entry.planType.isNotBlank() || entry.amount > 0.0) {
                         EntryInfoRow(
                             icon = Icons.Default.Wifi,
-                            label = "Plan / Amt",
+                            label = "Plan",
                             value = listOfNotNull(
                                 entry.planType.takeIf { it.isNotBlank() },
                                 if (entry.amount > 0.0) "₹${entry.amount.toInt()}" else null
                             ).joinToString(" • ")
                         )
                     }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Received: $dateStr",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
-                )
-                TextButton(
-                    onClick = onOpenProfile,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("open_profile_btn_${entry.id}")
-                ) {
-                    Text(
-                        text = "View Profile →",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold
+                    val addressText = buildString {
+                        if (entry.fullAddress.isNotBlank()) append(entry.fullAddress)
+                        if (entry.area.isNotBlank()) {
+                            if (isNotEmpty() && !entry.fullAddress.contains(entry.area, ignoreCase = true)) {
+                                append(" (").append(entry.area).append(")")
+                            } else if (isEmpty()) {
+                                append(entry.area)
+                            }
+                        }
+                        if (isEmpty()) append("Not provided")
+                    }
+                    EntryInfoRow(
+                        icon = Icons.Default.Home,
+                        label = "Address",
+                        value = addressText
                     )
-                }
-            }
-
-            // 1-Tap Action Buttons: Call, WhatsApp, Open Google Maps
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { dialPhone(context, entry.safePhoneDigits) },
-                    enabled = entry.safePhoneDigits.isNotBlank(),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("call_btn_${entry.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Call,
-                        contentDescription = "Call",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Call", fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
-                }
-
-                Button(
-                    onClick = {
-                        openExternalUri(
-                            context,
-                            entry.whatsAppUrl,
-                            "WhatsApp number not available"
-                        )
-                    },
-                    enabled = entry.whatsAppUrl.isNotBlank(),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF16A34A),
-                        contentColor = Color.White
-                    ),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1.15f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("whatsapp_btn_${entry.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Chat,
-                        contentDescription = "WhatsApp",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("WhatsApp", fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
-                }
-
-                FilledTonalButton(
-                    onClick = {
-                        openExternalUri(
-                            context,
-                            entry.mapsUrl,
-                            "Google Maps location not available"
-                        )
-                    },
-                    enabled = entry.mapsUrl.isNotBlank(),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("maps_btn_${entry.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Map,
-                        contentDescription = "Open Google Maps",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Maps", fontSize = 12.sp, maxLines = 1, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -590,69 +537,18 @@ private fun UnifiedCustomerEntryCard(
                     isCompleted = entry.isInstalledOrActive,
                     isBooking = true
                 )
-                BookingTicketActionButtons(
-                    isBooking = true,
-                    isCompleted = entry.isInstalledOrActive,
-                    isTechnicianAssigned = entry.isTechnicianAssigned,
-                    docId = "cust_${entry.id}",
-                    onAssignTechnician = onAssignTechnician,
-                    onOpenOtpVerify = onOpenOtpVerify
-                )
             }
             if (entry.collection == "customers") {
                 OntOpticalPowerSummaryStrip(entry = entry)
-                FilledTonalButton(
-                    onClick = onOpenOntProvisioning,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("ont_provision_btn_${entry.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Router,
-                        contentDescription = "ONT & Router Auto-Provisioning",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Router Config",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
-            val isLeadEntry = entry.collection == "partial_leads" ||
-                (entry.collection == "bookings" && !entry.isPaid && !entry.isKycVerified)
-            if (isLeadEntry) {
-                OutlinedButton(
-                    onClick = onDeleteLead,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
-                    ),
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("delete_lead_btn_${entry.collection}_${entry.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Delete Lead",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Delete Lead",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
+
+            Text(
+                text = "Updated: $dateStr",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

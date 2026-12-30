@@ -54,6 +54,10 @@ fun CompactHomeDashboardContent(
     onOpenCustomers: () -> Unit,
     onOpenCreateCustomer: () -> Unit = {},
     onOpenOltMonitor: () -> Unit = {},
+    onOpenGenieAcs: () -> Unit = {},
+    onOpenOltHealth: () -> Unit = {},
+    oltTotalCount: Int = 0,
+    oltHealthAlertCount: Int = 0,
     onOpenRequests: () -> Unit,
     onOpenReferrals: () -> Unit = {},
     onOpenOperatorSettings: () -> Unit = {},
@@ -312,81 +316,88 @@ fun CompactHomeDashboardContent(
             }
         }
 
-        // Dedicated "Live OLT Monitor" Card
-        val oltAccent = Color(0xFF0284C7)
-        Surface(
-            onClick = onOpenOltMonitor,
-            shape = RoundedCornerShape(14.dp),
-            color = oltAccent.copy(alpha = 0.11f),
-            border = BorderStroke(1.2.dp, oltAccent.copy(alpha = 0.52f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .defaultMinSize(minHeight = 60.dp)
-                .testTag("home_card_live_olt_monitor")
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+        // Primary 2x2 Dedicated Screens Grid (Clean Mobile Layout — Zero Overlap)
+        val primaryModules = listOf(
+            HomeModuleItem(
+                key = "primary_customers",
+                emoji = "👥",
+                title = "Customers",
+                subtitle = "Recharges, Leads & Profiles",
+                badgeText = if (customersCount > 0) "$customersCount" else null,
+                accentColor = Color(0xFFDB2777),
+                containerColor = Color(0xFFDB2777).copy(alpha = 0.14f),
+                testTag = "home_card_customers_primary",
+                onClick = onOpenCustomers
+            ),
+            HomeModuleItem(
+                key = "primary_olt_onus_v2",
+                emoji = "📡",
+                title = if (oltTotalCount > 0) "OLT & ONUs ($oltTotalCount)" else "OLT & ONUs",
+                subtitle = "olt_onus_v2 • Signal & MAC",
+                accentColor = Color(0xFF0284C7),
+                containerColor = Color(0xFF0284C7).copy(alpha = 0.14f),
+                testTag = "home_card_live_olt_monitor",
+                onClick = onOpenOltMonitor
+            ),
+            HomeModuleItem(
+                key = "primary_genieacs",
+                emoji = "⚙️",
+                title = "Router Auto-Config",
+                subtitle = "GenieACS • PPPoE & Wi-Fi",
+                accentColor = Color(0xFF4F46E5),
+                containerColor = Color(0xFF4F46E5).copy(alpha = 0.14f),
+                testTag = "home_card_genieacs",
+                onClick = onOpenGenieAcs
+            ),
+            HomeModuleItem(
+                key = "primary_olt_health",
+                emoji = "🩺",
+                title = "Uplink & Loop",
+                subtitle = "PON Toggle & Unauth ONUs",
+                badgeText = if (oltHealthAlertCount > 0) "$oltHealthAlertCount" else null,
+                accentColor = if (oltHealthAlertCount > 0) Color(0xFFDC2626) else Color(0xFF059669),
+                containerColor = (if (oltHealthAlertCount > 0) Color(0xFFDC2626) else Color(0xFF059669)).copy(alpha = 0.14f),
+                testTag = "home_card_olt_health",
+                onClick = onOpenOltHealth
+            )
+        )
+
+        Text(
+            text = "Operations",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp, start = 2.dp)
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            primaryModules.chunked(2).forEach { rowItems ->
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(oltAccent),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Router,
-                            contentDescription = "Live OLT Monitor",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
+                    rowItems.forEach { item ->
+                        PrimaryModuleTile(
+                            item = item,
+                            modifier = Modifier.weight(1f)
                         )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "📡 OLT Port, Loop & MAC Center",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "olt_onus_v2 • Ports, Loop Guard & MAC Control",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = oltAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (rowItems.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = oltAccent,
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = "Live →",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
                 }
             }
         }
 
-        // Compact 2-column grid of all 8 operator modules (icon left, title + 1-line description beside it)
+        Text(
+            text = "Billing & Admin",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+        )
+
+        // Secondary 2-column grid of operator tools
         val modules = listOf(
             HomeModuleItem(
                 key = "payments",
@@ -463,15 +474,15 @@ fun CompactHomeDashboardContent(
                 onClick = onOpenExtraBill
             ),
             HomeModuleItem(
-                key = "customers",
-                emoji = "👥",
-                title = "Customers",
-                subtitle = "New Leads & Renewal Requests",
+                key = "requests",
+                emoji = "🎫",
+                title = "Requests",
+                subtitle = "Support & Service Tickets",
                 badgeText = if (pendingRequestsCount > 0) "$pendingRequestsCount" else null,
                 accentColor = Color(0xFFDB2777),
                 containerColor = Color(0xFFDB2777).copy(alpha = 0.13f),
-                testTag = "home_card_customers",
-                onClick = onOpenCustomers
+                testTag = "home_card_requests",
+                onClick = onOpenRequests
             )
         )
 
@@ -628,6 +639,79 @@ private fun VerticalStripDivider() {
             .height(26.dp)
             .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     )
+}
+
+@Composable
+private fun PrimaryModuleTile(
+    item: HomeModuleItem,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = item.onClick,
+        modifier = modifier
+            .defaultMinSize(minHeight = 112.dp)
+            .testTag(item.testTag),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        shadowElevation = 1.dp,
+        border = BorderStroke(1.dp, item.accentColor.copy(alpha = 0.34f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(item.containerColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(text = item.emoji, fontSize = 20.sp)
+                }
+                if (!item.badgeText.isNullOrBlank()) {
+                    Surface(
+                        color = item.accentColor,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = item.badgeText,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = item.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = item.subtitle,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
@@ -49,6 +50,8 @@ import com.oneclick.adminsync.data.model.BroadbandPlanOption
 import com.oneclick.adminsync.data.model.CustomerActivityItem
 import com.oneclick.adminsync.data.model.CustomerDocumentItem
 import com.oneclick.adminsync.data.model.CustomerLogItem
+import com.oneclick.adminsync.data.model.GenieAcsDevice
+import com.oneclick.adminsync.data.model.GenieAcsDevicesSnapshot
 import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.model.OltOnuResponse
@@ -211,6 +214,22 @@ fun DashboardScreen(
     var isUnbindingOnu by remember { mutableStateOf(false) }
     var togglePonTarget by remember { mutableStateOf<PonToggleTarget?>(null) }
     var isTogglingPon by remember { mutableStateOf(false) }
+    var genieAcsSnapshot by remember { mutableStateOf<GenieAcsDevicesSnapshot?>(null) }
+    var isLoadingGenieAcs by remember { mutableStateOf(false) }
+    var genieAcsError by remember { mutableStateOf<String?>(null) }
+    var genieAcsSearchQuery by remember { mutableStateOf("") }
+    var genieAcsSelectedFilter by remember { mutableStateOf("All") }
+    var busyGenieDeviceKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showConfigurePppoeGenie by remember { mutableStateOf(false) }
+    var configPppoeInitialDevice by remember { mutableStateOf<GenieAcsDevice?>(null) }
+    var configPppoeInitialCustomer by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
+    var isSavingGeniePppoe by remember { mutableStateOf(false) }
+    var configPppoeGenieError by remember { mutableStateOf<String?>(null) }
+    var changeWifiTargetDevice by remember { mutableStateOf<GenieAcsDevice?>(null) }
+    var isSavingGenieWifi by remember { mutableStateOf(false) }
+    var changeWifiGenieError by remember { mutableStateOf<String?>(null) }
+    var rebootRouterTargetDevice by remember { mutableStateOf<GenieAcsDevice?>(null) }
+    var isRebootingGenieRouter by remember { mutableStateOf(false) }
     var previewInvoiceItem by remember { mutableStateOf<TransactionItem?>(null) }
     var activePaymentSuccessAlert by remember { mutableStateOf<TransactionItem?>(null) }
     var selectedTestGateway by remember { mutableStateOf(PaymentGatewayKey.PAYU) }
@@ -275,9 +294,29 @@ fun DashboardScreen(
     }
 
     LaunchedEffect(initialTab) {
-        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster" || initialTab == "olt_monitor") {
+        if (initialTab == "requests" || initialTab == "referrals" || initialTab == "customers" || initialTab == "payments" || initialTab == "logs" || initialTab == "home" || initialTab == "live_test" || initialTab == "push_poster" || initialTab == "olt_monitor" || initialTab == "genieacs" || initialTab == "olt_health") {
             activeSection = initialTab
             onTabHandled()
+        }
+    }
+
+    val refreshGenieAcsDevices: () -> Unit = {
+        if (!isLoadingGenieAcs) {
+            isLoadingGenieAcs = true
+            genieAcsError = null
+            scope.launch {
+                val res = repository.fetchGenieAcsDevices()
+                isLoadingGenieAcs = false
+                res.fold(
+                    onSuccess = { snap ->
+                        genieAcsSnapshot = snap
+                        genieAcsError = null
+                    },
+                    onFailure = { err ->
+                        genieAcsError = err.localizedMessage ?: "Failed to load GENIEACS_DEVICES."
+                    }
+                )
+            }
         }
     }
 
@@ -311,6 +350,8 @@ fun DashboardScreen(
             if (oltOnuResponse == null) {
                 refreshOltOnus()
             }
+        } else if (activeSection == "olt_health" && oltOnuResponse == null) {
+            refreshOltOnus()
         }
     }
 
@@ -818,6 +859,22 @@ fun DashboardScreen(
             res.onSuccess { snap ->
                 oltStatusSnapshot = snap
             }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        repository.observeGenieAcsDevices().collectLatest { res ->
+            res.fold(
+                onSuccess = { snap ->
+                    genieAcsSnapshot = snap
+                    genieAcsError = null
+                },
+                onFailure = { err ->
+                    if (genieAcsSnapshot == null) {
+                        genieAcsError = err.localizedMessage ?: "Unable to listen to GENIEACS_DEVICES."
+                    }
+                }
+            )
         }
     }
 
@@ -1512,227 +1569,159 @@ fun DashboardScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_oneclick_logo),
-                            contentDescription = "OneClickAdmin_Sync Logo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "OneClickAdmin_Sync",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            if (activeSection == "home") {
+                TopAppBar(
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_oneclick_logo),
+                                contentDescription = "OneClickAdmin_Sync Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.horizontalScroll(rememberScrollState())
-                            ) {
-                                when {
-                                    availableUpdate != null -> {
-                                        Surface(
-                                            color = Color(0xFFF59E0B).copy(alpha = 0.22f),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier
-                                                .clickable {
-                                                    if (onRequestShowUpdateDialog != null) {
-                                                        onRequestShowUpdateDialog()
-                                                    } else {
-                                                        showUpdateDialog = true
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "OneClickAdmin_Sync",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                                ) {
+                                    when {
+                                        availableUpdate != null -> {
+                                            Surface(
+                                                color = Color(0xFFF59E0B).copy(alpha = 0.22f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        if (onRequestShowUpdateDialog != null) {
+                                                            onRequestShowUpdateDialog()
+                                                        } else {
+                                                            showUpdateDialog = true
+                                                        }
                                                     }
+                                                    .testTag("header_update_available_badge")
+                                            ) {
+                                                Text(
+                                                    text = "Update ${availableUpdate!!.versionLabel}",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFFFBBF24),
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        isUpToDate -> {
+                                            Surface(
+                                                color = Color(0xFF10B981).copy(alpha = 0.20f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.testTag("header_latest_badge")
+                                            ) {
+                                                Text(
+                                                    text = "${BuildConfig.VERSION_NAME} • Latest ✓",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF34D399),
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            Text(
+                                                text = BuildConfig.VERSION_NAME,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (isCheckingUpdate) "Checking..." else "Check for Updates",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clickable { triggerUpdateCheck(true) }
+                                            .testTag("check_for_updates_button")
+                                    )
+                                    Surface(
+                                        color = if (isBatteryUnrestricted) {
+                                            Color(0xFF10B981).copy(alpha = 0.16f)
+                                        } else {
+                                            Color(0xFFF59E0B).copy(alpha = 0.20f)
+                                        },
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .clickable {
+                                                if (!isBatteryUnrestricted) {
+                                                    BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
+                                                } else {
+                                                    AdminAlertMessagingService.subscribeToAdminAlerts(context)
+                                                    AdminAlertMonitorService.start(context)
+                                                    Toast.makeText(
+                                                        context,
+                                                        "24×7 alerts active • Unrestricted battery & admin_alerts FCM enabled",
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
                                                 }
-                                                .testTag("header_update_available_badge")
-                                        ) {
-                                            Text(
-                                                text = "Update ${availableUpdate!!.versionLabel}",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFFFBBF24),
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    isUpToDate -> {
-                                        Surface(
-                                            color = Color(0xFF10B981).copy(alpha = 0.20f),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier.testTag("header_latest_badge")
-                                        ) {
-                                            Text(
-                                                text = "${BuildConfig.VERSION_NAME} • Latest ✓",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF34D399),
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                    else -> {
+                                            }
+                                            .testTag("battery_unrestricted_badge")
+                                    ) {
                                         Text(
-                                            text = BuildConfig.VERSION_NAME,
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1
+                                            text = if (isBatteryUnrestricted) "24×7 ✓" else "Allow 24×7",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isBatteryUnrestricted) Color(0xFF34D399) else Color(0xFFFBBF24),
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                         )
                                     }
                                 }
-                                Text(
-                                    text = if (isCheckingUpdate) "Checking..." else "Check for Updates",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier
-                                        .clickable { triggerUpdateCheck(true) }
-                                        .testTag("check_for_updates_button")
-                                )
-                                Surface(
-                                    color = if (isBatteryUnrestricted) {
-                                        Color(0xFF10B981).copy(alpha = 0.16f)
-                                    } else {
-                                        Color(0xFFF59E0B).copy(alpha = 0.20f)
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    modifier = Modifier
-                                        .clickable {
-                                            if (!isBatteryUnrestricted) {
-                                                BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(context)
-                                            } else {
-                                                AdminAlertMessagingService.subscribeToAdminAlerts(context)
-                                                AdminAlertMonitorService.start(context)
-                                                Toast.makeText(
-                                                    context,
-                                                    "24×7 alerts active • Unrestricted battery & admin_alerts FCM enabled",
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        }
-                                        .testTag("battery_unrestricted_badge")
-                                ) {
-                                    Text(
-                                        text = if (isBatteryUnrestricted) "24×7 ✓" else "Allow 24×7",
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isBatteryUnrestricted) Color(0xFF34D399) else Color(0xFFFBBF24),
-                                        maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
                             }
                         }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    actions = {
+                        IconButton(
+                            onClick = { showOperatorSettings = true },
+                            modifier = Modifier.testTag("operator_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Operator Settings"
+                            )
+                        }
+                        IconButton(
+                            onClick = onLogout,
+                            modifier = Modifier.testTag("logout_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Logout"
+                            )
+                        }
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface
-                ),
-                actions = {
-                    IconButton(
-                        enabled = !isExportingSummaryPdf,
-                        onClick = {
-                            isExportingSummaryPdf = true
-                            val txSnapshot = filteredTransactions
-                            val filterSnapshot = selectedFilter
-                            scope.launch {
-                                try {
-                                    val pdfRes = InvoicePdfHelper.generateSummaryPdfAsync(
-                                        context = context,
-                                        transactions = txSnapshot,
-                                        filterLabel = filterSnapshot
-                                    )
-                                    pdfRes.fold(
-                                        onSuccess = { file ->
-                                            InvoicePdfHelper.downloadPdfToDeviceAsync(context, file).fold(
-                                                onSuccess = { msg ->
-                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                                },
-                                                onFailure = { err ->
-                                                    Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
-                                                }
-                                            )
-                                        },
-                                        onFailure = { err ->
-                                            Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
-                                        }
-                                    )
-                                } finally {
-                                    isExportingSummaryPdf = false
-                                }
-                            }
-                        },
-                        modifier = Modifier.testTag("download_summary_pdf_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PictureAsPdf,
-                            contentDescription = "Download Summary PDF"
-                        )
-                    }
-                    IconButton(
-                        onClick = { showExportDialog = true },
-                        modifier = Modifier.testTag("export_csv_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = "Export CSV"
-                        )
-                    }
-                    IconButton(
-                        onClick = { showOperatorSettings = true },
-                        modifier = Modifier.testTag("operator_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Operator Settings"
-                        )
-                    }
-                    IconButton(
-                        onClick = onLogout,
-                        modifier = Modifier.testTag("logout_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = "Logout"
-                        )
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            if (activeSection == "payments") {
-                ExtendedFloatingActionButton(
-                    onClick = { showCustomBillDialog = true },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.testTag("create_extra_bill_fab"),
-                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                    text = { Text("Create Extra Bill", fontWeight = FontWeight.SemiBold) }
                 )
-            }
-        }
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            AnimatedVisibility(visible = activeSection != "home") {
+            } else {
                 val (subTitle, subSubtitle, backTag) = when (activeSection) {
                     "payments" -> Triple(
                         "Payments",
@@ -1755,8 +1744,8 @@ fun DashboardScreen(
                         "logs_back_button"
                     )
                     "customers" -> Triple(
-                        "Customers & Leads",
-                        "New Leads & Renewal Requests",
+                        "Customers & Recharges",
+                        "Profiles, Leads & Bookings",
                         "customers_back_button"
                     )
                     "requests" -> Triple(
@@ -1765,26 +1754,170 @@ fun DashboardScreen(
                         "requests_back_button"
                     )
                     "referrals" -> Triple(
-                        "🎁 Referral Rewards",
-                        "+1 Month FREE Approval Counter • referrals",
+                        "Referral Rewards",
+                        "+1 Month FREE Approval Counter",
                         "referrals_back_button"
                     )
                     "olt_monitor" -> Triple(
-                        "📡 OLT Port, Loop & MAC Control Center",
-                        "olt_onus_v2 • olt_status_v2 • olt_commands",
+                        "OLT & ONUs (${oltOnuResponse?.resolvedTotal ?: 0})",
+                        "olt_onus_v2 • Signal & MAC",
                         "olt_monitor_back_button"
+                    )
+                    "genieacs" -> Triple(
+                        "Router Auto-Config",
+                        "GenieACS • PPPoE, Wi-Fi & Reboot",
+                        "genieacs_back_button"
+                    )
+                    "olt_health" -> Triple(
+                        "Uplink, PON & Loop Health",
+                        "olt_status_v2 • Ports & Unauth ONUs",
+                        "olt_health_back_button"
                     )
                     else -> Triple("Home", null, "section_back_button")
                 }
-                SubSectionBackHeader(
-                    title = subTitle,
-                    subtitle = subSubtitle,
-                    onBack = { activeSection = "home" },
-                    onHome = { activeSection = "home" },
-                    testTag = backTag,
-                    homeTestTag = "${activeSection}_home_button"
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { activeSection = "home" },
+                            modifier = Modifier.testTag(backTag)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back"
+                            )
+                        }
+                    },
+                    title = {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = subTitle,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!subSubtitle.isNullOrBlank()) {
+                                Text(
+                                    text = subSubtitle,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    },
+                    actions = {
+                        if (activeSection == "payments") {
+                            IconButton(
+                                enabled = !isExportingSummaryPdf,
+                                onClick = {
+                                    isExportingSummaryPdf = true
+                                    val txSnapshot = filteredTransactions
+                                    val filterSnapshot = selectedFilter
+                                    scope.launch {
+                                        try {
+                                            val pdfRes = InvoicePdfHelper.generateSummaryPdfAsync(
+                                                context = context,
+                                                transactions = txSnapshot,
+                                                filterLabel = filterSnapshot
+                                            )
+                                            pdfRes.fold(
+                                                onSuccess = { file ->
+                                                    InvoicePdfHelper.downloadPdfToDeviceAsync(context, file).fold(
+                                                        onSuccess = { msg ->
+                                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                        },
+                                                        onFailure = { err ->
+                                                            Toast.makeText(context, "Save failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                        }
+                                                    )
+                                                },
+                                                onFailure = { err ->
+                                                    Toast.makeText(context, "PDF error: ${err.message}", Toast.LENGTH_SHORT).show()
+                                                }
+                                            )
+                                        } finally {
+                                            isExportingSummaryPdf = false
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("download_summary_pdf_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PictureAsPdf,
+                                    contentDescription = "Download Summary PDF"
+                                )
+                            }
+                            IconButton(
+                                onClick = { showExportDialog = true },
+                                modifier = Modifier.testTag("export_csv_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Export CSV"
+                                )
+                            }
+                        } else if (activeSection == "olt_monitor" || activeSection == "olt_health") {
+                            IconButton(
+                                onClick = { refreshOltOnus() },
+                                enabled = !isLoadingOltOnus,
+                                modifier = Modifier.testTag("${activeSection}_topbar_refresh")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh OLT Data"
+                                )
+                            }
+                        } else if (activeSection == "genieacs") {
+                            IconButton(
+                                onClick = { refreshGenieAcsDevices() },
+                                enabled = !isLoadingGenieAcs,
+                                modifier = Modifier.testTag("genieacs_topbar_refresh")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "Refresh Routers"
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { activeSection = "home" },
+                            modifier = Modifier.testTag("${activeSection}_home_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Home,
+                                contentDescription = "Home"
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface
+                    )
                 )
             }
+        },
+        floatingActionButton = {
+            if (activeSection == "payments") {
+                ExtendedFloatingActionButton(
+                    onClick = { showCustomBillDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("create_extra_bill_fab"),
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("Create Extra Bill", fontWeight = FontWeight.SemiBold) }
+                )
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            // Single clean Material 3 TopAppBar above handles ← Back & Title for every inner screen.
 
             LazyColumn(
                 modifier = Modifier
@@ -1830,8 +1963,8 @@ fun DashboardScreen(
                 }
             }
 
-            // Primary Section Switcher Tabs (only shown when navigating between data tabs, hidden on compact Home)
-            if (activeSection == "customers" || activeSection == "requests" || activeSection == "referrals" || activeSection == "logs") {
+            // Dedicated screens stay uncluttered without overlapping switcher bars
+            if (activeSection == "requests" || activeSection == "referrals" || activeSection == "logs") {
             item(key = "section_tabs") {
                 val pendingLeadsCount = customerEntries.count { !it.isPaid }
                 Row(
@@ -2175,6 +2308,11 @@ fun DashboardScreen(
                         onOpenCustomers = { activeSection = "customers" },
                         onOpenCreateCustomer = { showCreateCustomerDialog = true },
                         onOpenOltMonitor = { activeSection = "olt_monitor" },
+                        onOpenGenieAcs = { activeSection = "genieacs" },
+                        onOpenOltHealth = { activeSection = "olt_health" },
+                        oltTotalCount = oltOnuResponse?.resolvedTotal ?: 0,
+                        oltHealthAlertCount = (oltStatusSnapshot?.mergedLoopAlerts(oltOnuResponse?.data.orEmpty())?.size ?: 0) +
+                            (oltStatusSnapshot?.allUnauthOnus?.size ?: 0),
                         onOpenRequests = { activeSection = "requests" },
                         onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },
@@ -3014,6 +3152,212 @@ fun DashboardScreen(
                     onLinkCustomerClick = { onu ->
                         linkMacError = null
                         linkMacTargetOnu = onu
+                    }
+                )
+            } else if (activeSection == "genieacs") {
+                val registeredCustomers = customerEntries.filter { it.collection == "customers" }
+                genieAcsAutoConfigItems(
+                    snapshot = genieAcsSnapshot,
+                    isLoading = isLoadingGenieAcs,
+                    errorMessage = genieAcsError,
+                    searchQuery = genieAcsSearchQuery,
+                    selectedFilter = genieAcsSelectedFilter,
+                    busyDeviceKeys = busyGenieDeviceKeys,
+                    registeredCustomers = registeredCustomers,
+                    oltOnus = oltOnuResponse?.data.orEmpty(),
+                    onSearchQueryChange = { genieAcsSearchQuery = it },
+                    onSelectFilter = { genieAcsSelectedFilter = it },
+                    onRefreshList = { refreshGenieAcsDevices() },
+                    onOpenConfigurePppoe = { device, customer ->
+                        configPppoeInitialDevice = device
+                        configPppoeInitialCustomer = customer
+                        configPppoeGenieError = null
+                        showConfigurePppoeGenie = true
+                    },
+                    onOpenChangeWifi = { device ->
+                        changeWifiGenieError = null
+                        changeWifiTargetDevice = device
+                    },
+                    onRebootRouterClick = { device ->
+                        rebootRouterTargetDevice = device
+                    },
+                    onRefreshRouterClick = { device ->
+                        val busyKey = "refresh_${device.uniqueKey}"
+                        if (busyKey !in busyGenieDeviceKeys) {
+                            busyGenieDeviceKeys = busyGenieDeviceKeys + busyKey
+                            scope.launch {
+                                val res = repository.refreshGenieAcsRouter(device)
+                                busyGenieDeviceKeys = busyGenieDeviceKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "⚡ Queued refresh_router for ${device.displaySerial}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Refresh router failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                )
+            } else if (activeSection == "olt_health") {
+                oltHealthStatusItems(
+                    statusSnapshot = oltStatusSnapshot,
+                    allOnus = oltOnuResponse?.data.orEmpty(),
+                    isLoading = isLoadingOltOnus,
+                    isRefreshingOltCommand = isRefreshingOltCommand,
+                    isAutoLinking = isAutoLinkingOlt,
+                    busyCommandKeys = busyOltCommandKeys,
+                    onRefreshFirestore = { refreshOltOnus() },
+                    onRefreshOltNow = {
+                        if (!isRefreshingOltCommand) {
+                            isRefreshingOltCommand = true
+                            scope.launch {
+                                val res = repository.requestRefreshOlt()
+                                isRefreshingOltCommand = false
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "Sent refresh_olt command to olt_commands",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Refresh command failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onAutoLinkCustomers = {
+                        if (!isAutoLinkingOlt) {
+                            isAutoLinkingOlt = true
+                            scope.launch {
+                                val res = repository.autoLinkCustomers()
+                                isAutoLinkingOlt = false
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "Queued auto_link_customers in olt_commands",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Auto-link failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onBlacklistLoopAlert = { alert ->
+                        val busyKey = "blacklist_${alert.normalizedMac}"
+                        if (busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.blacklistOnuMac(
+                                    mac = alert.normalizedMac,
+                                    olt = alert.olt,
+                                    ponPort = alert.ponPort,
+                                    onuId = alert.onuId,
+                                    reason = alert.reason.ifBlank { "Loop detected" }
+                                )
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "Blacklisted looping MAC ${alert.normalizedMac}",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Blacklist failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onApproveUnauthOnu = { unauth ->
+                        val busyKey = "approve_${unauth.uniqueKey}"
+                        if (busyKey !in busyOltCommandKeys) {
+                            busyOltCommandKeys = busyOltCommandKeys + busyKey
+                            scope.launch {
+                                val res = repository.approveUnauthOnu(unauth)
+                                busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                res.fold(
+                                    onSuccess = {
+                                        Toast.makeText(
+                                            context,
+                                            "Approve & Bind queued for ${if (unauth.hasValidMac) unauth.normalizedMac else unauth.serialNumber}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    },
+                                    onFailure = { err ->
+                                        Toast.makeText(
+                                            context,
+                                            "Approve failed: ${err.localizedMessage ?: "Check connection"}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    onTogglePonClick = { target ->
+                        if (target.enable) {
+                            val busyKey = "pon_${target.olt}_${target.ponPort}"
+                            if (busyKey !in busyOltCommandKeys) {
+                                busyOltCommandKeys = busyOltCommandKeys + busyKey
+                                scope.launch {
+                                    val res = repository.togglePonPort(
+                                        olt = target.olt,
+                                        ponPort = target.ponPort,
+                                        enabled = true
+                                    )
+                                    busyOltCommandKeys = busyOltCommandKeys - busyKey
+                                    res.fold(
+                                        onSuccess = {
+                                            Toast.makeText(
+                                                context,
+                                                "Enable PON queued for ${target.olt} • ${target.ponPort}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        },
+                                        onFailure = { err ->
+                                            Toast.makeText(
+                                                context,
+                                                "PON toggle failed: ${err.localizedMessage ?: "Check connection"}",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            togglePonTarget = target
+                        }
                     }
                 )
             } else {
@@ -3939,6 +4283,139 @@ fun DashboardScreen(
                                 Toast.makeText(
                                     context,
                                     "PON toggle failed: ${err.localizedMessage ?: "Check connection"}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    if (showConfigurePppoeGenie) {
+        val registeredCustomers = remember(customerEntries) {
+            customerEntries.filter { it.collection == "customers" }
+        }
+        ConfigurePppoeGenieDialog(
+            initialDevice = configPppoeInitialDevice,
+            initialCustomer = configPppoeInitialCustomer,
+            connectedRouters = genieAcsSnapshot?.devices.orEmpty(),
+            registeredCustomers = registeredCustomers,
+            oltOnus = oltOnuResponse?.data.orEmpty(),
+            isSaving = isSavingGeniePppoe,
+            errorText = configPppoeGenieError,
+            onDismiss = {
+                if (!isSavingGeniePppoe) {
+                    showConfigurePppoeGenie = false
+                    configPppoeInitialDevice = null
+                    configPppoeInitialCustomer = null
+                    configPppoeGenieError = null
+                }
+            },
+            onSubmit = { deviceId, ontSerial, customerName, userId, customerDocId, pppoeUsername, pppoePassword, pppoeServiceName, matchedOnu ->
+                if (!isSavingGeniePppoe) {
+                    isSavingGeniePppoe = true
+                    configPppoeGenieError = null
+                    scope.launch {
+                        val res = repository.provisionGenieAcsWan(
+                            deviceId = deviceId,
+                            ontSerial = ontSerial,
+                            customerName = customerName,
+                            userId = userId,
+                            customerDocId = customerDocId,
+                            pppoeUsername = pppoeUsername,
+                            pppoePassword = pppoePassword,
+                            pppoeServiceName = pppoeServiceName,
+                            matchedOnu = matchedOnu
+                        )
+                        isSavingGeniePppoe = false
+                        res.fold(
+                            onSuccess = {
+                                showConfigurePppoeGenie = false
+                                configPppoeInitialDevice = null
+                                configPppoeInitialCustomer = null
+                                val matchNote = matchedOnu?.let { " + ${it.olt} ${it.onuId}" }.orEmpty()
+                                Toast.makeText(
+                                    context,
+                                    "⚙️ Queued provision_wan for $ontSerial$matchNote",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                configPppoeGenieError = err.localizedMessage ?: "Failed to queue provision_wan."
+                            }
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    changeWifiTargetDevice?.let { targetDevice ->
+        ChangeWifiGenieDialog(
+            device = targetDevice,
+            isSaving = isSavingGenieWifi,
+            errorText = changeWifiGenieError,
+            onDismiss = {
+                if (!isSavingGenieWifi) {
+                    changeWifiTargetDevice = null
+                    changeWifiGenieError = null
+                }
+            },
+            onConfirm = { newSsid, newPassword ->
+                if (!isSavingGenieWifi) {
+                    isSavingGenieWifi = true
+                    changeWifiGenieError = null
+                    scope.launch {
+                        val res = repository.updateGenieAcsWifi(targetDevice, newSsid, newPassword)
+                        isSavingGenieWifi = false
+                        res.fold(
+                            onSuccess = {
+                                changeWifiTargetDevice = null
+                                Toast.makeText(
+                                    context,
+                                    "📶 Queued update_wifi ($newSsid) for ${targetDevice.displaySerial}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                changeWifiGenieError = err.localizedMessage ?: "Failed to queue Wi-Fi update."
+                            }
+                        )
+                    }
+                }
+            }
+        )
+    }
+
+    rebootRouterTargetDevice?.let { targetDevice ->
+        ConfirmRebootRouterDialog(
+            device = targetDevice,
+            isSubmitting = isRebootingGenieRouter,
+            onDismiss = { if (!isRebootingGenieRouter) rebootRouterTargetDevice = null },
+            onConfirm = {
+                if (!isRebootingGenieRouter) {
+                    val busyKey = "reboot_${targetDevice.uniqueKey}"
+                    isRebootingGenieRouter = true
+                    busyGenieDeviceKeys = busyGenieDeviceKeys + busyKey
+                    scope.launch {
+                        val res = repository.rebootGenieAcsRouter(targetDevice)
+                        isRebootingGenieRouter = false
+                        busyGenieDeviceKeys = busyGenieDeviceKeys - busyKey
+                        res.fold(
+                            onSuccess = {
+                                rebootRouterTargetDevice = null
+                                Toast.makeText(
+                                    context,
+                                    "🔄 Queued reboot_router for ${targetDevice.displaySerial}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            },
+                            onFailure = { err ->
+                                Toast.makeText(
+                                    context,
+                                    "Reboot router failed: ${err.localizedMessage ?: "Check connection"}",
                                     Toast.LENGTH_LONG
                                 ).show()
                             }

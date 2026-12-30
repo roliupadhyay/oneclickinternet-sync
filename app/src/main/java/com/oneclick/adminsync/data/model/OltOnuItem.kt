@@ -303,10 +303,21 @@ data class OltDeviceStatus(
         }
 }
 
+data class OltAlarmItem(
+    val olt: String = "",
+    val message: String = "",
+    val severity: String = "INFO",
+    val timestamp: String = ""
+) {
+    val uniqueKey: String
+        get() = "${olt}_${severity}_${timestamp}_${message}".hashCode().toString()
+}
+
 data class OltStatusSnapshot(
     val devices: List<OltDeviceStatus> = emptyList(),
     val loopAlerts: List<OltLoopAlert> = emptyList(),
     val unauthOnus: List<OltUnauthOnuItem> = emptyList(),
+    val alarms: List<OltAlarmItem> = emptyList(),
     val lastUpdated: String = ""
 ) {
     val allUnauthOnus: List<OltUnauthOnuItem>

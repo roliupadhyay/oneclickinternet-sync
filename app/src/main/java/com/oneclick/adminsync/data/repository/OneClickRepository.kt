@@ -16,6 +16,9 @@ import com.oneclick.adminsync.data.model.CustomerLogItem
 import com.oneclick.adminsync.data.model.GatewayModesState
 import com.oneclick.adminsync.data.model.NoticeConstants
 import com.oneclick.adminsync.data.model.NoticeType
+import com.oneclick.adminsync.data.model.GenieAcsDevice
+import com.oneclick.adminsync.data.model.GenieAcsDevicesSnapshot
+import com.oneclick.adminsync.data.model.OltAlarmItem
 import com.oneclick.adminsync.data.model.OltDeviceStatus
 import com.oneclick.adminsync.data.model.OltLoopAlert
 import com.oneclick.adminsync.data.model.OltOnuItem
@@ -5704,15 +5707,124 @@ class OneClickRepository(context: Context) {
         return items.distinctBy { if (it.hasValidMac) "${it.olt}_${it.normalizedMac}" else it.uniqueKey }
     }
 
+    private fun isIgnoredOltAlarmMessage(msg: String): Boolean {
+        val lower = msg.trim().lowercase(Locale.ROOT)
+        return lower.contains("user login") ||
+            lower.contains("user logout") ||
+            lower.contains("user logged in") ||
+            lower.contains("user logged out")
+    }
+
+    private fun parseAlarmMap(
+        map: Map<String, Any?>,
+        defaultOlt: String
+    ): OltAlarmItem? {
+        val message = extractScalarString(
+            map,
+            "message",
+            "alarm",
+            "description",
+            "desc",
+            "text",
+            "info",
+            "content",
+            "event"
+        )
+        if (message.isBlank() || isIgnoredOltAlarmMessage(message)) return null
+        val olt = extractScalarString(map, "olt", "oltName", "oltId").ifBlank { defaultOlt }
+        val severity = extractScalarString(map, "severity", "level", "type", "status")
+            .ifBlank { "WARN" }
+            .uppercase(Locale.ROOT)
+        val ts = formatRawTimestampField(
+            map["timestamp"] ?: map["time"] ?: map["createdAt"] ?: map["date"]
+        )
+        return OltAlarmItem(olt = olt, message = message, severity = severity, timestamp = ts)
+    }
+
+    private fun parseAlarmsFromJsonString(
+        rawJson: String,
+        defaultOlt: String
+    ): List<OltAlarmItem> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true) || trimmed == "[]") {
+            return emptyList()
+        }
+        val items = mutableListOf<OltAlarmItem>()
+        try {
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    val elem = arr.opt(i)
+                    when (elem) {
+                        is JSONObject -> parseAlarmMap(jsonObjectToMap(elem), defaultOlt)?.let(items::add)
+                        is String -> {
+                            if (elem.isNotBlank() && !isIgnoredOltAlarmMessage(elem)) {
+                                items.add(OltAlarmItem(olt = defaultOlt, message = elem.trim(), severity = "WARN"))
+                            }
+                        }
+                    }
+                }
+            } else if (trimmed.startsWith("{")) {
+                val obj = JSONObject(trimmed)
+                val nested = obj.optJSONArray("alarms") ?: obj.optJSONArray("data")
+                if (nested != null) {
+                    for (i in 0 until nested.length()) {
+                        val elem = nested.optJSONObject(i) ?: continue
+                        parseAlarmMap(jsonObjectToMap(elem), defaultOlt)?.let(items::add)
+                    }
+                } else {
+                    parseAlarmMap(jsonObjectToMap(obj), defaultOlt)?.let(items::add)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Failed parsing alarmsJson for $defaultOlt: ${e.message}")
+        }
+        return items
+    }
+
+    private fun parseOltAlarms(
+        data: Map<String, Any>,
+        defaultOlt: String
+    ): List<OltAlarmItem> {
+        val items = mutableListOf<OltAlarmItem>()
+        listOfNotNull(data["alarmsJson"]?.toString(), data["alarms_json"]?.toString()).forEach { str ->
+            items.addAll(parseAlarmsFromJsonString(str, defaultOlt))
+        }
+        val rawAlarms = data["alarms"]
+        when (rawAlarms) {
+            is String -> items.addAll(parseAlarmsFromJsonString(rawAlarms, defaultOlt))
+            is List<*> -> rawAlarms.forEach { entry ->
+                when (entry) {
+                    is Map<*, *> -> {
+                        val map = entry.entries
+                            .filter { it.key != null }
+                            .associate { it.key.toString() to it.value }
+                        parseAlarmMap(map, defaultOlt)?.let(items::add)
+                    }
+                    is String -> {
+                        if (entry.isNotBlank() && !isIgnoredOltAlarmMessage(entry)) {
+                            items.add(OltAlarmItem(olt = defaultOlt, message = entry.trim(), severity = "WARN"))
+                        }
+                    }
+                }
+            }
+        }
+        return items.distinctBy { it.uniqueKey }
+    }
+
     private fun buildOltStatusSnapshot(docs: List<DocumentSnapshot>): OltStatusSnapshot {
         val deviceMap = LinkedHashMap<String, OltDeviceStatus>()
         val topLevelLoops = mutableListOf<OltLoopAlert>()
         val topLevelUnauth = mutableListOf<OltUnauthOnuItem>()
+        val topLevelAlarms = mutableListOf<OltAlarmItem>()
         var latestUpdated = ""
 
         docs.forEach { doc ->
-            val data = doc.data ?: return@forEach
             val docId = doc.id.trim()
+            if (docId.equals("GENIEACS_DEVICES", ignoreCase = true)) {
+                return@forEach
+            }
+            val data = doc.data ?: return@forEach
             val oltRaw = extractScalarString(data, "olt", "oltName", "oltId", "name")
             val oltKey = when {
                 oltRaw.isNotBlank() -> oltRaw.uppercase(Locale.ROOT)
@@ -5741,6 +5853,7 @@ class OneClickRepository(context: Context) {
             topLevelLoops.addAll(docLoops)
             val docUnauth = parseUnauthOnus(data, oltKey)
             topLevelUnauth.addAll(docUnauth)
+            topLevelAlarms.addAll(parseOltAlarms(data, oltKey))
 
             val isFlatPortDoc = uplinks.isEmpty() && pons.isEmpty() &&
                 (data.containsKey("port") || data.containsKey("portName") || data.containsKey("portType") || data.containsKey("sfpPower") || data.containsKey("sfp_power"))
@@ -5789,6 +5902,7 @@ class OneClickRepository(context: Context) {
             unauthOnus = topLevelUnauth.distinctBy {
                 if (it.hasValidMac) "${it.olt}_${it.normalizedMac}" else it.uniqueKey
             },
+            alarms = topLevelAlarms.distinctBy { it.uniqueKey },
             lastUpdated = latestUpdated
         )
     }
@@ -5925,7 +6039,7 @@ class OneClickRepository(context: Context) {
 
     suspend fun editOnuDescription(onu: OltOnuItem, newDescription: String): Result<String> =
         enqueueOltCommand(
-            action = "edit_description",
+            action = "set_description",
             olt = onu.olt,
             ponPort = onu.ponPort,
             onuId = onu.onuId,
@@ -6015,4 +6129,306 @@ class OneClickRepository(context: Context) {
             Result.failure(e)
         }
     }
+
+    private fun parseGenieAcsDeviceMap(map: Map<String, Any?>): GenieAcsDevice? {
+        val deviceId = extractScalarString(map, "deviceId", "device_id", "id", "_id")
+        val serial = extractScalarString(map, "serialNumber", "serial_number", "serial", "ontSerial", "sn")
+        val manufacturer = extractScalarString(map, "manufacturer", "vendor", "brand")
+        val model = extractScalarString(map, "model", "productClass", "product_class", "modelName")
+        val statusRaw = extractScalarString(map, "status", "state", "connectionStatus")
+        val onlineExplicit = map["online"] ?: map["isOnline"] ?: map["is_online"]
+        val isOnline = when (onlineExplicit) {
+            is Boolean -> onlineExplicit
+            is Number -> onlineExplicit.toInt() != 0
+            is String -> onlineExplicit.trim().lowercase(Locale.ROOT) in setOf("true", "1", "yes", "online", "up", "connected")
+            else -> {
+                val s = statusRaw.trim().lowercase(Locale.ROOT)
+                s == "online" || s == "up" || s == "connected" || s == "active"
+            }
+        }
+        val pppoeUsername = extractScalarString(
+            map,
+            "pppoeUsername",
+            "pppoe_username",
+            "pppoeUser",
+            "username",
+            "wanUsername"
+        )
+        val wifiSsid = extractScalarString(
+            map,
+            "wifiSsid",
+            "wifi_ssid",
+            "ssid",
+            "wlanSsid",
+            "ssid24"
+        )
+        val wanIp = extractScalarString(
+            map,
+            "wanIp",
+            "wan_ip",
+            "ip",
+            "ipAddress",
+            "externalIp"
+        )
+        val mac = extractScalarString(
+            map,
+            "mac",
+            "wanMac",
+            "onuMac",
+            "macAddress",
+            "mac_address"
+        )
+        val customerName = extractScalarString(
+            map,
+            "customerName",
+            "customer_name",
+            "customer",
+            "subscriberName",
+            "ownerName"
+        )
+        val lastInform = formatRawTimestampField(
+            map["lastInform"] ?: map["last_inform"] ?: map["lastSeen"] ?: map["updatedAt"]
+        )
+        if (deviceId.isBlank() && serial.isBlank() && mac.isBlank()) return null
+        return GenieAcsDevice(
+            deviceId = deviceId,
+            serialNumber = serial,
+            manufacturer = manufacturer,
+            model = model,
+            isOnline = isOnline,
+            statusRaw = statusRaw.ifBlank { if (isOnline) "Online" else "Offline" },
+            pppoeUsername = pppoeUsername,
+            wifiSsid = wifiSsid,
+            wanIp = wanIp,
+            mac = mac,
+            customerName = customerName,
+            lastInform = lastInform
+        )
+    }
+
+    private fun parseGenieAcsSnapshot(doc: DocumentSnapshot?): GenieAcsDevicesSnapshot {
+        val data = doc?.data ?: return GenieAcsDevicesSnapshot()
+        val lastUpdated = formatRawTimestampField(
+            data["updatedAt"] ?: data["lastUpdated"] ?: data["syncedAt"] ?: data["timestamp"]
+        )
+        val devices = mutableListOf<GenieAcsDevice>()
+        val rawJson = (data["devicesJson"] ?: data["devices_json"])?.toString()?.trim().orEmpty()
+        if (rawJson.isNotBlank() && !rawJson.equals("null", ignoreCase = true) && rawJson != "[]") {
+            try {
+                if (rawJson.startsWith("[")) {
+                    val arr = JSONArray(rawJson)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        parseGenieAcsDeviceMap(jsonObjectToMap(obj))?.let(devices::add)
+                    }
+                } else if (rawJson.startsWith("{")) {
+                    val root = JSONObject(rawJson)
+                    val arr = root.optJSONArray("devices") ?: root.optJSONArray("data")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            parseGenieAcsDeviceMap(jsonObjectToMap(obj))?.let(devices::add)
+                        }
+                    } else {
+                        parseGenieAcsDeviceMap(jsonObjectToMap(root))?.let(devices::add)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w("OneClickRepo", "Failed parsing GENIEACS_DEVICES devicesJson: ${e.message}")
+            }
+        }
+        if (devices.isEmpty()) {
+            val rawList = data["devices"]
+            if (rawList is List<*>) {
+                rawList.forEach { entry ->
+                    if (entry is Map<*, *>) {
+                        val map = entry.entries
+                            .filter { it.key != null }
+                            .associate { it.key.toString() to it.value }
+                        parseGenieAcsDeviceMap(map)?.let(devices::add)
+                    }
+                }
+            }
+        }
+        val sorted = devices
+            .distinctBy { it.uniqueKey }
+            .sortedWith(compareByDescending<GenieAcsDevice> { it.isOnline }.thenBy { it.displaySerial.uppercase(Locale.ROOT) })
+        return GenieAcsDevicesSnapshot(devices = sorted, lastUpdated = lastUpdated)
+    }
+
+    /**
+     * Real-time listener reading connected GenieACS ONT routers strictly from
+     * Firestore `olt_status_v2/GENIEACS_DEVICES` (`devicesJson`) — zero IP exposure.
+     */
+    fun observeGenieAcsDevices(): Flow<Result<GenieAcsDevicesSnapshot>> = callbackFlow {
+        val registration = db.collection("olt_status_v2")
+            .document("GENIEACS_DEVICES")
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    Log.w("OneClickRepo", "observeGenieAcsDevices error: ${error.message}")
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                trySend(Result.success(parseGenieAcsSnapshot(snapshot)))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun fetchGenieAcsDevices(): Result<GenieAcsDevicesSnapshot> = withContext(Dispatchers.IO) {
+        try {
+            val snap = db.collection("olt_status_v2")
+                .document("GENIEACS_DEVICES")
+                .get()
+                .await()
+            Result.success(parseGenieAcsSnapshot(snap))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "fetchGenieAcsDevices failed", e)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Queues a GenieACS `provision_wan` command in `router_commands` (NO VLAN field)
+     * with matched `olt`, `onuId`, `mac`, and `customerName` so the private worker
+     * configures PPPoE and updates the live DBC OLT Description automatically.
+     */
+    suspend fun provisionGenieAcsWan(
+        deviceId: String,
+        ontSerial: String,
+        customerName: String,
+        userId: String,
+        customerDocId: String,
+        pppoeUsername: String,
+        pppoePassword: String,
+        pppoeServiceName: String,
+        matchedOnu: OltOnuItem?
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanSerial = ontSerial.trim()
+            val cleanPppoeUser = pppoeUsername.trim()
+            val cleanCustomerName = customerName.trim().ifBlank { cleanPppoeUser }
+            val cleanServiceName = pppoeServiceName.trim()
+            if (cleanSerial.isBlank() && deviceId.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Select a router or enter an ONT Serial."))
+            }
+            if (cleanPppoeUser.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("PPPoE Username is required."))
+            }
+            if (pppoePassword.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("PPPoE Password is required."))
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "action" to "provision_wan",
+                "triggerMode" to "manual_admin_confirm",
+                "status" to "pending",
+                "deviceId" to deviceId.trim().ifBlank { cleanSerial },
+                "ontSerial" to cleanSerial,
+                "serialNumber" to cleanSerial,
+                "customerName" to cleanCustomerName,
+                "description" to cleanCustomerName,
+                "pppoeUsername" to cleanPppoeUser,
+                "pppoePassword" to pppoePassword,
+                "pppoeServiceName" to cleanServiceName,
+                "requestedBy" to "admin",
+                "source" to "OneClickAdmin_Sync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            if (userId.isNotBlank()) payload["userId"] = userId.trim()
+            if (matchedOnu != null) {
+                if (matchedOnu.olt.isNotBlank()) payload["olt"] = matchedOnu.olt
+                if (matchedOnu.ponPort.isNotBlank()) {
+                    payload["pon"] = matchedOnu.ponPort
+                    payload["ponPort"] = matchedOnu.ponPort
+                }
+                if (matchedOnu.onuId.isNotBlank()) payload["onuId"] = matchedOnu.onuId
+                if (matchedOnu.hasValidMac) payload["mac"] = matchedOnu.normalizedMac
+            }
+
+            val commandDocRef = db.collection("router_commands").document()
+            val batch = db.batch()
+            batch.set(commandDocRef, payload)
+            val cleanDocId = customerDocId.trim()
+            if (cleanDocId.isNotBlank()) {
+                val customerUpdates = hashMapOf<String, Any>(
+                    "ontSerial" to cleanSerial,
+                    "ont_serial" to cleanSerial,
+                    "pppoeUsername" to cleanPppoeUser,
+                    "pppoePassword" to pppoePassword,
+                    "pppoeServiceName" to cleanServiceName,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (matchedOnu != null && matchedOnu.hasValidMac) {
+                    customerUpdates["onuMac"] = matchedOnu.normalizedMac
+                }
+                batch.set(db.collection("customers").document(cleanDocId), customerUpdates, SetOptions.merge())
+            }
+            batch.commit().await()
+            Result.success(commandDocRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "provisionGenieAcsWan failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun enqueueRouterCommand(
+        action: String,
+        device: GenieAcsDevice,
+        extras: Map<String, Any> = emptyMap()
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val payload = hashMapOf<String, Any>(
+                "action" to action.trim().lowercase(Locale.ROOT),
+                "status" to "pending",
+                "triggerMode" to "manual_admin_confirm",
+                "deviceId" to device.displayId,
+                "ontSerial" to device.displaySerial,
+                "serialNumber" to device.displaySerial,
+                "requestedBy" to "admin",
+                "source" to "OneClickAdmin_Sync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            if (device.hasValidMac) payload["mac"] = device.normalizedMac
+            if (device.customerName.isNotBlank()) payload["customerName"] = device.customerName
+            if (device.pppoeUsername.isNotBlank()) payload["pppoeUsername"] = device.pppoeUsername
+            payload.putAll(extras)
+
+            val docRef = db.collection("router_commands").add(payload).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "enqueueRouterCommand($action) failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateGenieAcsWifi(
+        device: GenieAcsDevice,
+        newSsid: String,
+        newPassword: String
+    ): Result<String> = enqueueRouterCommand(
+        action = "update_wifi",
+        device = device,
+        extras = buildMap {
+            put("ssid", newSsid.trim())
+            put("wifiSsid", newSsid.trim())
+            if (newPassword.isNotBlank()) {
+                put("wifiPassword", newPassword)
+                put("password", newPassword)
+            }
+        }
+    )
+
+    suspend fun rebootGenieAcsRouter(device: GenieAcsDevice): Result<String> =
+        enqueueRouterCommand(action = "reboot_router", device = device)
+
+    suspend fun refreshGenieAcsRouter(device: GenieAcsDevice): Result<String> =
+        enqueueRouterCommand(action = "refresh_router", device = device)
 }
