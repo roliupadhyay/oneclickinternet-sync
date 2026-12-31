@@ -38,6 +38,7 @@ import com.oneclick.adminsync.data.model.PublishNoticeResult
 import com.oneclick.adminsync.data.model.ReferralRewardItem
 import com.oneclick.adminsync.data.model.ServiceRequestItem
 import com.oneclick.adminsync.data.model.SplitterBox
+import com.oneclick.adminsync.data.model.CctvCameraItem
 import com.oneclick.adminsync.data.model.TEST_PAYMENT_TTL_MS
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
@@ -7506,4 +7507,169 @@ class OneClickRepository(context: Context) {
             Result.failure(e)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Customer CCTV & Cameras (`cctv_cameras` collection & forward_camera action)
+    // -------------------------------------------------------------------------
+
+    private fun mapDocumentToCctvCamera(doc: DocumentSnapshot): CctvCameraItem? {
+        val data = doc.data ?: return null
+        val userId = extractScalarString(data, "userId", "customer_id", "customerId", "uid")
+        val customerName = extractScalarString(data, "customerName", "customer_name", "name")
+        val cctvName = extractScalarString(data, "cctvName", "cctv_name", "cameraName", "name").ifBlank { "IP Camera" }
+        val ipAddress = extractScalarString(data, "ipAddress", "ip_address", "ip", "host")
+        val port = extractDouble(data["port"] ?: data["cctvPort"]).toInt().let { if (it > 0) it else 554 }
+        val streamUrl = extractScalarString(data, "streamUrl", "stream_url", "rtspUrl", "url")
+        val username = extractScalarString(data, "username", "user")
+        val password = extractScalarString(data, "password", "pass")
+        val channelNo = extractDouble(data["channelNo"] ?: data["channel_no"] ?: data["channel"]).toInt().let { if (it > 0) it else 1 }
+        val cameraModel = extractScalarString(data, "cameraModel", "camera_model", "model", "brand").ifBlank { "IP Camera / DVR" }
+        val status = extractScalarString(data, "status", "state").ifBlank { "Active" }
+        val timestamp = (data["timestamp"] as? Timestamp) ?: extractTimestamp(data)
+
+        return CctvCameraItem(
+            id = doc.id,
+            userId = userId,
+            customerName = customerName,
+            cctvName = cctvName,
+            ipAddress = ipAddress,
+            port = port,
+            streamUrl = UnifiedCustomerEntry.sanitizeHttpUrl(streamUrl),
+            username = username,
+            password = password,
+            channelNo = channelNo,
+            cameraModel = cameraModel,
+            status = status,
+            timestamp = timestamp
+        )
+    }
+
+    fun observeCctvCameras(): Flow<Result<List<CctvCameraItem>>> = callbackFlow {
+        val registration = db.collection("cctv_cameras")
+            .limit(500L)
+            .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                if (error != null) {
+                    Log.w("OneClickRepo", "observeCctvCameras error: ${error.message}")
+                    trySend(Result.failure(error))
+                    return@addSnapshotListener
+                }
+                val items = snapshot?.documents
+                    ?.mapNotNull(::mapDocumentToCctvCamera)
+                    ?.sortedByDescending { it.timestamp.seconds }
+                    .orEmpty()
+                trySend(Result.success(items))
+            }
+        awaitClose { registration.remove() }
+    }
+
+    suspend fun saveCctvCamera(camera: CctvCameraItem): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanIp = camera.ipAddress.trim()
+            if (cleanIp.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Camera IP Address is required."))
+            }
+            val isNew = camera.id.isBlank()
+            val docRef = if (isNew) {
+                db.collection("cctv_cameras").document()
+            } else {
+                db.collection("cctv_cameras").document(camera.id.trim())
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "userId" to camera.userId.trim(),
+                "customerName" to camera.customerName.trim(),
+                "cctvName" to camera.cctvName.trim().ifBlank { "IP Camera" },
+                "ipAddress" to cleanIp,
+                "port" to camera.port.coerceAtLeast(1),
+                "streamUrl" to camera.streamUrl.trim(),
+                "username" to camera.username.trim(),
+                "password" to camera.password,
+                "channelNo" to camera.channelNo.coerceAtLeast(1),
+                "cameraModel" to camera.cameraModel.trim().ifBlank { "IP Camera" },
+                "status" to camera.status.trim().ifBlank { "Active" },
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedBy" to "admin"
+            )
+            if (isNew) {
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+
+            docRef.set(payload, SetOptions.merge()).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "saveCctvCamera failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCctvCamera(camera: CctvCameraItem): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            if (camera.id.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Camera ID is missing."))
+            }
+            db.collection("cctv_cameras").document(camera.id.trim()).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "deleteCctvCamera failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun forwardCctvCamera(
+        camera: CctvCameraItem,
+        device: GenieAcsDevice? = null,
+        customer: UnifiedCustomerEntry? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val resolvedSerial = device?.displaySerial?.takeUnless { it == "Unknown" }
+                ?: customer?.ontSerial?.trim().orEmpty()
+            val resolvedDeviceId = device?.displayId?.takeUnless { it == "Unknown" }
+                ?: resolvedSerial
+            val resolvedUserId = camera.userId.trim().ifBlank { customer?.userId.orEmpty() }
+            val resolvedCustomerName = camera.customerName.trim().ifBlank { customer?.name.orEmpty() }
+
+            if (camera.ipAddress.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Camera IP Address is required for port forwarding."))
+            }
+
+            val payload = hashMapOf<String, Any>(
+                "action" to "forward_camera",
+                "triggerMode" to "manual_admin_confirm",
+                "status" to "pending",
+                "cctvId" to camera.id,
+                "cctvName" to camera.displayTitle,
+                "ip" to camera.ipAddress,
+                "port" to camera.port,
+                "streamUrl" to camera.streamUrl,
+                "channelNo" to camera.channelNo,
+                "username" to camera.username,
+                "password" to camera.password,
+                "requestedBy" to "admin",
+                "source" to "OneClickAdmin_Sync",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "createdAtMs" to System.currentTimeMillis()
+            )
+            if (resolvedDeviceId.isNotBlank()) payload["deviceId"] = resolvedDeviceId
+            if (resolvedSerial.isNotBlank()) {
+                payload["ontSerial"] = resolvedSerial
+                payload["serialNumber"] = resolvedSerial
+            }
+            if (resolvedUserId.isNotBlank()) payload["userId"] = resolvedUserId
+            if (resolvedCustomerName.isNotBlank()) payload["customerName"] = resolvedCustomerName
+
+            val docRef = db.collection("router_commands").document()
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "forwardCctvCamera failed", e)
+            Result.failure(e)
+        }
+    }
 }
+
