@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,6 +28,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import com.oneclick.adminsync.data.model.GenieAcsConnectedDevice
 import com.oneclick.adminsync.data.model.GenieAcsDevice
 import com.oneclick.adminsync.data.model.GenieAcsDevicesSnapshot
@@ -58,7 +67,8 @@ fun LazyListScope.genieAcsAutoConfigItems(
     onRebootRouterClick: (GenieAcsDevice) -> Unit,
     onRefreshRouterClick: (GenieAcsDevice) -> Unit,
     onToggleGamingMode: (device: GenieAcsDevice, matchedCustomer: UnifiedCustomerEntry?, matchedOnu: OltOnuItem?, enable: Boolean) -> Unit = { _, _, _, _ -> },
-    onOpenAiCopilot: (device: GenieAcsDevice, matchedCustomer: UnifiedCustomerEntry?, matchedOnu: OltOnuItem?) -> Unit = { _, _, _ -> }
+    onOpenAiCopilot: (device: GenieAcsDevice, matchedCustomer: UnifiedCustomerEntry?, matchedOnu: OltOnuItem?) -> Unit = { _, _, _ -> },
+    onOpenGenieWebPanel: () -> Unit = {}
 ) {
     val allDevices = snapshot?.devices.orEmpty()
     val filteredDevices = allDevices.filter { dev ->
@@ -89,6 +99,11 @@ fun LazyListScope.genieAcsAutoConfigItems(
                 }
         }
         matchesFilter && matchesQuery
+    }
+
+    // 0. Ready-to-Use Router TR-069 Setup Guide Card
+    item(key = "genieacs_tr069_guide") {
+        GenieAcsTr069GuideCard()
     }
 
     // 1. Header Card + Quick Configure PPPoE Button (Zero IP Exposure)
@@ -156,6 +171,29 @@ fun LazyListScope.genieAcsAutoConfigItems(
                         }
                     }
                 }
+
+                // In-App Full GenieACS Web Panel Button
+                OutlinedButton(
+                    onClick = onOpenGenieWebPanel,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = GenieAccentIndigo,
+                        containerColor = GenieAccentIndigo.copy(alpha = 0.08f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("genieacs_open_web_panel_button")
+                ) {
+                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "🖥️ Open Full GenieACS Panel Inside App",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
                 Button(
                     onClick = { onOpenConfigurePppoe(null, null) },
                     shape = RoundedCornerShape(12.dp),
@@ -1367,3 +1405,176 @@ fun ConfirmRebootRouterDialog(
         }
     )
 }
+
+@Composable
+fun GenieAcsTr069GuideCard() {
+    var expanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = GenieAccentIndigo.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, GenieAccentIndigo.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Router, contentDescription = null, tint = GenieAccentIndigo)
+                    Column {
+                        Text(
+                            text = "Ready-to-Use Router TR-069 Setup Guide",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Tap 1-tap copy buttons below for router portal (192.168.1.1)",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand"
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Tr069GuideRow(label = "ACS Server URL", value = "http://45.195.129.231:7547", context = context)
+                Tr069GuideRow(label = "ACS Username", value = "Blank (Keep Empty)", context = context)
+                Tr069GuideRow(label = "ACS Password", value = "Blank (Keep Empty)", context = context)
+                Tr069GuideRow(label = "Periodic Inform", value = "Enable | Interval: 60s", context = context)
+                Tr069GuideRow(label = "WAN Service Mode", value = "INTERNET_TR069", context = context)
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = GenieAccentIndigo.copy(alpha = 0.2f))
+                Text(
+                    text = "Step-by-Step Instructions:\n1) Open router gateway `192.168.1.1` in browser.\n2) Navigate to Network / Advanced -> TR-069 (CWMP).\n3) Paste ACS URL `http://45.195.129.231:7547`.\n4) Set Periodic Inform to Enable and Interval to `60` seconds.\n5) Click Save. Router automatically registers and appears below within 60 seconds.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 16.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tr069GuideRow(label: String, value: String, context: Context) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = label, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(text = value, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
+            OutlinedButton(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+                    Toast.makeText(context, "$label copied!", Toast.LENGTH_SHORT).show()
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(13.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Copy", fontSize = 11.sp)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GenieAcsWebPanelDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val url = "http://45.195.129.231:3000"
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 8.dp
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("GenieACS Full Control Panel", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text("http://45.195.129.231:3000", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                            context.startActivity(intent)
+                        }) {
+                            Icon(Icons.Default.OpenInBrowser, contentDescription = "Open in Browser", tint = GenieAccentIndigo)
+                        }
+                    }
+                )
+                HorizontalDivider()
+                Box(modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)) {
+                    AndroidView(
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                settings.javaScriptEnabled = true
+                                settings.domStorageEnabled = true
+                                settings.loadWithOverviewMode = true
+                                settings.useWideViewPort = true
+                                webViewClient = WebViewClient()
+                                loadUrl(url)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+

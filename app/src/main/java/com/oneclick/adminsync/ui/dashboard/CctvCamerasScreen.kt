@@ -175,6 +175,11 @@ fun CctvCamerasScreen(
                 }
             }
 
+            // Mobile Data & Port Forwarding Guide Card
+            item(key = "cctv_mobile_guide_card") {
+                CctvMobileDataGuideCard()
+            }
+
             // Filter Chips
             item(key = "cctv_filters") {
                 val filters = listOf("All", "Active", "IP Cam", "DVR")
@@ -737,3 +742,60 @@ fun AddEditCctvCameraDialog(
         }
     }
 }
+
+@Composable
+private fun CctvMobileDataGuideCard() {
+    var expanded by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = CctvAccentTeal.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, CctvAccentTeal.copy(alpha = 0.28f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.CellTower, contentDescription = null, tint = CctvAccentTeal)
+                    Text(
+                        text = "How Customer Cameras Work on 4G/5G Mobile Data",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.5.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand"
+                    )
+                }
+            }
+            Text(
+                text = "When customers view CCTV cameras from their phones on 4G/5G mobile data away from home, the GenieACS router automatically sets up port forwarding (forward_camera) mapping WAN port to camera RTSP/ONVIF port.",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (expanded) {
+                HorizontalDivider(color = CctvAccentTeal.copy(alpha = 0.2f))
+                Text(
+                    text = "Setup Steps:\n1) Connect camera / DVR to customer router LAN port.\n2) Assign static local IP (e.g. `192.168.1.100`) and RTSP port (`554`).\n3) Tap + below to link camera in OneClickAdmin_Sync.\n4) Tap 1-Tap Port Forwarding to push `forward_camera` command via GenieACS TR-069 instantly.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 15.sp
+                )
+            }
+        }
+    }
+}
+

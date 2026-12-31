@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import com.oneclick.adminsync.data.model.OltAlarmItem
 import com.oneclick.adminsync.data.model.OltDeviceStatus
 import com.oneclick.adminsync.data.model.OltLoopAlert
@@ -138,6 +141,11 @@ fun LazyListScope.liveOltMonitorItems(
                 (linkedCust?.userId?.lowercase(Locale.ROOT)?.contains(q) == true)
         }
         matchesChip && matchesPort && matchesQuery
+    }
+
+    // 0. Direct OLT Access & Backup Router Setup Card
+    item(key = "olt_direct_access_guide") {
+        OltDirectAccessGuideCard()
     }
 
     // 1. Compact Header Banner (Zero IP Exposure — ONU list ONLY; Ports/Loops/Unauth live in Health screen)
@@ -2171,3 +2179,112 @@ fun ConfirmTogglePonDialog(
         }
     )
 }
+
+@Composable
+fun OltDirectAccessGuideCard() {
+    var expanded by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = OltAccentCyan.copy(alpha = 0.08f),
+        border = BorderStroke(1.dp, OltAccentCyan.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.Router, contentDescription = null, tint = OltAccentCyan)
+                    Column {
+                        Text(
+                            text = "Direct OLT Access & Backup Router Setup",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Direct VPS OLT URLs & TL-WR840N VPN Tunnel config",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(onClick = { expanded = !expanded }) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (expanded) "Collapse" else "Expand"
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OltGuideRow(label = "OLT-1 Direct VPS URL", value = "https://45.195.129.231:8441/action/login.html", context = context)
+                OltGuideRow(label = "OLT-2 Direct VPS URL", value = "https://45.195.129.231:8442/action/login.html", context = context)
+            }
+
+            if (expanded) {
+                HorizontalDivider(color = OltAccentCyan.copy(alpha = 0.2f))
+                Text(
+                    text = "Backup Router (TL-WR840N) VPN Tunnel Guide:\n" +
+                            "• Blue WAN Port -> Connect OneBroadband / Intercity ISP (PPPoE + Service Name)\n" +
+                            "• Yellow LAN-1 -> OLT-1 AUX/MGMT Port (IP: 192.168.0.201, Gateway: 192.168.0.1)\n" +
+                            "• Yellow LAN-2 -> OLT-2 AUX/MGMT Port (IP: 192.168.0.202, Gateway: 192.168.0.1)\n" +
+                            "• L2TP VPN Server: `45.195.129.231` | Username: `oltbackup` | Password: `OneClickVpn2026`.",
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 16.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OltGuideRow(label: String, value: String, context: Context) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = label, fontSize = 10.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(text = value, fontSize = 12.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            }
+            OutlinedButton(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+                    Toast.makeText(context, "$label copied!", Toast.LENGTH_SHORT).show()
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+            ) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(13.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Copy", fontSize = 11.sp)
+            }
+        }
+    }
+}
+

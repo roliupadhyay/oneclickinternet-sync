@@ -246,6 +246,7 @@ fun DashboardScreen(
     var genieAcsSearchQuery by remember { mutableStateOf("") }
     var genieAcsSelectedFilter by remember { mutableStateOf("All") }
     var busyGenieDeviceKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showGenieWebPanel by remember { mutableStateOf(false) }
     var showConfigurePppoeGenie by remember { mutableStateOf(false) }
     var configPppoeInitialDevice by remember { mutableStateOf<GenieAcsDevice?>(null) }
     var configPppoeInitialCustomer by remember { mutableStateOf<UnifiedCustomerEntry?>(null) }
@@ -3512,7 +3513,8 @@ fun DashboardScreen(
                             router = device,
                             outageSnapshot = outageAlertsSnapshot
                         )
-                    }
+                    },
+                    onOpenGenieWebPanel = { showGenieWebPanel = true }
                 )
             } else if (activeSection == "olt_health") {
                 oltHealthStatusItems(
@@ -4122,6 +4124,11 @@ fun DashboardScreen(
             }
         )
     }
+
+    DashboardScreenRootContent(
+        showGenieWebPanel = showGenieWebPanel,
+        onDismissGenieWebPanel = { showGenieWebPanel = false }
+    )
 
     if (assignCustomerToBoxTarget != null) {
         val box = assignCustomerToBoxTarget!!
@@ -5154,3 +5161,14 @@ private data class DeleteFeedItemTarget(
     val title: String,
     val subtitle: String
 )
+
+@Composable
+fun DashboardScreenRootContent(
+    showGenieWebPanel: Boolean,
+    onDismissGenieWebPanel: () -> Unit
+) {
+    if (showGenieWebPanel) {
+        GenieAcsWebPanelDialog(onDismiss = onDismissGenieWebPanel)
+    }
+}
+
