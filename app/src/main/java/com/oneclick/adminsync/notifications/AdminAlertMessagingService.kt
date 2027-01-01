@@ -81,5 +81,38 @@ class AdminAlertMessagingService : FirebaseMessagingService() {
                 onComplete?.invoke(false)
             }
         }
+
+        fun cleanupFcmTokenOnLogout(
+            context: Context,
+            onComplete: ((Boolean) -> Unit)? = null
+        ) {
+            val appCtx = context.applicationContext
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_TOPIC_SUBSCRIBED, false)
+                .apply()
+            try {
+                if (FirebaseApp.getApps(appCtx).isEmpty()) {
+                    FirebaseApp.initializeApp(appCtx)
+                }
+                val messaging = FirebaseMessaging.getInstance()
+                messaging.unsubscribeFromTopic(TOPIC_ADMIN_ALERTS)
+                    .addOnCompleteListener {
+                        messaging.deleteToken()
+                            .addOnCompleteListener { delTask ->
+                                if (delTask.isSuccessful) {
+                                    Log.d(TAG, "FCM token cleaned up on logout")
+                                    onComplete?.invoke(true)
+                                } else {
+                                    Log.w(TAG, "FCM token deletion skipped/failed", delTask.exception)
+                                    onComplete?.invoke(false)
+                                }
+                            }
+                    }
+            } catch (e: Exception) {
+                Log.w(TAG, "FCM cleanup unavailable on logout: ${e.message}")
+                onComplete?.invoke(false)
+            }
+        }
     }
 }

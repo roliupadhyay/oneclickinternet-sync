@@ -105,8 +105,12 @@ fun InvoicePreviewDialog(
             source = source,
             onDismiss = onDismiss,
             onHome = onHome,
-            statusBadgeText = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT),
-            statusBadgeColor = if (item.isPaid) Color(0xFF048A5B) else Color(0xFFD97706),
+            statusBadgeText = when {
+                item.pendingBalance > 0.0 -> "PARTIAL / BALANCE DUE"
+                item.isPaid -> "PAID"
+                else -> item.status.uppercase(Locale.ROOT)
+            },
+            statusBadgeColor = if (item.isPaid && item.pendingBalance <= 0.0) Color(0xFF048A5B) else Color(0xFFD97706),
             isTestPaymentBadge = item.isTestPayment,
             saveAsTestTag = "invoice_save_as_button",
             saveToDownloadsTestTag = "invoice_download_pdf_button",

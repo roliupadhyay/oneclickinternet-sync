@@ -113,6 +113,21 @@ fun SmartPdfCustomerLoaderScreen(
         rows.count { it.selected && it.isValid && matchedOnuByRowId[it.localId] != null }
     }
 
+    val duplicateStats = remember(rows) {
+        val selected = rows.filter { it.selected && it.isValid }
+        val seenIds = mutableSetOf<String>()
+        val seenMobs = mutableSetOf<String>()
+        var dupIds = 0
+        var dupMobs = 0
+        selected.forEach { row ->
+            val idKey = row.cleanUserId.lowercase()
+            if (idKey.isNotBlank() && !seenIds.add(idKey)) dupIds++
+            val mob = row.normalizedMobile
+            if (mob.length == 10 && !seenMobs.add(mob)) dupMobs++
+        }
+        dupIds to dupMobs
+    }
+
     val filteredRows = remember(rows, previewSearch) {
         val q = previewSearch.trim()
         if (q.isBlank()) rows
@@ -380,6 +395,31 @@ fun SmartPdfCustomerLoaderScreen(
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (duplicateStats.first > 0 || duplicateStats.second > 0) {
+                item(key = "pdf_loader_duplicate_preview") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFFEF3C7),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth().testTag("pdf_duplicate_conflict_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.WarningAmber, contentDescription = null, tint = Color(0xFFB45309))
+                            Text(
+                                text = "Pre-Import Conflict Check: ${duplicateStats.first} duplicate User ID(s) and ${duplicateStats.second} duplicate 10-digit Mobile(s) detected. Duplicate entries and archived records will be safely skipped during import.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF78350F),
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }

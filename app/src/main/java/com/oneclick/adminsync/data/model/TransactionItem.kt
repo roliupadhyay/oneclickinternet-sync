@@ -49,7 +49,12 @@ data class TransactionItem(
     val deletedByAdmin: Boolean = false,
     val routerCategory: String = "",
     val routerModel: String = "",
-    val routerSupplier: String = ""
+    val routerSupplier: String = "",
+    val paidAmount: Double = -1.0,
+    val pendingBalance: Double = 0.0,
+    val promiseDate: String = "",
+    val baseMonths: Int = 0,
+    val extraFreeMonths: Int = 0
 ) {
     val isBooking: Boolean get() = collection == "bookings" || (collection != "tickets" && collection != "iptv_activations" && planType.contains("300", ignoreCase = true))
     val isRenewal: Boolean get() = collection == "renewals"

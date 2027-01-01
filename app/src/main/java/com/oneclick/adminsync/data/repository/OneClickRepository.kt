@@ -698,6 +698,12 @@ class OneClickRepository(context: Context) {
             "updatedAtMs" to nowMs
         )
 
+        val authOp = requireAuthorizedOperator()
+            ?: return@withContext Result.failure(SecurityException("Operator session required before issuing router commands."))
+        if (containsForbiddenLiveIp(cleanSerial, cleanPppoeUser, cleanServiceName)) {
+            return@withContext Result.failure(SecurityException("Blocked restricted IP address in command payload."))
+        }
+
         val commandDocRef = db.collection("router_commands").document()
         val commandPayload = hashMapOf<String, Any>(
             "userId" to cleanUserId,
@@ -708,7 +714,13 @@ class OneClickRepository(context: Context) {
             "pppoePassword" to pppoePassword,
             "pppoeServiceName" to cleanServiceName,
             "status" to "pending",
-            "createdAt" to FieldValue.serverTimestamp()
+            "operatorId" to authOp.first,
+            "operatorSessionId" to authOp.second,
+            "requestedBy" to authOp.first,
+            "timeoutMs" to COMMAND_TIMEOUT_MS,
+            "retryCount" to 0,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "createdAtMs" to nowMs
         )
 
         try {
@@ -716,6 +728,7 @@ class OneClickRepository(context: Context) {
             batch.set(db.collection("customers").document(cleanDocId), customerUpdates, SetOptions.merge())
             batch.set(commandDocRef, commandPayload)
             batch.commit().await()
+            writeCommandAuditLog("provision_wan", "router_commands", commandDocRef.id, authOp.first, "serial=$cleanSerial userId=$cleanUserId")
             Result.success(commandDocRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -1381,103 +1394,144 @@ class OneClickRepository(context: Context) {
             )
     }
 
-    private suspend fun getOperatorAuthDocument(): DocumentSnapshot? {
-        val docRef = db.collection("app_config").document("operator_auth")
-        return try {
-            docRef.get(Source.SERVER).await()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (serverErr: Exception) {
-            Log.w("OneClickRepo", "Server fetch for operator_auth failed, trying cache", serverErr)
+    data class OperatorAccountSummary(
+        val operatorId: String,
+        val role: String = "operator",
+        val active: Boolean = true,
+        val lastActiveMs: Long = 0L
+    )
+
+    private fun operatorApiUrls(pathSuffix: String = ""): List<String> = listOf(
+        "https://oneclickinternetbroadbandservices.com/api/admin/operators$pathSuffix",
+        "https://www.oneclickinternetbroadbandservices.com/api/admin/operators$pathSuffix"
+    )
+
+    private fun postOperatorApi(pathSuffix: String, jsonBody: JSONObject): Result<JSONObject> {
+        val sessionId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalSessionId(appContext).orEmpty()
+        val body = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        var lastError: Exception? = null
+        for (url in operatorApiUrls(pathSuffix)) {
             try {
-                docRef.get(Source.CACHE).await()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                null
+                val requestBuilder = Request.Builder()
+                    .url(url)
+                    .post(body)
+                    .header("Accept", "application/json")
+                if (sessionId.isNotBlank()) {
+                    requestBuilder.header("X-Operator-Session-Id", sessionId)
+                }
+                notifyHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        return Result.success(if (raw.isNotBlank()) JSONObject(raw) else JSONObject())
+                    }
+                    lastError = IllegalStateException("Server returned HTTP ${response.code}")
+                }
+            } catch (e: Exception) {
+                lastError = e
             }
         }
+        return Result.failure(lastError ?: IllegalStateException("Operator auth server unreachable."))
     }
 
-    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean {
+    private fun getOperatorApi(pathSuffix: String = ""): Result<JSONObject> {
+        val sessionId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalSessionId(appContext).orEmpty()
+        var lastError: Exception? = null
+        for (url in operatorApiUrls(pathSuffix)) {
+            try {
+                val requestBuilder = Request.Builder()
+                    .url(url)
+                    .get()
+                    .header("Accept", "application/json")
+                if (sessionId.isNotBlank()) {
+                    requestBuilder.header("X-Operator-Session-Id", sessionId)
+                }
+                notifyHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        return Result.success(if (raw.isNotBlank()) JSONObject(raw) else JSONObject())
+                    }
+                    lastError = IllegalStateException("Server returned HTTP ${response.code}")
+                }
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("Operator auth server unreachable."))
+    }
+
+    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean = withContext(Dispatchers.IO) {
         val inputUser = username.trim()
         val inputPass = password
+        if (inputUser.isBlank() || inputPass.isBlank()) return@withContext false
 
-        val doc = getOperatorAuthDocument()
-        val validUser: String
-        val validPass: String
-
-        if (doc != null && doc.exists()) {
-            validUser = doc.getString("username")?.trim()?.takeIf { it.isNotBlank() } ?: "oneclicknet"
-            val remotePass = doc.getString("password")
-            if (remotePass.isNullOrBlank()) {
-                validPass = "9619"
-            } else {
-                validPass = remotePass
-            }
-        } else {
-            // Legacy fallback only when app_config/operator_auth has not been created yet
-            validUser = "oneclicknet"
-            validPass = "9619"
+        val payload = JSONObject().apply {
+            put("action", "verify")
+            put("username", inputUser)
+            put("password", inputPass)
         }
-
-        val userMatches = inputUser == validUser
-        val passMatches = MessageDigest.isEqual(
-            inputPass.toByteArray(Charsets.UTF_8),
-            validPass.toByteArray(Charsets.UTF_8)
-        )
-        return userMatches && passMatches
-    }
-
-    suspend fun verifyOperatorPassword(password: String): Boolean {
-        val doc = getOperatorAuthDocument()
-        val validPass = if (doc != null && doc.exists()) {
-            doc.getString("password")?.takeIf { it.isNotBlank() } ?: "9619"
-        } else {
-            "9619"
+        postOperatorApi("/verify", payload).getOrNull()?.let { res ->
+            return@withContext res.optBoolean("valid", res.optBoolean("authenticated", false))
         }
-        return MessageDigest.isEqual(
-            password.toByteArray(Charsets.UTF_8),
-            validPass.toByteArray(Charsets.UTF_8)
-        )
+        Log.w("OneClickRepo", "Operator credential verification failed closed: /api/admin/operators/verify unreachable")
+        false
     }
 
-    suspend fun fetchMsg91TokenAuthIfPresent(): String? {
-        val doc = getOperatorAuthDocument() ?: return null
-        if (!doc.exists()) return null
-        return doc.getString("msg91TokenAuth")?.trim()?.takeIf { it.isNotBlank() }
-            ?: doc.getString("tokenAuth")?.trim()?.takeIf { it.isNotBlank() }
-            ?: doc.getString("widgetTokenAuth")?.trim()?.takeIf { it.isNotBlank() }
+    suspend fun verifyOperatorPassword(password: String): Boolean = withContext(Dispatchers.IO) {
+        val operatorId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalOperatorId(appContext)
+        verifyOperatorCredentials(operatorId, password)
     }
 
-    suspend fun updateOperatorPassword(newPassword: String): Result<Unit> {
+    suspend fun fetchMsg91TokenAuthIfPresent(): String? = null
+
+    suspend fun updateOperatorPassword(newPassword: String): Result<Unit> = withContext(Dispatchers.IO) {
         val policy = PasswordPolicy.validate(newPassword)
         if (!policy.isAllValid) {
-            return Result.failure(
+            return@withContext Result.failure(
                 IllegalArgumentException(policy.firstErrorMessage() ?: "Password does not meet security requirements.")
             )
         }
-        return try {
-            val payload = mapOf(
-                "username" to "oneclicknet",
-                "password" to newPassword,
-                "otpMobile" to Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
-                "msg91WidgetId" to Msg91OtpClient.WIDGET_ID,
-                "resetChannel" to "MSG91_WIDGET",
-                "updatedBy" to "oneclicknet_otp_reset",
-                "updatedAt" to FieldValue.serverTimestamp(),
-                "updatedAtMs" to System.currentTimeMillis()
-            )
-            db.collection("app_config")
-                .document("operator_auth")
-                .set(payload, SetOptions.merge())
-                .await()
-            Result.success(Unit)
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            Result.failure(e)
+        val operatorId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalOperatorId(appContext)
+        val payload = JSONObject().apply {
+            put("action", "update_password")
+            put("username", operatorId)
+            put("newPassword", newPassword)
+            put("resetChannel", "MSG91_WIDGET")
         }
+        postOperatorApi("/password", payload).map { Unit }
+    }
+
+    suspend fun listOperatorsFromServer(): Result<List<OperatorAccountSummary>> = withContext(Dispatchers.IO) {
+        getOperatorApi("").map { json ->
+            val arr = json.optJSONArray("operators") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val opId = obj.optString("operatorId", obj.optString("username")).trim()
+                    if (opId.isBlank()) continue
+                    add(
+                        OperatorAccountSummary(
+                            operatorId = opId,
+                            role = obj.optString("role", "operator").ifBlank { "operator" },
+                            active = obj.optBoolean("active", true),
+                            lastActiveMs = obj.optLong("lastActiveMs", 0L)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun revokeOperatorSessionOnServer(targetOperatorId: String, reason: String = "Revoked by administrator"): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanId = targetOperatorId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Operator ID is required."))
+        }
+        val payload = JSONObject().apply {
+            put("action", "revoke_session")
+            put("operatorId", cleanId)
+            put("reason", reason.trim())
+        }
+        postOperatorApi("/revoke", payload).map { Unit }
     }
 
     private fun extractBoolean(data: Map<String, Any?>, defaultVal: Boolean, vararg keys: String): Boolean {
@@ -2661,7 +2715,7 @@ class OneClickRepository(context: Context) {
         try {
             val cleanName = customerName.trim()
             val cleanUserId = userId.trim().replace("/", "_")
-            val cleanMobile = mobile.filter { it.isDigit() }.takeLast(10)
+            val cleanMobile = normalizeCanonicalMobile(mobile)
             val cleanAddress = address.trim()
             val cleanMode = paymentMode.trim().ifBlank { "UPI" }
 
@@ -2788,11 +2842,19 @@ class OneClickRepository(context: Context) {
                 "createdAtMs" to nowMs
             )
 
-            val batch = db.batch()
+            customerPayload["isDeleted"] = false
             val customerRef = db.collection("customers").document(cleanUserId)
-            batch.set(customerRef, customerPayload, SetOptions.merge())
-            batch.set(paymentDocRef, paymentPayload)
-            batch.commit().await()
+            db.runTransaction { tx ->
+                val existing = tx.get(customerRef)
+                if (existing.exists()) {
+                    val wasSoftDeleted = existing.getBoolean("isDeleted") == true || existing.getBoolean("deletedByAdmin") == true
+                    if (wasSoftDeleted) {
+                        throw IllegalStateException("Customer ID '$cleanUserId' is archived/deleted. Restore it before creating a duplicate.")
+                    }
+                }
+                tx.set(customerRef, customerPayload, SetOptions.merge())
+                tx.set(paymentDocRef, paymentPayload)
+            }.await()
 
             AlertStateStore.markDocSeen(
                 appContext,
@@ -2995,52 +3057,68 @@ class OneClickRepository(context: Context) {
         try {
             val nowMs = System.currentTimeMillis()
             val nowTs = Timestamp.now()
-            val refId = item.utrId.trim().ifBlank {
-                generateUnique12DigitUtr()
+            val cleanUtr = item.utrId.trim()
+            val isOnline = !item.paymentMethod.equals("Cash", ignoreCase = true)
+            if (isOnline && cleanUtr.isNotBlank() && (cleanUtr.length != 12 || !cleanUtr.all { it.isDigit() })) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("Online/UPI payments require a strict 12-digit numeric UTR.")
+                )
             }
-            val invoiceNumber = generateUniqueInvoiceNo(preferred = item.invoiceNo)
+            val invoiceNumber = if (item.invoiceNo.matches(Regex("^OCI-\\d{4}-\\d{4,}$"))) {
+                item.invoiceNo
+            } else {
+                generateNextInvoiceNumber()
+            }
             val suffix = invoiceNumber.filter { it.isLetterOrDigit() }.takeLast(5).ifBlank { (10000..99999).random().toString() }
             val trackId = "BB/$suffix"
-            val statusLabel = item.status.ifBlank { "Paid" }
+            val resolvedPaid = if (item.paidAmount >= 0.0) item.paidAmount.coerceIn(0.0, item.amount) else item.amount
+            val resolvedBalance = (item.amount - resolvedPaid).coerceAtLeast(0.0)
+            val statusLabel = if (resolvedBalance > 0.0) "Partial" else item.status.ifBlank { "Paid" }
+            val refId = cleanUtr.ifBlank { if (isOnline) "" else "CASH-$suffix" }
 
             val resolvedRouter = BroadbandPlanCatalog.resolveRouterOption(item.routerModel, item.routerCategory)
             val routerCat = if (resolvedRouter.isNone) "" else resolvedRouter.category
             val routerMod = if (resolvedRouter.isNone) "" else resolvedRouter.modelName
             val routerSup = if (resolvedRouter.isNone) "" else BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL
 
+            val docRef = db.collection("billing_ledger").document()
+            val utrRef = if (isOnline && cleanUtr.length == 12) db.collection("used_utrs").document(cleanUtr) else null
+            val cleanMob = normalizeCanonicalMobile(item.mobileNumber)
+
             val payload = hashMapOf<String, Any>(
+                "id" to docRef.id,
                 "invoiceNo" to invoiceNumber,
                 "receiptNo" to invoiceNumber,
                 "trackId" to trackId,
-                "customerName" to item.customerName,
-                "customer_name" to item.customerName,
-                "mobileNumber" to item.mobileNumber,
-                "mobile" to item.mobileNumber,
-                "userId" to item.userId,
-                "user_id" to item.userId,
-                "customerAddress" to item.customerAddress,
-                "address" to item.customerAddress,
-                "planType" to item.planType,
-                "planName" to item.planType,
-                "plan_name" to item.planType,
-                "itemName" to item.planType,
-                "description" to item.description,
+                "customerName" to item.customerName.trim(),
+                "customer_name" to item.customerName.trim(),
+                "mobileNumber" to cleanMob,
+                "mobile" to cleanMob,
+                "userId" to item.userId.trim(),
+                "user_id" to item.userId.trim(),
+                "customerAddress" to item.customerAddress.trim(),
+                "address" to item.customerAddress.trim(),
+                "planType" to item.planType.trim(),
+                "planName" to item.planType.trim(),
+                "planSpeed" to item.planType.trim(),
+                "baseMonths" to item.baseMonths.coerceAtLeast(1),
+                "extraFreeMonths" to item.extraFreeMonths.coerceAtLeast(0),
+                "totalValidityDays" to item.validityDays,
+                "description" to item.description.trim(),
                 "speedOrValidity" to item.displayValidity,
                 "validityDays" to item.validityDays,
                 "amount" to item.amount,
+                "totalAmount" to item.amount,
+                "paidAmount" to resolvedPaid,
+                "pendingBalance" to resolvedBalance,
+                "promiseDate" to item.promiseDate.trim(),
                 "serviceStartDate" to item.serviceStartDate,
                 "activationDate" to item.serviceStartDate,
-                "startDate" to item.serviceStartDate,
                 "serviceEndDate" to item.serviceEndDate,
                 "expiryDate" to item.serviceEndDate,
-                "expiry_date" to item.serviceEndDate,
-                "endDate" to item.serviceEndDate,
                 "routerCategory" to routerCat,
-                "router_category" to routerCat,
                 "routerModel" to routerMod,
-                "router_model" to routerMod,
                 "routerSupplier" to routerSup,
-                "router_supplier" to routerSup,
                 "gstApplicable" to false,
                 "gstNote" to "GST: Not Applicable (All-Inclusive)",
                 "paymentMethod" to item.paymentMethod,
@@ -3048,9 +3126,6 @@ class OneClickRepository(context: Context) {
                 "gateway" to item.paymentMethod,
                 "utrId" to refId,
                 "utr" to refId,
-                "bankUtr" to refId,
-                "bankRefNo" to refId,
-                "transactionId" to refId,
                 "timestamp" to nowTs,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "createdAtMs" to nowMs,
@@ -3063,18 +3138,39 @@ class OneClickRepository(context: Context) {
                 "isExtraBill" to true,
                 "excludeFromCollection" to true,
                 "adminSeen" to true,
-                "collection" to "extra_bills",
+                "deletedByAdmin" to false,
+                "collection" to "billing_ledger",
                 "source" to "AdminSync"
             )
 
-            val docRef = db.collection("extra_bills").add(payload).await()
-            AlertStateStore.markDocSeen(appContext, "extra_bills", docRef.id, "track_$trackId", "inv_$invoiceNumber")
+            db.runTransaction { tx ->
+                if (utrRef != null) {
+                    val utrSnap = tx.get(utrRef)
+                    if (utrSnap.exists()) {
+                        throw IllegalStateException("Anti-Fraud Alert: UTR '$cleanUtr' has already been used on another invoice.")
+                    }
+                    tx.set(
+                        utrRef,
+                        mapOf(
+                            "used" to true,
+                            "invoiceNo" to invoiceNumber,
+                            "ledgerId" to docRef.id,
+                            "timestamp" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                tx.set(docRef, payload)
+            }.await()
+
+            AlertStateStore.markDocSeen(appContext, "billing_ledger", docRef.id, "track_$trackId", "inv_$invoiceNumber")
             val saved = item.copy(
                 id = docRef.id,
-                collection = "extra_bills",
+                collection = "billing_ledger",
                 invoiceNo = invoiceNumber,
                 trackId = trackId,
                 utrId = refId,
+                paidAmount = resolvedPaid,
+                pendingBalance = resolvedBalance,
                 gateway = item.paymentMethod,
                 speedOrValidity = item.displayValidity,
                 timestamp = nowTs,
@@ -3942,13 +4038,28 @@ class OneClickRepository(context: Context) {
         try {
             AlertStateStore.markDeleted(appContext, cleanCol, cleanId)
             val docRef = db.collection(cleanCol).document(cleanId)
-            try {
-                docRef.set(mapOf("deletedByAdmin" to true, "adminSeen" to true), SetOptions.merge()).await()
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
+            if (cleanCol == "customers") {
+                // Soft-delete customers to preserve audit trail and prevent accidental ID collisions
+                docRef.set(
+                    mapOf(
+                        "isDeleted" to true,
+                        "deletedByAdmin" to true,
+                        "adminSeen" to true,
+                        "accountStatus" to "Deleted",
+                        "deletedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                ).await()
+            } else {
+                try {
+                    docRef.set(mapOf("deletedByAdmin" to true, "adminSeen" to true), SetOptions.merge()).await()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                }
+                docRef.delete().await()
             }
-            docRef.delete().await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -4052,13 +4163,24 @@ class OneClickRepository(context: Context) {
     data class BatchUpsertResult(
         val upsertedCount: Int,
         val skippedCount: Int,
-        val linkedOnuCount: Int = 0
+        val linkedOnuCount: Int = 0,
+        val softDeletedSkipped: Int = 0
     )
+
+    private fun normalizeCanonicalMobile(raw: String): String {
+        val digits = raw.filter { it.isDigit() }
+        return when {
+            digits.length == 10 -> digits
+            digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+            digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+            digits.length > 10 -> digits.takeLast(10)
+            else -> digits
+        }
+    }
 
     /**
      * Batch-upserts parsed PDF customers into (default) Firestore DB `customers/{userId}`
-     * using SetOptions.merge() so zero duplicates are ever created and existing KYC/docs remain intact.
-     * Automatically links matching ONUs from `olt_onus_v2` (storing MAC, OLT/PON, ONU ID, and Rx/Tx power).
+     * with canonical mobile normalization, duplicate conflict filtering, and soft-delete protection.
      */
     suspend fun batchUpsertCustomers(
         rows: List<ParsedCustomerRow>,
@@ -4066,9 +4188,14 @@ class OneClickRepository(context: Context) {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): Result<BatchUpsertResult> = withContext(Dispatchers.IO) {
         try {
+            val seenMobiles = mutableSetOf<String>()
             val validRows = rows
                 .filter { it.cleanUserId.isNotBlank() }
                 .distinctBy { it.cleanUserId.lowercase(Locale.ROOT) }
+                .filter { row ->
+                    val mob = normalizeCanonicalMobile(row.normalizedMobile)
+                    if (mob.length != 10) true else seenMobiles.add(mob)
+                }
             val skipped = rows.size - validRows.size
             if (validRows.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("No valid customer rows with User ID to import."))
@@ -4081,91 +4208,101 @@ class OneClickRepository(context: Context) {
             val total = validRows.size
             var done = 0
             var linkedCount = 0
-            val chunkSize = 400
-            for (chunk in validRows.chunked(chunkSize)) {
-                val batch = db.batch()
-                val nowMs = System.currentTimeMillis()
-                chunk.forEachIndexed { idx, row ->
-                    val docId = row.cleanUserId
-                    val mob10 = row.normalizedMobile
-                    val ref = db.collection("customers").document(docId)
-                    val payload = hashMapOf<String, Any>(
-                        "userId" to docId,
-                        "user_id" to docId,
-                        "customerId" to docId,
-                        "customerName" to row.name.trim().ifBlank { docId },
-                        "name" to row.name.trim().ifBlank { docId },
-                        "accountStatus" to "Active",
-                        "source" to "PDF Import (AdminSync)",
-                        "importedAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                        "updatedAtMs" to (nowMs + idx),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "timestamp" to FieldValue.serverTimestamp()
-                    )
-                    if (mob10.length == 10) {
-                        payload["mobile"] = mob10
-                        payload["mobileNumber"] = mob10
-                        payload["phone"] = mob10
-                    }
-                    if (row.cleanEmail.isNotBlank()) {
-                        payload["email"] = row.cleanEmail
-                        payload["emailAddress"] = row.cleanEmail
-                    }
-                    if (row.plan.isNotBlank()) {
-                        payload["planType"] = row.plan.trim()
-                        payload["planName"] = row.plan.trim()
-                    }
-                    if (row.address.isNotBlank()) {
-                        payload["fullAddress"] = row.address.trim()
-                        payload["address"] = row.address.trim()
-                    }
-                    if (row.expiryDate.isNotBlank()) {
-                        val exp = row.expiryDate.trim()
-                        payload["expiryDate"] = exp
-                        payload["expiry_date"] = exp
-                        payload["serviceEndDate"] = exp
-                    }
-                    if (row.activationDate.isNotBlank()) {
-                        val act = row.activationDate.trim()
-                        payload["activationDate"] = act
-                        payload["serviceStartDate"] = act
-                    }
-
-                    val matchedOnu = PdfCustomerListParser.matchBestOltOnu(row, effectiveOnus)
-                    if (matchedOnu != null) {
-                        linkedCount++
-                        payload["oltPort"] = matchedOnu.olt
-                        payload["ponPort"] = matchedOnu.ponPort
-                        payload["onuId"] = matchedOnu.onuId
-                        payload["ponStatus"] = matchedOnu.status.ifBlank { if (matchedOnu.isOnline) "Online" else "Offline" }
-                        if (matchedOnu.hasValidMac) {
-                            payload["onuMac"] = matchedOnu.normalizedMac
-                            payload["onu_mac"] = matchedOnu.normalizedMac
-                        }
-                        if (matchedOnu.isRxAvailable) {
-                            payload["rxPower"] = matchedOnu.displayRxPower
-                        }
-                        if (matchedOnu.isTxAvailable) {
-                            payload["txPower"] = matchedOnu.displayTxPower
-                        }
-                        payload["oltAutoLinkedAt"] = FieldValue.serverTimestamp()
-                    }
-
-                    batch.set(ref, payload, SetOptions.merge())
+            var softDeletedSkipped = 0
+            for (row in validRows) {
+                val docId = row.cleanUserId
+                val mob10 = normalizeCanonicalMobile(row.normalizedMobile)
+                val ref = db.collection("customers").document(docId)
+                val payload = hashMapOf<String, Any>(
+                    "userId" to docId,
+                    "user_id" to docId,
+                    "customerId" to docId,
+                    "customerName" to row.name.trim().ifBlank { docId },
+                    "name" to row.name.trim().ifBlank { docId },
+                    "accountStatus" to "Active",
+                    "isDeleted" to false,
+                    "source" to "PDF Import (AdminSync)",
+                    "importedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                    "updatedAtMs" to (System.currentTimeMillis() + done),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "timestamp" to FieldValue.serverTimestamp()
+                )
+                if (mob10.length == 10) {
+                    payload["mobile"] = mob10
+                    payload["mobileNumber"] = mob10
+                    payload["phone"] = mob10
                 }
-                batch.commit().await()
-                done += chunk.size
-                withContext(Dispatchers.Main) {
-                    onProgress(done, total)
+                if (row.cleanEmail.isNotBlank()) {
+                    payload["email"] = row.cleanEmail
+                    payload["emailAddress"] = row.cleanEmail
+                }
+                if (row.plan.isNotBlank()) {
+                    payload["planType"] = row.plan.trim()
+                    payload["planName"] = row.plan.trim()
+                }
+                if (row.address.isNotBlank()) {
+                    payload["fullAddress"] = row.address.trim()
+                    payload["address"] = row.address.trim()
+                }
+                if (row.expiryDate.isNotBlank()) {
+                    val exp = row.expiryDate.trim()
+                    payload["expiryDate"] = exp
+                    payload["expiry_date"] = exp
+                    payload["serviceEndDate"] = exp
+                }
+                if (row.activationDate.isNotBlank()) {
+                    val act = row.activationDate.trim()
+                    payload["activationDate"] = act
+                    payload["serviceStartDate"] = act
+                }
+
+                val matchedOnu = PdfCustomerListParser.matchBestOltOnu(row, effectiveOnus)
+                if (matchedOnu != null) {
+                    linkedCount++
+                    payload["oltPort"] = matchedOnu.olt
+                    payload["ponPort"] = matchedOnu.ponPort
+                    payload["onuId"] = matchedOnu.onuId
+                    payload["ponStatus"] = matchedOnu.status.ifBlank { if (matchedOnu.isOnline) "Online" else "Offline" }
+                    if (matchedOnu.hasValidMac) {
+                        payload["onuMac"] = matchedOnu.normalizedMac
+                        payload["onu_mac"] = matchedOnu.normalizedMac
+                    }
+                    if (matchedOnu.isRxAvailable) {
+                        payload["rxPower"] = matchedOnu.displayRxPower
+                    }
+                    if (matchedOnu.isTxAvailable) {
+                        payload["txPower"] = matchedOnu.displayTxPower
+                    }
+                    payload["oltAutoLinkedAt"] = FieldValue.serverTimestamp()
+                }
+
+                val wasSkipped = db.runTransaction { tx ->
+                    val snap = tx.get(ref)
+                    if (snap.exists() && (snap.getBoolean("isDeleted") == true || snap.getBoolean("deletedByAdmin") == true)) {
+                        true
+                    } else {
+                        tx.set(ref, payload, SetOptions.merge())
+                        false
+                    }
+                }.await()
+                if (wasSkipped) {
+                    softDeletedSkipped++
+                }
+                done++
+                if (done % 10 == 0 || done == total) {
+                    withContext(Dispatchers.Main) {
+                        onProgress(done, total)
+                    }
                 }
             }
 
             Result.success(
                 BatchUpsertResult(
-                    upsertedCount = done,
-                    skippedCount = skipped,
-                    linkedOnuCount = linkedCount
+                    upsertedCount = (done - softDeletedSkipped).coerceAtLeast(0),
+                    skippedCount = skipped + softDeletedSkipped,
+                    linkedOnuCount = linkedCount,
+                    softDeletedSkipped = softDeletedSkipped
                 )
             )
         } catch (ce: CancellationException) {
@@ -6429,15 +6566,24 @@ class OneClickRepository(context: Context) {
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val cleanAction = action.trim().lowercase(Locale.ROOT)
-            if (cleanAction.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("OLT command action is required."))
+            if (cleanAction !in ALLOWED_OLT_ACTIONS) {
+                return@withContext Result.failure(IllegalArgumentException("Unsupported or disallowed OLT command: '$cleanAction'."))
+            }
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required to execute OLT commands."))
+            if (containsForbiddenLiveIp(olt, ponPort, onuId, mac, serialNumber, description, reason)) {
+                return@withContext Result.failure(SecurityException("Blocked restricted IP address in OLT command payload."))
             }
             val normalizedMac = if (mac.isNotBlank()) OltOnuItem.normalizeMacAddress(mac) else ""
             val payload = hashMapOf<String, Any>(
                 "action" to cleanAction,
                 "status" to "pending",
-                "requestedBy" to "admin",
+                "operatorId" to authOp.first,
+                "operatorSessionId" to authOp.second,
+                "requestedBy" to authOp.first,
                 "source" to "OneClickAdmin_Sync",
+                "timeoutMs" to COMMAND_TIMEOUT_MS,
+                "retryCount" to 0,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "createdAtMs" to System.currentTimeMillis()
             )
@@ -6458,6 +6604,7 @@ class OneClickRepository(context: Context) {
             val docRef = db.collection("olt_commands")
                 .add(payload)
                 .await()
+            writeCommandAuditLog(cleanAction, "olt_commands", docRef.id, authOp.first, "olt=$olt pon=$ponPort onu=$onuId")
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -6571,6 +6718,8 @@ class OneClickRepository(context: Context) {
         reason: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required for MikroTik commands."))
             val cleanUserId = userId.trim()
             val cleanUsername = pppoeUsername.trim().ifBlank { cleanUserId }
             if (cleanUserId.isBlank() && cleanUsername.isBlank()) {
@@ -6584,8 +6733,12 @@ class OneClickRepository(context: Context) {
                 "pppoeUsername" to cleanUsername,
                 "enabled" to enabled,
                 "status" to "pending",
-                "requestedBy" to "admin",
+                "operatorId" to authOp.first,
+                "operatorSessionId" to authOp.second,
+                "requestedBy" to authOp.first,
                 "source" to "OneClickAdmin_Sync",
+                "timeoutMs" to COMMAND_TIMEOUT_MS,
+                "retryCount" to 0,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "createdAtMs" to System.currentTimeMillis()
             )
@@ -6594,6 +6747,7 @@ class OneClickRepository(context: Context) {
             val docRef = db.collection("mikrotik_commands")
                 .add(payload)
                 .await()
+            writeCommandAuditLog("set_pppoe_state", "mikrotik_commands", docRef.id, authOp.first, "user=$cleanUsername enabled=$enabled")
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -6928,7 +7082,17 @@ class OneClickRepository(context: Context) {
                 if (matchedOnu.hasValidMac) payload["mac"] = matchedOnu.normalizedMac
             }
 
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required for WAN provisioning."))
+            if (containsForbiddenLiveIp(cleanSerial, cleanPppoeUser, cleanServiceName)) {
+                return@withContext Result.failure(SecurityException("Blocked restricted IP address in WAN provisioning payload."))
+            }
             val commandDocRef = db.collection("router_commands").document()
+            payload["operatorId"] = authOp.first
+            payload["operatorSessionId"] = authOp.second
+            payload["requestedBy"] = authOp.first
+            payload["timeoutMs"] = COMMAND_TIMEOUT_MS
+            payload["retryCount"] = 0
             val batch = db.batch()
             batch.set(commandDocRef, payload)
             val cleanDocId = customerDocId.trim()
@@ -6947,6 +7111,7 @@ class OneClickRepository(context: Context) {
                 batch.set(db.collection("customers").document(cleanDocId), customerUpdates, SetOptions.merge())
             }
             batch.commit().await()
+            writeCommandAuditLog("provision_wan", "router_commands", commandDocRef.id, authOp.first, "serial=$cleanSerial userId=$userId")
             Result.success(commandDocRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -6962,15 +7127,25 @@ class OneClickRepository(context: Context) {
         extras: Map<String, Any> = emptyMap()
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
+            val cleanAction = action.trim().lowercase(Locale.ROOT)
+            if (cleanAction !in ALLOWED_ROUTER_ACTIONS) {
+                return@withContext Result.failure(IllegalArgumentException("Unsupported or disallowed router command: '$cleanAction'."))
+            }
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required for router commands."))
             val payload = hashMapOf<String, Any>(
-                "action" to action.trim().lowercase(Locale.ROOT),
+                "action" to cleanAction,
                 "status" to "pending",
                 "triggerMode" to "manual_admin_confirm",
                 "deviceId" to device.displayId,
                 "ontSerial" to device.displaySerial,
                 "serialNumber" to device.displaySerial,
-                "requestedBy" to "admin",
+                "operatorId" to authOp.first,
+                "operatorSessionId" to authOp.second,
+                "requestedBy" to authOp.first,
                 "source" to "OneClickAdmin_Sync",
+                "timeoutMs" to COMMAND_TIMEOUT_MS,
+                "retryCount" to 0,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "createdAtMs" to System.currentTimeMillis()
             )
@@ -6980,6 +7155,7 @@ class OneClickRepository(context: Context) {
             payload.putAll(extras)
 
             val docRef = db.collection("router_commands").add(payload).await()
+            writeCommandAuditLog(cleanAction, "router_commands", docRef.id, authOp.first, "serial=${device.displaySerial}")
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -7081,6 +7257,13 @@ class OneClickRepository(context: Context) {
                 if (matchedOnu.onuId.isNotBlank()) payload["onuId"] = matchedOnu.onuId
             }
 
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required for QoS commands."))
+            payload["operatorId"] = authOp.first
+            payload["operatorSessionId"] = authOp.second
+            payload["requestedBy"] = authOp.first
+            payload["timeoutMs"] = COMMAND_TIMEOUT_MS
+            payload["retryCount"] = 0
             val commandRef = db.collection("router_commands").document()
             val batch = db.batch()
             batch.set(commandRef, payload)
@@ -7095,6 +7278,7 @@ class OneClickRepository(context: Context) {
                 batch.set(db.collection("customers").document(customerDocId), updates, SetOptions.merge())
             }
             batch.commit().await()
+            writeCommandAuditLog("set_gaming_mode", "router_commands", commandRef.id, authOp.first, "enabled=$enabled serial=$resolvedSerial")
             Result.success(commandRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -7661,8 +7845,19 @@ class OneClickRepository(context: Context) {
             if (resolvedUserId.isNotBlank()) payload["userId"] = resolvedUserId
             if (resolvedCustomerName.isNotBlank()) payload["customerName"] = resolvedCustomerName
 
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required for camera forwarding."))
+            if (containsForbiddenLiveIp(camera.ipAddress, camera.streamUrl)) {
+                return@withContext Result.failure(SecurityException("Blocked restricted IP address in CCTV forwarding payload."))
+            }
+            payload["operatorId"] = authOp.first
+            payload["operatorSessionId"] = authOp.second
+            payload["requestedBy"] = authOp.first
+            payload["timeoutMs"] = COMMAND_TIMEOUT_MS
+            payload["retryCount"] = 0
             val docRef = db.collection("router_commands").document()
             docRef.set(payload).await()
+            writeCommandAuditLog("forward_camera", "router_commands", docRef.id, authOp.first, "camera=${camera.displayTitle} port=${camera.port}")
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -7671,5 +7866,330 @@ class OneClickRepository(context: Context) {
             Result.failure(e)
         }
     }
+
+    suspend fun fetchFailedCommands(): Result<List<NocCommandErrorItem>> = withContext(Dispatchers.IO) {
+        try {
+            val list = mutableListOf<NocCommandErrorItem>()
+            val routerSnap = db.collection("router_commands")
+                .whereEqualTo("status", "failed")
+                .limit(50)
+                .get()
+                .await()
+            for (doc in routerSnap.documents) {
+                val act = doc.getString("action") ?: "unknown"
+                val note = doc.getString("note") ?: doc.getString("error") ?: doc.getString("message") ?: "Unknown error"
+                val target = doc.getString("customerName") ?: doc.getString("serialNumber") ?: doc.getString("deviceId") ?: doc.id
+                val created = doc.get("createdAtMs")?.toString() ?: ""
+                list.add(NocCommandErrorItem(id = doc.id, collection = "router_commands", action = act, status = "failed", errorNote = note, targetSummary = target, createdAt = created))
+            }
+
+            val oltSnap = db.collection("olt_commands")
+                .whereEqualTo("status", "failed")
+                .limit(50)
+                .get()
+                .await()
+            for (doc in oltSnap.documents) {
+                val act = doc.getString("action") ?: "unknown"
+                val note = doc.getString("note") ?: doc.getString("error") ?: doc.getString("message") ?: "Unknown error"
+                val target = doc.getString("olt") ?: doc.getString("onuId") ?: doc.id
+                val created = doc.get("createdAtMs")?.toString() ?: ""
+                list.add(NocCommandErrorItem(id = doc.id, collection = "olt_commands", action = act, status = "failed", errorNote = note, targetSummary = target, createdAt = created))
+            }
+
+            Result.success(list)
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "fetchFailedCommands failed", e)
+            Result.success(emptyList())
+        }
+    }
+
+    suspend fun retryFailedCommand(collection: String, docId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val allowedCols = setOf("olt_commands", "router_commands", "mikrotik_commands")
+            val cleanCol = collection.trim()
+            if (cleanCol !in allowedCols || docId.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Unsupported command collection '$cleanCol'."))
+            }
+            val authOp = requireAuthorizedOperator()
+                ?: return@withContext Result.failure(SecurityException("Operator session required to retry commands."))
+            val docRef = db.collection(cleanCol).document(docId)
+            val newRetry = db.runTransaction { tx ->
+                val snap = tx.get(docRef)
+                if (!snap.exists()) throw IllegalStateException("Command not found.")
+                val retries = ((snap.get("retryCount") as? Number)?.toInt() ?: 0) + 1
+                if (retries > MAX_COMMAND_RETRIES) {
+                    throw IllegalStateException("Retry limit ($MAX_COMMAND_RETRIES) exceeded for this command.")
+                }
+                tx.update(
+                    docRef,
+                    mapOf(
+                        "status" to "pending",
+                        "retryCount" to retries,
+                        "timeoutMs" to COMMAND_TIMEOUT_MS,
+                        "retriedBy" to authOp.first,
+                        "note" to FieldValue.delete(),
+                        "error" to FieldValue.delete(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                retries
+            }.await()
+            writeCommandAuditLog("retry_command", cleanCol, docId, authOp.first, "retryCount=$newRetry")
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "retryFailedCommand failed for $collection/$docId", e)
+            Result.failure(e)
+        }
+    }
+
+    private fun requireAuthorizedOperator(): Pair<String, String>? {
+        if (!com.oneclick.adminsync.auth.OperatorSessionManager.isLoggedIn(appContext)) return null
+        val operatorId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalOperatorId(appContext)
+        val sessionId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalSessionId(appContext).orEmpty()
+        return operatorId to sessionId
+    }
+
+    private fun containsForbiddenLiveIp(vararg fields: String): Boolean =
+        fields.any { it.contains("103.49.240.205") }
+
+    private suspend fun writeCommandAuditLog(
+        action: String,
+        targetCollection: String,
+        targetId: String,
+        operatorId: String,
+        summary: String
+    ) {
+        try {
+            db.collection("audit_logs").add(
+                mapOf(
+                    "action" to action,
+                    "targetCollection" to targetCollection,
+                    "targetId" to targetId,
+                    "operatorId" to operatorId,
+                    "summary" to summary.take(300),
+                    "source" to "OneClickAdmin_Sync",
+                    "timestamp" to FieldValue.serverTimestamp(),
+                    "createdAtMs" to System.currentTimeMillis()
+                )
+            ).await()
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Audit log write skipped: ${e.message}")
+        }
+    }
+
+    private val ALLOWED_OLT_ACTIONS = setOf(
+        "refresh_olt", "whitelist_mac", "blacklist_mac", "edit_description",
+        "update_description", "reboot_onu", "unbind_onu", "toggle_pon",
+        "authorize_onu", "import_customers_from_olt"
+    )
+
+    private val ALLOWED_ROUTER_ACTIONS = setOf(
+        "provision_wan", "update_wifi", "reboot_router", "refresh_router",
+        "set_gaming_mode", "forward_camera"
+    )
+
+    private val COMMAND_TIMEOUT_MS = 60_000L
+    private val MAX_COMMAND_RETRIES = 3
+
+    suspend fun generateNextInvoiceNumber(): String = withContext(Dispatchers.IO) {
+        val counterRef = db.collection("counters").document("invoice_seq")
+        try {
+            val nextSeq = db.runTransaction { transaction ->
+                val snapshot = transaction.get(counterRef)
+                val currentSeq = (snapshot.getLong("seq") ?: snapshot.getLong("currentSeq") ?: 0L) + 1L
+                transaction.set(counterRef, mapOf("seq" to currentSeq, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
+                currentSeq
+            }.await()
+            val year = Calendar.getInstance().get(Calendar.YEAR)
+            String.format(Locale.US, "OCI-%d-%04d", year, nextSeq)
+        } catch (e: Exception) {
+            Log.w("OneClickRepo", "Transaction invoice_seq failed, falling back to random: ${e.message}")
+            val year = Calendar.getInstance().get(Calendar.YEAR)
+            val rand = (1000..9999).random()
+            "OCI-$year-$rand"
+        }
+    }
+
+    suspend fun saveBillingLedgerItem(item: com.oneclick.adminsync.data.model.BillingLedgerItem): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUtr = item.paymentHistory.lastOrNull()?.utrId?.trim() ?: item.paymentMode.trim()
+            val isOnline = !item.paymentMode.equals("Cash", ignoreCase = true)
+            if (isOnline && cleanUtr.isNotBlank() && !cleanUtr.startsWith("UTR-", ignoreCase = true)) {
+                if (cleanUtr.length != 12 || !cleanUtr.all { it.isDigit() }) {
+                    return@withContext Result.failure(IllegalArgumentException("Invalid UTR: UPI/Online payments require a strict 12-digit numeric UTR."))
+                }
+            }
+
+            val docRef = if (item.id.isBlank()) db.collection("billing_ledger").document() else db.collection("billing_ledger").document(item.id)
+            val invoiceNo = if (item.invoiceNo.isBlank()) generateNextInvoiceNumber() else item.invoiceNo
+
+            if (isOnline && cleanUtr.isNotBlank() && !cleanUtr.startsWith("UTR-", ignoreCase = true)) {
+                val utrRef = db.collection("used_utrs").document(cleanUtr)
+                val isUnique = db.runTransaction { transaction ->
+                    val utrSnap = transaction.get(utrRef)
+                    if (utrSnap.exists()) {
+                        false
+                    } else {
+                        transaction.set(utrRef, mapOf("used" to true, "invoiceNo" to invoiceNo, "timestamp" to FieldValue.serverTimestamp()))
+                        true
+                    }
+                }.await()
+                if (!isUnique) {
+                    return@withContext Result.failure(IllegalStateException("Anti-Fraud Security Alert: UTR '$cleanUtr' has already been used on another invoice. Duplicate or fake UTR rejected."))
+                }
+            }
+
+            val payload = item.copy(
+                id = docRef.id,
+                invoiceNo = invoiceNo,
+                timestamp = if (item.id.isBlank()) Timestamp.now() else item.timestamp
+            ).toMap()
+            docRef.set(payload, SetOptions.merge()).await()
+            Result.success(invoiceNo)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "saveBillingLedgerItem failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addInstallmentToLedger(
+        ledgerId: String,
+        amountPaid: Double,
+        paymentMode: String,
+        utrId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUtr = utrId.trim()
+            val isOnline = !paymentMode.equals("Cash", ignoreCase = true)
+            if (isOnline && cleanUtr.isNotBlank()) {
+                if (cleanUtr.length != 12 || !cleanUtr.all { it.isDigit() }) {
+                    return@withContext Result.failure(IllegalArgumentException("Invalid UTR: UPI/Online payments require a strict 12-digit numeric UTR."))
+                }
+            }
+
+            val docRef = db.collection("billing_ledger").document(ledgerId)
+            val utrRef = if (isOnline && cleanUtr.isNotBlank()) db.collection("used_utrs").document(cleanUtr) else null
+
+            db.runTransaction { transaction ->
+                if (utrRef != null) {
+                    val utrSnap = transaction.get(utrRef)
+                    if (utrSnap.exists()) {
+                        throw IllegalStateException("Anti-Fraud Security Alert: UTR '$cleanUtr' has already been used. Duplicate or fake UTR rejected.")
+                    }
+                    transaction.set(utrRef, mapOf("used" to true, "ledgerId" to ledgerId, "timestamp" to FieldValue.serverTimestamp()))
+                }
+
+                val snap = transaction.get(docRef)
+                val data = snap.data ?: throw IllegalStateException("Ledger record not found")
+                val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromMap(snap.id, data)
+                val newPaid = item.paidAmount + amountPaid
+                val newBalance = (item.totalAmount - newPaid).coerceAtLeast(0.0)
+                val newStatus = if (newBalance <= 0.0) "Paid" else "Partial"
+                val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.US)
+                val todayStr = dateFormat.format(Date())
+                val newInstallment = com.oneclick.adminsync.data.model.PaymentInstallment(
+                    id = UUID.randomUUID().toString(),
+                    amount = amountPaid,
+                    paymentMode = paymentMode,
+                    utrId = cleanUtr.ifBlank { "UTR-${(100000..999999).random()}" },
+                    date = todayStr,
+                    timestamp = Timestamp.now()
+                )
+                val updatedHistory = item.paymentHistory + newInstallment
+                transaction.update(
+                    docRef,
+                    mapOf(
+                        "paidAmount" to newPaid,
+                        "pendingBalance" to newBalance,
+                        "status" to newStatus,
+                        "paymentHistory" to updatedHistory.map { it.toMap() },
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "addInstallmentToLedger failed", e)
+            Result.failure(e)
+        }
+    }
+
+    fun observeBillingLedger(): Flow<List<com.oneclick.adminsync.data.model.BillingLedgerItem>> = callbackFlow {
+        val cleanup = attachDescLimitedListener(
+            collection = "billing_ledger",
+            orderFields = listOf("timestamp"),
+            limitCount = REALTIME_QUERY_LIMIT
+        ) { snapshot ->
+            val list = snapshot.documents.mapNotNull { doc ->
+                if (AlertStateStore.isDeleted(appContext, "billing_ledger", doc.id)) return@mapNotNull null
+                val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromMap(doc.id, doc.data ?: emptyMap())
+                if (!item.deletedByAdmin) item else null
+            }.sortedByDescending { it.timestamp.seconds }
+            trySend(list)
+        }
+        awaitClose { cleanup() }
+    }
+
+    suspend fun saveAreaOutage(item: com.oneclick.adminsync.data.model.AreaOutageItem): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val docRef = if (item.id.isBlank()) db.collection("area_outages").document() else db.collection("area_outages").document(item.id)
+            val payload = item.copy(id = docRef.id, timestamp = if (item.id.isBlank()) Timestamp.now() else item.timestamp).toMap()
+            docRef.set(payload, SetOptions.merge()).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "saveAreaOutage failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resolveAreaOutage(outageId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            db.collection("area_outages").document(outageId).update(
+                mapOf(
+                    "isActive" to false,
+                    "resolvedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "resolveAreaOutage failed", e)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAreaOutages(): Flow<List<com.oneclick.adminsync.data.model.AreaOutageItem>> = callbackFlow {
+        val cleanup = attachDescLimitedListener(
+            collection = "area_outages",
+            orderFields = listOf("timestamp"),
+            limitCount = 100L
+        ) { snapshot ->
+            val list = snapshot.documents.mapNotNull { doc ->
+                if (AlertStateStore.isDeleted(appContext, "area_outages", doc.id)) return@mapNotNull null
+                com.oneclick.adminsync.data.model.AreaOutageItem.fromMap(doc.id, doc.data ?: emptyMap())
+            }.sortedByDescending { it.timestamp.seconds }
+            trySend(list)
+        }
+        awaitClose { cleanup() }
+    }
 }
+
+data class NocCommandErrorItem(
+    val id: String = "",
+    val collection: String = "",
+    val action: String = "",
+    val status: String = "",
+    val errorNote: String = "",
+    val targetSummary: String = "",
+    val createdAt: String = ""
+)
+
 

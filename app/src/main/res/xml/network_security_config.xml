@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Strictly disallow cleartext HTTP across the public internet -->
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <!-- Permit cleartext HTTP strictly for GenieACS server and local router management IPs -->
+    <!-- Note: Android network-security-config requires explicit host/IP entries rather than CIDR ranges -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">45.195.129.231</domain>
+        <domain includeSubdomains="false">192.168.0.1</domain>
+        <domain includeSubdomains="false">192.168.1.1</domain>
+        <domain includeSubdomains="false">192.168.0.201</domain>
+        <domain includeSubdomains="false">192.168.0.202</domain>
+        <domain includeSubdomains="false">192.168.1.100</domain>
+        <domain includeSubdomains="false">192.168.1.254</domain>
+    </domain-config>
+</network-security-config>

@@ -184,7 +184,12 @@ fun CreateCustomerByAdminDialog(
                     OutlinedTextField(
                         value = mobile,
                         onValueChange = { raw ->
-                            mobile = raw.filter { it.isDigit() }.take(10)
+                            val digits = raw.filter { it.isDigit() }
+                            mobile = when {
+                                digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+                                digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+                                else -> digits.take(10)
+                            }
                             errorText = null
                         },
                         label = { Text("Mobile (10-digit) *") },
@@ -195,6 +200,38 @@ fun CreateCustomerByAdminDialog(
                             .weight(1f)
                             .testTag("create_customer_mobile_input")
                     )
+                }
+
+                // Live Duplicate Conflict Preview (User ID or 10-digit Mobile)
+                val conflictCustomer = remember(userId, mobile, allCustomers) {
+                    val cleanId = userId.trim().lowercase(Locale.ROOT)
+                    val cleanMob = mobile.filter { it.isDigit() }.takeLast(10)
+                    if (cleanId.isBlank() && cleanMob.length < 10) null
+                    else allCustomers.firstOrNull { c ->
+                        (cleanId.isNotBlank() && c.userId.trim().equals(cleanId, ignoreCase = true)) ||
+                            (cleanMob.length == 10 && c.mobile.filter { it.isDigit() }.takeLast(10) == cleanMob)
+                    }
+                }
+                if (conflictCustomer != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color(0xFFFEF3C7),
+                        modifier = Modifier.fillMaxWidth().testTag("duplicate_customer_conflict_banner")
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Duplicate Match Found",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF92400E)
+                            )
+                            Text(
+                                text = "${conflictCustomer.name} (${conflictCustomer.userId}) • ${conflictCustomer.mobile} — saving will merge into the existing profile unless archived.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFF78350F)
+                            )
+                        }
+                    }
                 }
 
                 OutlinedTextField(

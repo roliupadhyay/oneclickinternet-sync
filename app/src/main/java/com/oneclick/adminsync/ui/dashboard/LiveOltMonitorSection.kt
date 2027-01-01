@@ -122,6 +122,7 @@ fun LazyListScope.liveOltMonitorItems(
             "Online" -> onu.isOnline
             "Offline" -> onu.isOffline
             "Low Signal" -> onu.isLowSignal
+            "Weak Signal (< -25 dBm)" -> onu.isLowSignal || (onu.rxPowerDbm != null && onu.rxPowerDbm < -25.0)
             else -> true
         }
         val matchesPort = onu.matchesPortQuery(selectedOltPort)
@@ -146,6 +147,53 @@ fun LazyListScope.liveOltMonitorItems(
     // 0. Direct OLT Access & Backup Router Setup Card
     item(key = "olt_direct_access_guide") {
         OltDirectAccessGuideCard()
+    }
+
+    // Smart PON Fiber-Cut Radar Check
+    val offlineGroups = allOnus.filter { it.isOffline }.groupBy { "${it.olt.ifBlank { "OLT" }} • ${it.ponPort.ifBlank { "PON" }}" }
+    val fiberCutAlerts = offlineGroups.filter { (_, onus) -> onus.size >= 3 }
+    if (fiberCutAlerts.isNotEmpty()) {
+        item(key = "olt_fiber_cut_radar") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                fiberCutAlerts.forEach { (portKey, offlineList) ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFDC2626).copy(alpha = 0.15f),
+                        border = BorderStroke(1.5.dp, Color(0xFFDC2626).copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().testTag("fiber_cut_alert_${portKey.replace(" ", "_")}")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "🚨 Possible Fiber Cut: $portKey (${offlineList.size} ONUs Offline)",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp,
+                                    color = Color(0xFF991B1B)
+                                )
+                                Text(
+                                    text = "Simultaneous signal drop on PON port. Immediate field inspection recommended.",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF7F1D1D)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { onSelectOltPort(portKey.split(" • ").firstOrNull() ?: "All") },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("View Affected", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // 1. Compact Header Banner (Zero IP Exposure — ONU list ONLY; Ports/Loops/Unauth live in Health screen)
@@ -312,10 +360,12 @@ fun LazyListScope.liveOltMonitorItems(
             )
 
             // Primary Status Filter Tabs: All (N), Online (N), Offline (N) — always visible
+            val weakCount = allOnus.count { it.isLowSignal || (it.rxPowerDbm != null && it.rxPowerDbm < -25.0) }
             val statusTabs = listOf(
                 Triple("All", "All (${allOnus.size})", "olt_filter_all"),
                 Triple("Online", "Online (${response?.onlineCount ?: 0})", "olt_filter_online"),
-                Triple("Offline", "Offline (${response?.offlineCount ?: 0})", "olt_filter_offline")
+                Triple("Offline", "Offline (${response?.offlineCount ?: 0})", "olt_filter_offline"),
+                Triple("Weak Signal (< -25 dBm)", "Weak ($weakCount)", "olt_filter_weak")
             )
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -336,6 +386,7 @@ fun LazyListScope.liveOltMonitorItems(
                         val accent = when (key) {
                             "Online" -> OltOnlineGreen
                             "Offline" -> OltOfflineRed
+                            "Weak Signal (< -25 dBm)" -> OltLowSignalAmber
                             else -> OltAccentCyan
                         }
                         Surface(
@@ -1627,6 +1678,89 @@ private fun OltOnuCard(
                             color = OltOnlineGreen
                         )
                     }
+                }
+            }
+
+            // 3 Distinct WhatsApp Dispatch Actions
+            val waContext = androidx.compose.ui.platform.LocalContext.current
+            val customerName = linkedCustomer?.name ?: onu.description.ifBlank { onu.normalizedMac }
+            val customerPhoneRaw = linkedCustomer?.mobile.orEmpty().filter { it.isDigit() }.takeLast(10)
+            val customerPhoneWa = if (customerPhoneRaw.length == 10) "91$customerPhoneRaw" else ""
+            val customerAddress = linkedCustomer?.fullAddress.orEmpty().ifBlank { "Address not set" }
+
+            fun openWa(phone: String, message: String) {
+                val encoded = android.net.Uri.encode(message)
+                val url = if (phone.isNotBlank()) "https://wa.me/$phone?text=$encoded" else "https://wa.me/?text=$encoded"
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                try {
+                    waContext.startActivity(intent)
+                } catch (_: Exception) {
+                    android.widget.Toast.makeText(waContext, "WhatsApp not available on this device.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        val msg = "🔧 *OneClick Technician Job Card*\n" +
+                            "Customer: $customerName\n" +
+                            "Phone: ${customerPhoneRaw.ifBlank { "N/A" }}\n" +
+                            "Address: $customerAddress\n" +
+                            "OLT / PON: ${onu.olt} ${onu.ponPort} (ONU ${onu.onuId})\n" +
+                            "MAC: ${onu.normalizedMac}\n" +
+                            "Optical Rx: ${onu.displayRxPower}\n" +
+                            "Status: ${if (onu.isOnline) "Online" else "Offline"}"
+                        openWa("", msg)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_wa_tech_${onu.uniqueKey}")
+                ) {
+                    Text("🔧 Send to Technician", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val msg = "👤 *OneClick Broadband Service Update*\n" +
+                            "Dear $customerName,\n" +
+                            "Line Status: ${if (onu.isOnline) "Active & Online" else "Checking Fiber Line"}\n" +
+                            "Optical Signal: ${onu.displayRxPower}\n" +
+                            "Our team is monitoring your connection. Thank you for choosing OneClick Broadband!"
+                        openWa(customerPhoneWa, msg)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_wa_customer_${onu.uniqueKey}")
+                ) {
+                    Text("👤 Update Customer", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val msg = "💳 *OneClick Broadband Payment Reminder*\n" +
+                            "Dear $customerName,\n" +
+                            "This is a gentle reminder for your broadband renewal/balance payment.\n" +
+                            "User ID: ${linkedCustomer?.userId?.ifBlank { onu.normalizedMac } ?: onu.normalizedMac}\n" +
+                            "Please complete payment to enjoy uninterrupted high-speed internet."
+                        openWa(customerPhoneWa, msg)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("olt_wa_payment_${onu.uniqueKey}")
+                ) {
+                    Text("💳 Payment Reminder", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }

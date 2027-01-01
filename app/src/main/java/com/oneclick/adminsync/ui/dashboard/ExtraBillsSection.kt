@@ -143,15 +143,21 @@ private fun GeneratedExtraBillCard(
                             fontSize = 15.sp,
                             color = accent
                         )
+                        val isPartial = bill.pendingBalance > 0.0 || bill.status.equals("Partial", ignoreCase = true)
                         Surface(
-                            color = accent.copy(alpha = 0.14f),
+                            color = (if (isPartial) Color(0xFFD97706) else accent).copy(alpha = 0.14f),
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Text(
-                                text = if (isNonCollection) "NON-COLLECTION" else "BROADBAND",
+                                text = when {
+                                    isPartial -> "BALANCE DUE"
+                                    bill.collection == "billing_ledger" -> "LEDGER • PAID"
+                                    isNonCollection -> "NON-COLLECTION"
+                                    else -> "BROADBAND"
+                                },
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = accent,
+                                color = if (isPartial) Color(0xFFB45309) else accent,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -237,8 +243,29 @@ private fun GeneratedExtraBillCard(
                 }
             }
 
+            if (bill.pendingBalance > 0.0) {
+                val paidShown = if (bill.paidAmount >= 0.0) bill.paidAmount else (bill.amount - bill.pendingBalance).coerceAtLeast(0.0)
+                val dueSuffix = if (bill.promiseDate.isNotBlank()) " • Promise: ${bill.promiseDate}" else ""
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFFFEF3C7),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Paid: ${InvoicePdfHelper.formatInr(paidShown)} • Due: ${InvoicePdfHelper.formatInr(bill.pendingBalance)}$dueSuffix",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFB45309),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            val monthsNote = if (bill.baseMonths > 0 || bill.extraFreeMonths > 0) {
+                " • ${bill.baseMonths}M + ${bill.extraFreeMonths}M Free"
+            } else ""
             Text(
-                text = "${bill.displayInvoiceNo} • UTR: ${bill.displayRefId} • ${bill.status}",
+                text = "${bill.displayInvoiceNo} • UTR: ${bill.displayRefId} • ${bill.status}$monthsNote",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.outline,
                 maxLines = 1,

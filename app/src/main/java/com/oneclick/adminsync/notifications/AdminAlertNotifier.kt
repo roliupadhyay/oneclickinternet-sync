@@ -745,4 +745,8 @@ object AdminAlertNotifier {
             Log.e("AdminAlertNotifier", "Failed to show notification", e)
         }
     }
+
+    fun cleanupInvalidFcmToken(context: Context, onComplete: ((Boolean) -> Unit)? = null) {
+        AdminAlertMessagingService.cleanupFcmTokenOnLogout(context, onComplete)
+    }
 }

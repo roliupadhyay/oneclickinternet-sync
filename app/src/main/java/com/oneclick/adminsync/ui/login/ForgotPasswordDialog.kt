@@ -271,7 +271,7 @@ fun ForgotPasswordDialog(
                         ForgotPasswordStep.SEND_OTP -> "Account: oneclicknet • Synced with Firestore"
                         ForgotPasswordStep.VERIFY_OTP -> "Enter the code sent to ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE}"
                         ForgotPasswordStep.SET_PASSWORD -> "Verified for ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE}"
-                        ForgotPasswordStep.SUCCESS -> "Saved to app_config/operator_auth"
+                        ForgotPasswordStep.SUCCESS -> "Synced securely with server (/api/admin/operators)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

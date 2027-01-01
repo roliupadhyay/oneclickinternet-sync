@@ -1,47 +1,254 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /payments/{paymentId} {
-      allow read, write: if true;
+
+    // --- Canonical Auth & Role Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
     }
-    match /bookings/{bookingId} {
-      allow read, write: if true;
+
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
-    match /renewals/{renewalId} {
-      allow read, write: if true;
+
+    function isOwnerUid(uid) {
+      return isSignedIn() && uid is string && uid.size() > 0 && request.auth.uid == uid;
     }
-    match /service_requests/{requestId} {
-      allow read, write: if true;
+
+    function isCustomerOwner(data) {
+      return isSignedIn() && (
+        (data.customerUid is string && data.customerUid == request.auth.uid) ||
+        (data.uid is string && data.uid == request.auth.uid) ||
+        (
+          request.auth.token.phone_number is string &&
+          (
+            (data.mobile is string && request.auth.token.phone_number.matches('.*' + data.mobile + '$')) ||
+            (data.customerPhone is string && request.auth.token.phone_number.matches('.*' + data.customerPhone + '$'))
+          )
+        )
+      );
     }
-    match /customer_activities/{activityId} {
-      allow read, write: if true;
+
+    function isValid12DigitUtr(utr) {
+      return utr is string && utr.matches('^[0-9]{12}$');
     }
-    match /customers/{customerId} {
-      allow read, write: if true;
+
+    function isValidInvoiceNo(invoiceNo) {
+      return invoiceNo is string && invoiceNo.matches('^OCI-[0-9]{4}-[0-9]{4,}$');
     }
-    match /partial_leads/{leadId} {
-      allow read, write: if true;
+
+    // --- Admin Registry (managed server-side / Firebase Console only) ---
+    match /admins/{uid} {
+      allow get: if isOwnerUid(uid);
+      allow list, write: if false;
     }
-    match /tickets/{ticketId} {
-      allow read, write: if true;
+
+    // --- Operators Registry (strictly server-only via /api/admin/operators) ---
+    match /operators/{operatorId} {
+      allow read, write: if false;
     }
+
+    // --- Server-Issued Operator Session Revocations (read-only on clients) ---
+    match /operator_session_revocations/{operatorId} {
+      allow read: if isSignedIn();
+      allow write: if false;
+    }
+
+    // --- Protected App Config ---
     match /app_config/{docId} {
-      allow read, write: if true;
+      allow read: if isAdmin() || (
+        docId in ['admin_sync_update', 'promo_banner', 'app_notice'] && isSignedIn()
+      );
+      allow write: if isAdmin() && docId != 'operator_auth';
     }
-    match /notices/{noticeId} {
-      allow read, write: if true;
+
+    // --- Customers & CCTV Cameras ---
+    match /customers/{customerId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create: if isAdmin() && request.resource.data.get('isDeleted', false) == false;
+      allow update: if isAdmin() || (
+        isCustomerOwner(resource.data) &&
+        request.resource.data.get('isDeleted', false) == resource.data.get('isDeleted', false) &&
+        request.resource.data.get('userId', resource.data.userId) == resource.data.userId
+      );
+      allow delete: if false; // Enforce soft-delete (isDeleted: true)
+
+      match /cctv_cameras/{camId} {
+        allow read: if isAdmin() || isCustomerOwner(
+          get(/databases/$(database)/documents/customers/$(customerId)).data
+        );
+        allow write: if isAdmin();
+      }
     }
-    match /customer_documents/{docId} {
-      allow read, write: if true;
+
+    // --- Unified Billing Ledger ---
+    match /billing_ledger/{ledgerId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create: if isAdmin() &&
+        isValidInvoiceNo(request.resource.data.invoiceNo) &&
+        request.resource.data.totalAmount is number &&
+        request.resource.data.totalAmount >= 0 &&
+        request.resource.data.paidAmount is number &&
+        request.resource.data.paidAmount >= 0;
+      allow update: if isAdmin() &&
+        request.resource.data.invoiceNo == resource.data.invoiceNo &&
+        request.resource.data.paidAmount is number &&
+        request.resource.data.paidAmount >= 0 &&
+        request.resource.data.pendingBalance is number &&
+        request.resource.data.pendingBalance >= 0;
+      allow delete: if false; // Soft-delete only (deletedByAdmin: true)
     }
+
+    // --- Atomic Sequential Invoice Counter ---
+    match /counters/{counterId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && counterId == 'invoice_seq' &&
+        request.resource.data.currentSeq is int &&
+        request.resource.data.currentSeq >= 1;
+      allow update: if isAdmin() && counterId == 'invoice_seq' &&
+        request.resource.data.currentSeq is int &&
+        request.resource.data.currentSeq > resource.data.get('currentSeq', 0);
+      allow delete: if false;
+    }
+
+    // --- Immutable Anti-Fraud UTR Registry ---
+    match /used_utrs/{utr} {
+      allow get: if isAdmin();
+      allow list: if false;
+      allow create: if isAdmin() &&
+        isValid12DigitUtr(utr) &&
+        !exists(/databases/$(database)/documents/used_utrs/$(utr));
+      allow update, delete: if false;
+    }
+
+    // --- Real-Time Area Fiber Outage & Maintenance Broadcasts ---
+    match /area_outages/{outageId} {
+      allow read: if resource.data.get('isActive', false) == true || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // --- Financial & Order Records ---
+    match /payments/{paymentId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /renewals/{renewalId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /extra_bills/{billId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow write: if isAdmin();
+    }
+
+    match /extra_customer_bills/{billId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow write: if isAdmin();
+    }
+
     match /iptv_activations/{activationId} {
-      allow read, write: if true;
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow write: if isAdmin();
     }
+
+    // --- Customer Support, Documents, Notices & Referrals ---
+    match /service_requests/{requestId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create: if isSignedIn();
+      allow update, delete: if isAdmin();
+    }
+
+    match /tickets/{ticketId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create: if isSignedIn();
+      allow update, delete: if isAdmin();
+    }
+
+    match /support_tickets/{ticketId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow create: if isSignedIn();
+      allow update, delete: if isAdmin();
+    }
+
+    match /customer_documents/{docId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow write: if isAdmin();
+    }
+
+    match /notices/{noticeId} {
+      allow read: if isAdmin() || (isSignedIn() && resource.data.get('active', false) == true);
+      allow write: if isAdmin();
+    }
+
+    match /customer_notifications/{notifId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow write: if isAdmin();
+    }
+
+    match /referrals/{referralId} {
+      allow read: if isAdmin() || isCustomerOwner(resource.data);
+      allow write: if isAdmin();
+    }
+
+    match /customer_activities/{activityId} {
+      allow read, write: if isAdmin();
+    }
+
     match /customer_logs/{logId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
     }
+
+    match /partial_leads/{leadId} {
+      allow read, write: if isAdmin();
+    }
+
+    // --- NOC / OLT / GenieACS / MikroTik Telemetry & Commands ---
     match /splitter_boxes/{boxId} {
-      allow read, write: if true;
+      allow read, write: if isAdmin();
+    }
+
+    match /olt_onus_v2/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /olt_status_v2/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /olt_commands/{cmdId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /router_commands/{cmdId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /mikrotik_commands/{cmdId} {
+      allow read, write: if isAdmin();
+    }
+
+    // --- Immutable Operator Command Audit Logs ---
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() &&
+        request.resource.data.action is string &&
+        request.resource.data.operatorId is string;
+      allow update, delete: if false;
+    }
+
+    // --- Strict Default Deny ---
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

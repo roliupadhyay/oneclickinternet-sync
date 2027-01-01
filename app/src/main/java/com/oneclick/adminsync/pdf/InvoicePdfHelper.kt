@@ -192,9 +192,11 @@ object InvoicePdfHelper {
     }
 
     fun resolveStampStatusText(item: TransactionItem): String {
+        if (item.pendingBalance > 0.0) return "BALANCE DUE"
         if (item.isPaid) return "PAID & VERIFIED"
         val s = item.paymentStatus.ifBlank { item.status }.trim().uppercase(Locale.ROOT)
         return when {
+            s.contains("PARTIAL") -> "BALANCE DUE"
             s.contains("NOT PROCESSED") || s.contains("NOT_PROCESSED") || s.contains("ABANDON") || s.contains("EXITED") -> "NOT PROCESSED"
             s.contains("FAIL") || s.contains("CANCEL") -> "PAYMENT FAILED"
             s.contains("UNPAID") -> "UNPAID"
@@ -636,10 +638,15 @@ object InvoicePdfHelper {
         // =========================================================================
         canvas.drawText("BROADBAND TAX INVOICE / PAYMENT RECEIPT", PAGE_WIDTH / 2f, 118.5f, docTitlePaint)
 
-        val statusText = if (item.isPaid) "PAID" else item.status.uppercase(Locale.ROOT)
+        val isPartialDue = item.pendingBalance > 0.0 || item.status.equals("Partial", ignoreCase = true)
+        val statusText = when {
+            isPartialDue -> "PARTIAL / BALANCE DUE"
+            item.isPaid -> "PAID"
+            else -> item.status.uppercase(Locale.ROOT)
+        }
         val isFailed = statusText.contains("FAIL") || statusText.contains("CANCEL")
         val solidBg = when {
-            item.isPaid -> COLOR_PAID_SOLID
+            item.isPaid && !isPartialDue -> COLOR_PAID_SOLID
             isFailed -> COLOR_FAILED_SOLID
             else -> COLOR_PENDING_SOLID
         }
@@ -1164,28 +1171,37 @@ object InvoicePdfHelper {
             style = Paint.Style.STROKE
             strokeWidth = 0.85f
         })
-        val statusHeadline = if (item.isPaid) {
-            "Payment Status: PAID  •  Final All-Inclusive Broadband Tariff"
-        } else {
-            "Payment Status: ${item.status.uppercase(Locale.ROOT)}  •  Final All-Inclusive Broadband Tariff"
+        val statusHeadline = when {
+            item.pendingBalance > 0.0 -> {
+                val paidVal = if (item.paidAmount >= 0.0) item.paidAmount else (item.amount - item.pendingBalance).coerceAtLeast(0.0)
+                val dueSuffix = if (item.promiseDate.isNotBlank()) " • Due: ${item.promiseDate}" else ""
+                "Paid: ${formatInr(paidVal)} • Balance Due: ${formatInr(item.pendingBalance)}$dueSuffix"
+            }
+            item.isPaid -> "Payment Status: PAID  •  Final All-Inclusive Broadband Tariff"
+            else -> "Payment Status: ${item.status.uppercase(Locale.ROOT)}  •  Final All-Inclusive Broadband Tariff"
         }
         canvas.drawText(
             trimToWidth(statusHeadline, valueBlueBoldPaint, leftHalfW - 18f),
             payStatusRect.left + 9f,
             payStatusRect.top + 13.5f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = COLOR_PURPLE_TITLE
-                textSize = 8.1f
+                color = if (item.pendingBalance > 0.0) COLOR_PENDING_SOLID else COLOR_PURPLE_TITLE
+                textSize = 7.9f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
         )
+        val extraMonthsLabel = if (item.baseMonths > 0 || item.extraFreeMonths > 0) {
+            "  •  Validity: ${item.baseMonths}M + ${item.extraFreeMonths}M Free"
+        } else {
+            ""
+        }
         canvas.drawText(
-            trimToWidth("Bank UTR: ${item.displayRefId}  •  Mode: ${item.displayGatewayMode}", labelPaint, leftHalfW - 18f),
+            trimToWidth("Bank UTR: ${item.displayRefId}  •  Mode: ${item.displayGatewayMode}$extraMonthsLabel", labelPaint, leftHalfW - 18f),
             payStatusRect.left + 9f,
             payStatusRect.top + 25.5f,
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = COLOR_TEXT_MUTED
-                textSize = 7.4f
+                textSize = 7.2f
             }
         )
 

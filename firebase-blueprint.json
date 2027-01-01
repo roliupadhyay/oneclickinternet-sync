@@ -1,5 +1,89 @@
 {
   "entities": {
+    "Admin": {
+      "collection": "admins",
+      "fields": {
+        "uid": "string",
+        "role": "string",
+        "active": "boolean"
+      }
+    },
+    "OperatorSessionRevocation": {
+      "collection": "operator_session_revocations",
+      "fields": {
+        "operatorId": "string",
+        "revoked": "boolean",
+        "revokedAtMs": "number",
+        "reason": "string"
+      }
+    },
+    "Customer": {
+      "collection": "customers",
+      "fields": {
+        "userId": "string",
+        "customerUid": "string",
+        "customerName": "string",
+        "mobile": "string",
+        "address": "string",
+        "planName": "string",
+        "expiryDate": "string",
+        "accountStatus": "string",
+        "isDeleted": "boolean",
+        "updatedAt": "timestamp"
+      }
+    },
+    "BillingLedger": {
+      "collection": "billing_ledger",
+      "fields": {
+        "invoiceNo": "string",
+        "customerUid": "string",
+        "customerPhone": "string",
+        "userId": "string",
+        "customerName": "string",
+        "mobile": "string",
+        "address": "string",
+        "planSpeed": "string",
+        "baseMonths": "number",
+        "extraFreeMonths": "number",
+        "totalAmount": "number",
+        "paidAmount": "number",
+        "pendingBalance": "number",
+        "promiseDueDate": "string",
+        "status": "string",
+        "paymentMode": "string",
+        "utrId": "string",
+        "deletedByAdmin": "boolean",
+        "timestamp": "timestamp"
+      }
+    },
+    "InvoiceCounter": {
+      "collection": "counters",
+      "fields": {
+        "currentSeq": "number",
+        "year": "number",
+        "updatedAt": "timestamp"
+      }
+    },
+    "UsedUtr": {
+      "collection": "used_utrs",
+      "fields": {
+        "used": "boolean",
+        "invoiceNo": "string",
+        "ledgerId": "string",
+        "timestamp": "timestamp"
+      }
+    },
+    "AreaOutage": {
+      "collection": "area_outages",
+      "fields": {
+        "areaName": "string",
+        "isActive": "boolean",
+        "issueType": "string",
+        "etaTime": "string",
+        "message": "string",
+        "timestamp": "timestamp"
+      }
+    },
     "Payment": {
       "collection": "payments",
       "fields": {

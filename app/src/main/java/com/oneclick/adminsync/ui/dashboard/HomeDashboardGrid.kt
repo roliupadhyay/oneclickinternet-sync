@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -57,9 +58,13 @@ fun CompactHomeDashboardContent(
     onOpenGenieAcs: () -> Unit = {},
     onOpenOltHealth: () -> Unit = {},
     onOpenSplitterBoxes: () -> Unit = {},
+    onOpenNocHealth: () -> Unit = {},
+    onOpenBillingLedger: () -> Unit = {},
+    onOpenAreaOutages: () -> Unit = {},
     oltTotalCount: Int = 0,
     oltHealthAlertCount: Int = 0,
     splitterBoxesCount: Int = 0,
+    activeOutagesCount: Int = 0,
     onOpenRequests: () -> Unit,
     onOpenReferrals: () -> Unit = {},
     onOpenOperatorSettings: () -> Unit = {},
@@ -318,6 +323,80 @@ fun CompactHomeDashboardContent(
             }
         }
 
+        // Prominent "💰 Cash Collection, Pending Ledger & Auto-Updating Invoice" Card
+        val ledgerAccent = Color(0xFF0D9488)
+        Surface(
+            onClick = onOpenBillingLedger,
+            shape = RoundedCornerShape(14.dp),
+            color = ledgerAccent.copy(alpha = 0.12f),
+            border = BorderStroke(1.2.dp, ledgerAccent.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 60.dp)
+                .testTag("home_card_billing_ledger")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(ledgerAccent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                            contentDescription = "Cash Collection & Ledger",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "💰 Cash Collection & Pending Ledger",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Unique Invoice Seq • Base + Extra Months • In-Place Pay",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0F766E),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = ledgerAccent,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "Open →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
         // Primary 2x2 Dedicated Screens Grid (Clean Mobile Layout — Zero Overlap)
         val primaryModules = listOf(
             HomeModuleItem(
@@ -455,6 +534,154 @@ fun CompactHomeDashboardContent(
                 ) {
                     Text(
                         text = "Open →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        // Dedicated "🛡️ NOC Health & Error Logs" Operations Card
+        val nocAccent = Color(0xFF4F46E5)
+        Surface(
+            onClick = onOpenNocHealth,
+            shape = RoundedCornerShape(14.dp),
+            color = nocAccent.copy(alpha = 0.11f),
+            border = BorderStroke(1.dp, nocAccent.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 60.dp)
+                .testTag("home_card_noc_health")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(nocAccent.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Security,
+                            contentDescription = "NOC Health & Error Logs",
+                            tint = nocAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "🛡️ NOC Health & Error Logs",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Background Workers • Failed Commands & 1-Tap Retry",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = nocAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = nocAccent,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = "Open →",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+        }
+
+        // Dedicated "📡 Area Fiber Outage & Maintenance Broadcast" Operations Card
+        val outageAccent = Color(0xFFDC2626)
+        Surface(
+            onClick = onOpenAreaOutages,
+            shape = RoundedCornerShape(14.dp),
+            color = outageAccent.copy(alpha = 0.11f),
+            border = BorderStroke(1.dp, outageAccent.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 60.dp)
+                .testTag("home_card_area_outages")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(outageAccent.copy(alpha = 0.18f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Area Outages",
+                            tint = outageAccent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (activeOutagesCount > 0) "📡 Area Outages Active ($activeOutagesCount)" else "📡 Area Outage & Maintenance",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Live Warning Banner • Vitthalwadi, Camp 1-5, Kalyan East",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = outageAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = outageAccent,
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = if (activeOutagesCount > 0) "$activeOutagesCount Active →" else "Open →",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,

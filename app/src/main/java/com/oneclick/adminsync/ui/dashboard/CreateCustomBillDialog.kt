@@ -248,6 +248,25 @@ fun CreateCustomBillDialog(
     var refId by remember(editingBill?.id, activeRegenerateSource?.id) {
         mutableStateOf(if (editingBill != null) editingBill.utrId else "")
     }
+    var baseMonths by remember(seedBill?.id) {
+        mutableIntStateOf((seedBill?.baseMonths ?: 0).takeIf { it > 0 } ?: ((initialValidityDaysInt / 30).coerceIn(1, 12)))
+    }
+    var extraFreeMonths by remember(seedBill?.id) {
+        mutableIntStateOf((seedBill?.extraFreeMonths ?: 0).coerceIn(0, 12))
+    }
+    var paidNow by remember(seedBill?.id) {
+        mutableStateOf(
+            when {
+                seedBill != null && seedBill.paidAmount >= 0.0 -> {
+                    if (seedBill.paidAmount % 1.0 == 0.0) seedBill.paidAmount.toLong().toString() else seedBill.paidAmount.toString()
+                }
+                else -> ""
+            }
+        )
+    }
+    var promiseDate by remember(seedBill?.id) { mutableStateOf(seedBill?.promiseDate.orEmpty()) }
+    var speedChipExpanded by remember { mutableStateOf(false) }
+
     var status by remember(seedBill?.id) {
         mutableStateOf(
             if (isEditMode && editingBill?.isPaid == false && editingBill.status.equals("Pending", ignoreCase = true)) {
@@ -978,13 +997,120 @@ fun CreateCustomBillDialog(
                             }
                         },
                         label = { Text("Validity Days") },
-                        placeholder = { Text("0 = One-Time") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         enabled = !isSaving,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_bill_validity")
+                        modifier = Modifier.weight(0.85f)
+                    )
+                }
+
+                // Unified Speed-Only Plan + Base Months + Adjacent Extra Free Months
+                val speedChoices = remember {
+                    listOf("20 Mbps", "30 Mbps", "40 Mbps", "50 Mbps", "100 Mbps", "150 Mbps", "200 Mbps", "300 Mbps", "500 Mbps", "1 Gbps")
+                }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { if (!isSaving) speedChipExpanded = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text(
+                            text = "Speed: ${speedLabel.ifBlank { "Select Speed" }}",
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(Icons.Default.ArrowDropDown, contentDescription = "Pick Speed")
+                    }
+                    DropdownMenu(
+                        expanded = speedChipExpanded,
+                        onDismissRequest = { speedChipExpanded = false }
+                    ) {
+                        speedChoices.forEach { spd ->
+                            DropdownMenuItem(
+                                text = { Text(spd, fontWeight = FontWeight.Medium) },
+                                onClick = {
+                                    speedLabel = spd
+                                    if (selectedPreset == "Broadband Plan") itemTitle = "$spd Unlimited Fiber"
+                                    speedChipExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Base Months ($baseMonths M)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items((1..12).toList()) { m ->
+                                FilterChip(
+                                    selected = baseMonths == m,
+                                    onClick = {
+                                        baseMonths = m
+                                        val totalDays = (baseMonths + extraFreeMonths) * 30
+                                        validityDays = totalDays.toString()
+                                        expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, totalDays)
+                                    },
+                                    label = { Text("${m}M", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("+ Extra Free (+$extraFreeMonths M)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D9488))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            items((0..12).toList()) { fm ->
+                                FilterChip(
+                                    selected = extraFreeMonths == fm,
+                                    onClick = {
+                                        extraFreeMonths = fm
+                                        val totalDays = (baseMonths + extraFreeMonths) * 30
+                                        validityDays = totalDays.toString()
+                                        expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, totalDays)
+                                    },
+                                    label = { Text("+$fm", fontSize = 11.sp) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val parsedTotalAmt = amount.toDoubleOrNull() ?: 0.0
+                val parsedPaidAmt = paidNow.toDoubleOrNull() ?: parsedTotalAmt
+                val computedDue = (parsedTotalAmt - parsedPaidAmt).coerceAtLeast(0.0)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = paidNow,
+                        onValueChange = { paidNow = it; errorText = null },
+                        label = { Text("Paid Now (₹)") },
+                        placeholder = { Text(if (amount.isNotBlank()) amount else "Full") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f).testTag("custom_bill_paid_now")
+                    )
+                    OutlinedTextField(
+                        value = promiseDate,
+                        onValueChange = { promiseDate = it },
+                        label = { Text("Promise Due Date") },
+                        placeholder = { Text("e.g. 15 Jan 2027") },
+                        singleLine = true,
+                        enabled = !isSaving,
+                        modifier = Modifier.weight(1f).testTag("custom_bill_promise_date")
+                    )
+                }
+                if (computedDue > 0.0) {
+                    Text(
+                        text = "Balance Due: ₹${if (computedDue % 1.0 == 0.0) computedDue.toLong() else String.format(Locale.US, "%.2f", computedDue)} • Invoice will be stamped PARTIAL / BALANCE DUE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFB45309)
                     )
                 }
 
@@ -1115,6 +1241,16 @@ fun CreateCustomBillDialog(
                     val rModel = if (selectedRouter.isNone) "" else selectedRouter.modelName
                     val rSupplier = if (selectedRouter.isNone) "" else BroadbandPlanCatalog.ROUTER_SUPPLIER_LABEL
 
+                    val isOnline = !paymentMethod.equals("Cash", ignoreCase = true)
+                    val trimmedInputUtr = refId.trim()
+                    if (isOnline && trimmedInputUtr.isNotBlank() && (trimmedInputUtr.length != 12 || !trimmedInputUtr.all { it.isDigit() })) {
+                        errorText = "Online/UPI payments require a strict 12-digit numeric UTR."
+                        return@Button
+                    }
+                    val resolvedPaidAmount = paidNow.toDoubleOrNull()?.coerceIn(0.0, parsedAmount) ?: parsedAmount
+                    val resolvedPendingBalance = (parsedAmount - resolvedPaidAmount).coerceAtLeast(0.0)
+                    val resolvedStatus = if (resolvedPendingBalance > 0.0) "Partial" else status
+
                     val resultingBill = if (editingBill != null) {
                         editingBill.copy(
                             customerName = customerName.trim(),
@@ -1126,11 +1262,16 @@ fun CreateCustomBillDialog(
                             validityDays = vDays,
                             speedOrValidity = computedSpeedOrValidity,
                             amount = parsedAmount,
+                            paidAmount = resolvedPaidAmount,
+                            pendingBalance = resolvedPendingBalance,
+                            promiseDate = promiseDate.trim(),
+                            baseMonths = baseMonths,
+                            extraFreeMonths = extraFreeMonths,
                             paymentMethod = paymentMethod,
                             gateway = paymentMethod,
-                            utrId = refId.trim(),
-                            status = status,
-                            paymentStatus = status,
+                            utrId = trimmedInputUtr,
+                            status = resolvedStatus,
+                            paymentStatus = resolvedStatus,
                             billCategory = if (selectedPreset == "Broadband Plan") "Broadband Internet Subscription" else selectedPreset,
                             serviceStartDate = activationDateIso,
                             serviceEndDate = computedExpiry,
@@ -1140,19 +1281,17 @@ fun CreateCustomBillDialog(
                             routerSupplier = rSupplier
                         )
                     } else {
-                        // Brand-new unique invoice number, fresh current date, and fresh 12-digit UTR (never duplicate)
-                        val freshInvoiceNo = com.oneclick.adminsync.pdf.InvoicePdfHelper.generateCandidateInvoiceNo()
-                        val cleanedInputUtr = refId.trim()
+                        val cleanedInputUtr = trimmedInputUtr
                         val previousUtr = activeRegenerateSource?.utrId?.trim().orEmpty()
-                        val freshUtr = if (isRegenerateMode || cleanedInputUtr.isBlank() ||
-                            (previousUtr.isNotBlank() && cleanedInputUtr.equals(previousUtr, ignoreCase = true))
-                        ) {
-                            BroadbandPlanCatalog.generateRandom12DigitUtr()
-                        } else {
+                        val freshUtr = if (isOnline && cleanedInputUtr.length == 12 && cleanedInputUtr.all { it.isDigit() } && !cleanedInputUtr.equals(previousUtr, ignoreCase = true)) {
                             cleanedInputUtr
+                        } else if (!isOnline) {
+                            cleanedInputUtr
+                        } else {
+                            ""
                         }
                         TransactionItem(
-                            collection = "extra_bills",
+                            collection = "billing_ledger",
                             customerName = customerName.trim(),
                             mobileNumber = mobileNumber.trim(),
                             userId = userId.trim().ifEmpty { "OC-${(10000..99999).random()}" },
@@ -1162,13 +1301,18 @@ fun CreateCustomBillDialog(
                             validityDays = vDays,
                             speedOrValidity = computedSpeedOrValidity,
                             amount = parsedAmount,
+                            paidAmount = resolvedPaidAmount,
+                            pendingBalance = resolvedPendingBalance,
+                            promiseDate = promiseDate.trim(),
+                            baseMonths = baseMonths,
+                            extraFreeMonths = extraFreeMonths,
                             paymentMethod = paymentMethod,
                             gateway = paymentMethod,
                             utrId = freshUtr,
-                            invoiceNo = freshInvoiceNo,
+                            invoiceNo = "", // Allocated atomically via counters/invoice_seq (OCI-2027-XXXX)
                             timestamp = Timestamp.now(),
-                            status = status,
-                            paymentStatus = status,
+                            status = resolvedStatus,
+                            paymentStatus = resolvedStatus,
                             operatorId = "oneclicknet",
                             billCategory = if (selectedPreset == "Broadband Plan") "Broadband Internet Subscription" else selectedPreset,
                             isCustomBill = true,

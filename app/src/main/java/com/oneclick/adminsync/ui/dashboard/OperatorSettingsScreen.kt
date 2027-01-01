@@ -58,6 +58,23 @@ fun OperatorSettingsScreen(
     var resetError by remember { mutableStateOf<String?>(null) }
     var resetProgressText by remember { mutableStateOf<String?>(null) }
     var lastResetSummary by remember { mutableStateOf<OneClickRepository.ResetCollectionsResult?>(null) }
+    var serverOperators by remember { mutableStateOf<List<OneClickRepository.OperatorAccountSummary>>(emptyList()) }
+    var isLoadingOperators by remember { mutableStateOf(false) }
+    var operatorApiMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        isLoadingOperators = true
+        repository.listOperatorsFromServer().fold(
+            onSuccess = { list ->
+                serverOperators = list
+                operatorApiMessage = if (list.isEmpty()) "No active remote operator sessions reported." else null
+            },
+            onFailure = { err ->
+                operatorApiMessage = "Operator API unavailable: ${err.message ?: "check server connection"}"
+            }
+        )
+        isLoadingOperators = false
+    }
 
     BackHandler(enabled = !isResetting) { onBack() }
 
@@ -230,11 +247,113 @@ fun OperatorSettingsScreen(
                         Text(
                             text = "• app_config settings (promo banners, update config)\n" +
                                 "• Payment gateway keys & PayU / Razorpay / Easebuzz modes\n" +
-                                "• Operator login credentials (app_config/operator_auth)",
+                                "• Server-managed operator accounts (/api/admin/operators)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             lineHeight = 18.sp
                         )
+                    }
+                }
+            }
+
+            // Server-Managed Operator Accounts & Session Revocation
+            item(key = "operator_sessions_card") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Operator Sessions & Revocation",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                enabled = !isLoadingOperators,
+                                onClick = {
+                                    scope.launch {
+                                        isLoadingOperators = true
+                                        repository.listOperatorsFromServer().fold(
+                                            onSuccess = { list ->
+                                                serverOperators = list
+                                                operatorApiMessage = if (list.isEmpty()) "No active remote operator sessions reported." else null
+                                            },
+                                            onFailure = { err ->
+                                                operatorApiMessage = "Operator API unavailable: ${err.message ?: "check server connection"}"
+                                            }
+                                        )
+                                        isLoadingOperators = false
+                                    }
+                                },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("refresh_operators_button")
+                            ) {
+                                Text("Refresh")
+                            }
+                        }
+
+                        Text(
+                            text = "Accounts and sessions are managed strictly on the server via /api/admin/operators. Revoking a session immediately signs out that device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (isLoadingOperators) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else if (operatorApiMessage != null) {
+                            Text(
+                                text = operatorApiMessage!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        serverOperators.forEach { op ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(op.operatorId, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text(
+                                        "${op.role} • ${if (op.active) "Active" else "Revoked"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (op.active) Color(0xFF059669) else MaterialTheme.colorScheme.error
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            repository.revokeOperatorSessionOnServer(op.operatorId).fold(
+                                                onSuccess = {
+                                                    Toast.makeText(context, "Session revoked for ${op.operatorId}", Toast.LENGTH_SHORT).show()
+                                                    serverOperators = serverOperators.map {
+                                                        if (it.operatorId == op.operatorId) it.copy(active = false) else it
+                                                    }
+                                                },
+                                                onFailure = { err ->
+                                                    Toast.makeText(context, "Revoke failed: ${err.message}", Toast.LENGTH_LONG).show()
+                                                }
+                                            )
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("revoke_operator_${op.operatorId}")
+                                ) {
+                                    Text("Revoke", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
                     }
                 }
             }

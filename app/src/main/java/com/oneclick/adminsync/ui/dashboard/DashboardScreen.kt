@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.R
 import com.oneclick.adminsync.ai.AiCopilotTarget
+import com.oneclick.adminsync.data.model.AreaOutageItem
 import com.oneclick.adminsync.data.model.BilingualNotice
 import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
 import com.oneclick.adminsync.data.model.BroadbandPlanOption
@@ -208,6 +209,8 @@ fun DashboardScreen(
     var oltStatusSnapshot by remember { mutableStateOf<OltStatusSnapshot?>(null) }
     var outageAlertsSnapshot by remember { mutableStateOf<OltOutageAlertsSnapshot?>(null) }
     var splitterBoxes by remember { mutableStateOf<List<SplitterBox>>(emptyList()) }
+    var billingLedgerItems by remember { mutableStateOf<List<com.oneclick.adminsync.data.model.BillingLedgerItem>>(emptyList()) }
+    var areaOutages by remember { mutableStateOf<List<AreaOutageItem>>(emptyList()) }
     var isLoadingSplitterBoxes by remember { mutableStateOf(false) }
     var splitterSearchQuery by remember { mutableStateOf("") }
     var splitterSelectedFilter by remember { mutableStateOf("All") }
@@ -939,6 +942,18 @@ fun DashboardScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        repository.observeBillingLedger().collectLatest { list ->
+            billingLedgerItems = list.filterNot { it.deletedByAdmin || AlertStateStore.isDeleted(context, "billing_ledger", it.id) }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        repository.observeAreaOutages().collectLatest { list ->
+            areaOutages = list.filterNot { AlertStateStore.isDeleted(context, "area_outages", it.id) }
+        }
+    }
+
     val registeredBillHistory = remember(extraBills, transactions, customerEntries) {
         val registeredKeys = buildSet {
             customerEntries
@@ -1635,6 +1650,93 @@ fun DashboardScreen(
         activeSection = "home"
     }
 
+    if (activeSection == "noc_health") {
+        NocHealthScreen(
+            repository = repository,
+            lastOltSyncTime = oltOnuResponse?.lastUpdated.orEmpty(),
+            lastGenieSyncTime = genieAcsSnapshot?.lastUpdated.orEmpty(),
+            onBack = { activeSection = "home" }
+        )
+        return
+    }
+
+    if (activeSection == "area_outages") {
+        AreaOutagesScreen(
+            outages = areaOutages,
+            isSaving = isSavingExtraBill,
+            onBroadcast = { newItem ->
+                isSavingExtraBill = true
+                scope.launch {
+                    val res = repository.saveAreaOutage(newItem)
+                    isSavingExtraBill = false
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(context, "Area Outage Broadcast Active! 🚨", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, "Failed to broadcast: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            },
+            onResolve = { outageId ->
+                scope.launch {
+                    val res = repository.resolveAreaOutage(outageId)
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(context, "Outage marked resolved & banner turned OFF", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, "Failed to resolve: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            },
+            onBack = { activeSection = "home" }
+        )
+        return
+    }
+
+    if (activeSection == "billing_ledger") {
+        BillingLedgerScreen(
+            ledgerItems = billingLedgerItems,
+            customerEntries = customerEntries,
+            isSaving = isSavingExtraBill,
+            onSaveNewLedger = { newItem ->
+                isSavingExtraBill = true
+                scope.launch {
+                    val res = repository.saveBillingLedgerItem(newItem)
+                    isSavingExtraBill = false
+                    res.fold(
+                        onSuccess = { invNo ->
+                            Toast.makeText(context, "Created Invoice $invNo successfully!", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, "Failed to save ledger: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            },
+            onAddInstallment = { ledgerId, amt, mode, utr ->
+                isSavingExtraBill = true
+                scope.launch {
+                    val res = repository.addInstallmentToLedger(ledgerId, amt, mode, utr)
+                    isSavingExtraBill = false
+                    res.fold(
+                        onSuccess = {
+                            Toast.makeText(context, "Installment recorded successfully in place!", Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            Toast.makeText(context, "Failed to update ledger: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    )
+                }
+            },
+            onBack = { activeSection = "home" }
+        )
+        return
+    }
+
     Scaffold(
         topBar = {
             if (activeSection == "home") {
@@ -1845,6 +1947,11 @@ fun DashboardScreen(
                         "Splitter / FAT Boxes",
                         "1:8 / 1:16 Ports • Live Rx & Pole Maps",
                         "splitter_boxes_back_button"
+                    )
+                    "noc_health" -> Triple(
+                        "🛡️ NOC Health & Error Logs",
+                        "Background Workers • Failed Commands & Retry",
+                        "noc_health_back_button"
                     )
                     else -> Triple("Home", null, "section_back_button")
                 }
@@ -2360,6 +2467,47 @@ fun DashboardScreen(
             }
 
             if (activeSection == "home") {
+                val activeOutage = areaOutages.firstOrNull { it.isActive }
+                if (activeOutage != null) {
+                    item(key = "active_area_outage_banner") {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFFDC2626),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                                .testTag("active_area_outage_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Warning, contentDescription = null, tint = Color.White)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "⚠️ Service Alert (${activeOutage.areaName}): ${activeOutage.issueType}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = activeOutage.displayMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = Color.White.copy(alpha = 0.9f)
+                                    )
+                                }
+                                TextButton(
+                                    onClick = { activeSection = "area_outages" },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+                                ) {
+                                    Text("Manage →", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item(key = "payment_kyc_approval_center_top") {
                     PaymentKycApprovalCenterHomeCard(
                         transactions = transactions,
@@ -2418,11 +2566,15 @@ fun DashboardScreen(
                         onOpenGenieAcs = { activeSection = "genieacs" },
                         onOpenOltHealth = { activeSection = "olt_health" },
                         onOpenSplitterBoxes = { activeSection = "splitter_boxes" },
+                        onOpenNocHealth = { activeSection = "noc_health" },
+                        onOpenBillingLedger = { activeSection = "billing_ledger" },
+                        onOpenAreaOutages = { activeSection = "area_outages" },
                         oltTotalCount = oltOnuResponse?.resolvedTotal ?: 0,
                         oltHealthAlertCount = (oltStatusSnapshot?.mergedLoopAlerts(oltOnuResponse?.data.orEmpty())?.size ?: 0) +
                             (oltStatusSnapshot?.allUnauthOnus?.size ?: 0) +
                             (if (outageAlertsSnapshot?.hasOutage == true) maxOf(1, outageAlertsSnapshot?.outages?.size ?: 1) else 0),
                         splitterBoxesCount = splitterBoxes.size,
+                        activeOutagesCount = areaOutages.count { it.isActive },
                         onOpenRequests = { activeSection = "requests" },
                         onOpenReferrals = { activeSection = "referrals" },
                         onOpenOperatorSettings = { showOperatorSettings = true },

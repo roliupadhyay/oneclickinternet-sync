@@ -9,6 +9,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
+import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.KeyStore
@@ -42,6 +43,8 @@ object OperatorSessionManager {
 
     private const val CONFIG_COLLECTION = "app_config"
     private const val OPERATOR_AUTH_DOC = "operator_auth"
+    private const val REVOCATIONS_COLLECTION = "operator_session_revocations"
+    private const val KEY_LOGIN_TIMESTAMP_MS = "login_timestamp_ms"
     const val FIRESTORE_SESSION_FIELD = "activeAdminAppSessionId"
     private const val FIRESTORE_SESSION_UPDATED_AT = "activeAdminSessionUpdatedAt"
     private const val FIRESTORE_SESSION_UPDATED_AT_MS = "activeAdminSessionUpdatedAtMs"
@@ -51,6 +54,11 @@ object OperatorSessionManager {
     fun isLoggedIn(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getBoolean(KEY_IS_LOGGED_IN, false)
+    }
+
+    fun getLocalOperatorId(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_OPERATOR_ID, "oneclicknet").orEmpty().trim().ifBlank { "oneclicknet" }
     }
 
     fun getLocalSessionId(context: Context): String? {
@@ -86,6 +94,7 @@ object OperatorSessionManager {
         prefs.edit()
             .putBoolean(KEY_IS_LOGGED_IN, true)
             .putString(KEY_OPERATOR_ID, cleanOperatorId)
+            .putLong(KEY_LOGIN_TIMESTAMP_MS, System.currentTimeMillis())
             .apply()
     }
 
@@ -101,7 +110,9 @@ object OperatorSessionManager {
         prefs.edit()
             .putBoolean(KEY_IS_LOGGED_IN, false)
             .remove(KEY_OPERATOR_ID)
+            .remove(KEY_LOGIN_TIMESTAMP_MS)
             .apply()
+        AdminAlertMessagingService.cleanupFcmTokenOnLogout(appCtx)
     }
 
     /**
@@ -213,6 +224,39 @@ object OperatorSessionManager {
                 // New login detected on another device -> sign out this older session automatically
                 clearLocalSession(appCtx)
                 onSessionRevoked()
+            }
+        }
+    }
+
+    /**
+     * Listens in real time to server-issued `operator_session_revocations/{operatorId}`.
+     * Immediately clears local session and FCM tokens when an operator session is revoked.
+     */
+    fun observeOperatorSessionRevocations(
+        context: Context,
+        onSessionRevoked: (reason: String) -> Unit
+    ): ListenerRegistration {
+        val appCtx = context.applicationContext
+        val operatorId = getLocalOperatorId(appCtx).lowercase()
+        val revRef = FirebaseFirestore.getInstance()
+            .collection(REVOCATIONS_COLLECTION)
+            .document(operatorId)
+
+        return revRef.addSnapshotListener(MetadataChanges.INCLUDE) { snap, error ->
+            if (error != null || snap == null || !snap.exists()) return@addSnapshotListener
+            if (!isLoggedIn(appCtx)) return@addSnapshotListener
+
+            val revoked = snap.getBoolean("revoked") ?: false
+            val revokedAtMs = (snap.get("revokedAtMs") as? Number)?.toLong() ?: 0L
+            val loginAtMs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getLong(KEY_LOGIN_TIMESTAMP_MS, 0L)
+            val reason = snap.getString("reason")?.trim()?.takeIf { it.isNotBlank() }
+                ?: "Your session was revoked by the administrator."
+
+            val isRevokedAfterLogin = (revokedAtMs > 0L && (loginAtMs == 0L || revokedAtMs >= loginAtMs))
+            if (revoked || isRevokedAfterLogin) {
+                clearLocalSession(appCtx)
+                onSessionRevoked(reason)
             }
         }
     }
