@@ -18,13 +18,15 @@ service cloud.firestore {
 
     function isCustomerOwner(data) {
       return isSignedIn() && (
-        (data.customerUid is string && data.customerUid == request.auth.uid) ||
-        (data.uid is string && data.uid == request.auth.uid) ||
+        (data.get('customerUid', '') is string && data.get('customerUid', '') == request.auth.uid) ||
+        (data.get('uid', '') is string && data.get('uid', '') == request.auth.uid) ||
         (
           request.auth.token.phone_number is string &&
           (
-            (data.mobile is string && request.auth.token.phone_number.matches('.*' + data.mobile + '$')) ||
-            (data.customerPhone is string && request.auth.token.phone_number.matches('.*' + data.customerPhone + '$'))
+            (data.get('mobile', '') is string && data.get('mobile', '').size() >= 10 && request.auth.token.phone_number.matches('.*' + data.get('mobile', '') + '$')) ||
+            (data.get('mobileNumber', '') is string && data.get('mobileNumber', '').size() >= 10 && request.auth.token.phone_number.matches('.*' + data.get('mobileNumber', '') + '$')) ||
+            (data.get('customerPhone', '') is string && data.get('customerPhone', '').size() >= 10 && request.auth.token.phone_number.matches('.*' + data.get('customerPhone', '') + '$')) ||
+            (data.get('phone', '') is string && data.get('phone', '').size() >= 10 && request.auth.token.phone_number.matches('.*' + data.get('phone', '') + '$'))
           )
         )
       );
@@ -70,7 +72,7 @@ service cloud.firestore {
       allow update: if isAdmin() || (
         isCustomerOwner(resource.data) &&
         request.resource.data.get('isDeleted', false) == resource.data.get('isDeleted', false) &&
-        request.resource.data.get('userId', resource.data.userId) == resource.data.userId
+        request.resource.data.get('userId', resource.data.get('userId', '')) == resource.data.get('userId', '')
       );
       allow delete: if false; // Enforce soft-delete (isDeleted: true)
 

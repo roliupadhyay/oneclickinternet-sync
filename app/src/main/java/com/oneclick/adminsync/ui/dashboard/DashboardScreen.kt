@@ -957,7 +957,7 @@ fun DashboardScreen(
     val registeredBillHistory = remember(extraBills, transactions, customerEntries) {
         val registeredKeys = buildSet {
             customerEntries
-                .filter { it.collection == "customers" }
+                .filter { it.collection == "customers" || it.collection == "bookings" }
                 .forEach { c ->
                     c.userId.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }?.let(::add)
                     c.id.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }?.let(::add)
@@ -977,9 +977,18 @@ fun DashboardScreen(
                 }
         }
         val merged = LinkedHashMap<String, TransactionItem>()
-        extraBills.forEach { merged["${it.collection}_${it.id}"] = it }
-        transactions.filter { it.isCustomBill || it.isExtraBill }.forEach {
-            merged.putIfAbsent("${it.collection}_${it.id}", it)
+        // Prioritize billing_ledger first when deduplicating by invoice number
+        extraBills
+            .sortedBy { if (it.collection == "billing_ledger") 0 else 1 }
+            .forEach { bill ->
+                val invKey = bill.invoiceNo.trim().uppercase(Locale.ROOT)
+                val key = if (invKey.isNotBlank()) "INV:$invKey" else "${bill.collection}_${bill.id}"
+                merged.putIfAbsent(key, bill)
+            }
+        transactions.filter { it.isCustomBill || it.isExtraBill }.forEach { bill ->
+            val invKey = bill.invoiceNo.trim().uppercase(Locale.ROOT)
+            val key = if (invKey.isNotBlank()) "INV:$invKey" else "${bill.collection}_${bill.id}"
+            merged.putIfAbsent(key, bill)
         }
         merged.values
             .filter { bill ->

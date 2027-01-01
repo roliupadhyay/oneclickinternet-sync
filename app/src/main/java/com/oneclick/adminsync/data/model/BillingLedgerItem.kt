@@ -63,7 +63,8 @@ data class BillingLedgerItem(
     val paymentHistory: List<PaymentInstallment> = emptyList(),
     val timestamp: Timestamp = Timestamp.now(),
     val adminSeen: Boolean = false,
-    val deletedByAdmin: Boolean = false
+    val deletedByAdmin: Boolean = false,
+    val sourceCollection: String = "billing_ledger"
 ) {
     val isPaid: Boolean
         get() {
@@ -116,39 +117,123 @@ data class BillingLedgerItem(
     )
 
     companion object {
-        fun fromMap(docId: String, data: Map<String, Any?>): BillingLedgerItem {
-            val tAmt = (data["totalAmount"] as? Number)?.toDouble() ?: 0.0
-            val pAmt = (data["paidAmount"] as? Number)?.toDouble() ?: 0.0
-            val pBal = (data["pendingBalance"] as? Number)?.toDouble() ?: (tAmt - pAmt)
+        private fun parseDouble(raw: Any?): Double? = when (raw) {
+            is Number -> raw.toDouble()
+            is String -> raw.replace(",", "").replace("₹", "").trim().toDoubleOrNull()
+            else -> null
+        }
+
+        private fun parseInt(raw: Any?): Int? = when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.replace(Regex("[^0-9]"), "").toIntOrNull()
+            else -> null
+        }
+
+        private fun firstNonBlank(data: Map<String, Any?>, vararg keys: String): String {
+            for (k in keys) {
+                val v = data[k]?.toString()?.trim().orEmpty()
+                if (v.isNotBlank()) return v
+            }
+            return ""
+        }
+
+        private fun parseLegacyTimestamp(data: Map<String, Any?>): Timestamp {
+            val raw = data["timestamp"] ?: data["createdAt"] ?: data["createdAtMs"] ?: data["updatedAt"] ?: data["date"]
+            return when (raw) {
+                is Timestamp -> raw
+                is java.util.Date -> Timestamp(raw)
+                is Number -> {
+                    val v = raw.toLong()
+                    if (v > 1_000_000_000_000L) Timestamp(java.util.Date(v))
+                    else if (v > 0L) Timestamp(v, 0)
+                    else Timestamp(0, 0)
+                }
+                else -> Timestamp(0, 0)
+            }
+        }
+
+        fun fromMap(docId: String, data: Map<String, Any?>): BillingLedgerItem =
+            fromLegacyMap(docId, "billing_ledger", data)
+
+        fun fromLegacyMap(docId: String, sourceCol: String, data: Map<String, Any?>): BillingLedgerItem {
+            val tAmt = parseDouble(data["totalAmount"])
+                ?: parseDouble(data["amount"])
+                ?: parseDouble(data["price"])
+                ?: parseDouble(data["finalAmount"])
+                ?: 0.0
+            val rawStatus = firstNonBlank(data, "status", "paymentStatus")
+            val normStatus = rawStatus.lowercase(Locale.ROOT)
+            val looksPaid = normStatus == "paid" || normStatus == "success" || normStatus == "completed"
+            val pAmt = parseDouble(data["paidAmount"])
+                ?: if (looksPaid && tAmt > 0.0) tAmt else 0.0
+            val pBal = (parseDouble(data["pendingBalance"]) ?: (tAmt - pAmt)).coerceAtLeast(0.0)
+            val effectiveStatus = when {
+                rawStatus.isNotBlank() -> rawStatus
+                tAmt > 0.0 && pBal <= 0.0 -> "Paid"
+                pAmt > 0.0 && pBal > 0.0 -> "Partial"
+                else -> "Pending"
+            }
+
+            val validityDays = parseInt(data["totalValidityDays"])
+                ?: parseInt(data["validityDays"])
+                ?: parseInt(data["validity"])
+                ?: 30
+            val baseMonths = parseInt(data["baseMonths"]) ?: (validityDays / 30).coerceAtLeast(1)
+            val extraFreeMonths = parseInt(data["extraFreeMonths"]) ?: 0
+            val payMode = firstNonBlank(data, "paymentMode", "paymentMethod", "gateway", "mode").ifBlank { "Cash" }
+            val activationDate = firstNonBlank(data, "activationDate", "serviceStartDate", "startDate", "planStartDate")
+            val expiryDate = firstNonBlank(data, "expiryDate", "serviceEndDate", "expiry_date", "endDate", "validTill")
+            val ts = parseLegacyTimestamp(data)
+
             val rawHist = data["paymentHistory"] as? List<*>
-            val history = rawHist?.mapNotNull {
+            val parsedHistory = rawHist?.mapNotNull {
                 val m = it as? Map<*, *> ?: return@mapNotNull null
                 PaymentInstallment.fromMap(m)
             } ?: emptyList()
 
+            val legacyUtr = firstNonBlank(data, "utrId", "utr", "bankUtr", "bankRefNo", "transactionId", "txnId", "rrn")
+            val history = if (parsedHistory.isNotEmpty() || pAmt <= 0.0) {
+                parsedHistory
+            } else {
+                listOf(
+                    PaymentInstallment(
+                        id = "legacy_${sourceCol}_$docId",
+                        amount = pAmt,
+                        paymentMode = payMode,
+                        utrId = legacyUtr,
+                        date = activationDate,
+                        timestamp = ts
+                    )
+                )
+            }
+
+            val isDeletedFlag = (data["deletedByAdmin"] as? Boolean) == true ||
+                (data["isDeleted"] as? Boolean) == true
+
             return BillingLedgerItem(
                 id = docId,
-                invoiceNo = data["invoiceNo"]?.toString().orEmpty(),
-                userId = data["userId"]?.toString().orEmpty(),
-                customerName = data["customerName"]?.toString().orEmpty(),
-                mobile = data["mobile"]?.toString().orEmpty(),
-                address = data["address"]?.toString().orEmpty(),
-                planSpeed = data["planSpeed"]?.toString()?.ifBlank { "100 Mbps" } ?: "100 Mbps",
-                baseMonths = (data["baseMonths"] as? Number)?.toInt() ?: 1,
-                extraFreeMonths = (data["extraFreeMonths"] as? Number)?.toInt() ?: 0,
-                totalValidityDays = (data["totalValidityDays"] as? Number)?.toInt() ?: 30,
+                invoiceNo = firstNonBlank(data, "invoiceNo", "receiptNo", "billNo"),
+                userId = firstNonBlank(data, "userId", "user_id", "customerId", "uid", "accountId"),
+                customerName = firstNonBlank(data, "customerName", "customer_name", "name", "fullName", "userName").ifBlank { "Customer" },
+                mobile = firstNonBlank(data, "mobile", "mobileNumber", "customerPhone", "phone", "phoneNumber"),
+                address = firstNonBlank(data, "address", "customerAddress", "fullAddress", "installationAddress"),
+                planSpeed = firstNonBlank(data, "planSpeed", "speed", "planType", "planName", "plan_name").ifBlank { "100 Mbps" },
+                baseMonths = baseMonths,
+                extraFreeMonths = extraFreeMonths,
+                totalValidityDays = validityDays,
                 totalAmount = tAmt,
                 paidAmount = pAmt,
                 pendingBalance = pBal,
-                paymentMode = data["paymentMode"]?.toString()?.ifBlank { "Cash" } ?: "Cash",
-                status = data["status"]?.toString()?.ifBlank { "Pending" } ?: "Pending",
-                promiseDate = data["promiseDate"]?.toString().orEmpty(),
-                activationDate = data["activationDate"]?.toString().orEmpty(),
-                expiryDate = data["expiryDate"]?.toString().orEmpty(),
+                paymentMode = payMode,
+                status = effectiveStatus,
+                promiseDate = firstNonBlank(data, "promiseDate"),
+                activationDate = activationDate,
+                expiryDate = expiryDate,
                 paymentHistory = history,
-                timestamp = data["timestamp"] as? Timestamp ?: Timestamp.now(),
+                timestamp = ts,
                 adminSeen = (data["adminSeen"] as? Boolean) == true,
-                deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
+                deletedByAdmin = isDeletedFlag,
+                sourceCollection = sourceCol
             )
         }
     }

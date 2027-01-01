@@ -575,7 +575,8 @@ class OneClickRepository(context: Context) {
             qosProfile = extractString(data, "qosMode", "qosProfile", "qos_mode", "qos_profile"),
             documents = embeddedDocs,
             adminSeen = (data["adminSeen"] as? Boolean) == true,
-            deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true
+            deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true ||
+                (data["isDeleted"] as? Boolean) == true
         )
     }
 
@@ -1239,7 +1240,7 @@ class OneClickRepository(context: Context) {
 
     private fun mapDocumentToTransaction(doc: DocumentSnapshot, col: String): TransactionItem? {
         val data = doc.data ?: return null
-        val amount = extractDouble(data["amount"] ?: data["price"] ?: data["total"])
+        val amount = extractDouble(data["amount"] ?: data["totalAmount"] ?: data["price"] ?: data["total"] ?: data["finalAmount"])
         val timestamp = extractTimestamp(data)
 
         val defaultPlan = when (col) {
@@ -1249,13 +1250,14 @@ class OneClickRepository(context: Context) {
             else -> "Broadband Plan"
         }
         val defaultAmount = if (amount == 0.0 && col == "bookings") 300.0 else amount
-        val rawValidity = data["validityDays"] ?: data["validity"]
+        val rawValidity = data["validityDays"] ?: data["totalValidityDays"] ?: data["validity"]
         val validityDays = when (rawValidity) {
             is Number -> rawValidity.toInt()
             is String -> rawValidity.replace(Regex("[^0-9]"), "").toIntOrNull() ?: 0
             else -> 0
         }
-        val isCustom = (data["isCustomBill"] as? Boolean) == true ||
+        val isCustom = col == "billing_ledger" ||
+            (data["isCustomBill"] as? Boolean) == true ||
             extractString(data, "billCategory", "category").contains("custom", ignoreCase = true)
         val rawOtp = data["completionOtp"]
         val otpStr = when (rawOtp) {
@@ -1270,6 +1272,7 @@ class OneClickRepository(context: Context) {
             data,
             "planType",
             "planName",
+            "planSpeed",
             "iptvPlan",
             "packName",
             "itemName",
@@ -1345,7 +1348,11 @@ class OneClickRepository(context: Context) {
                     "txnId",
                     "referenceId",
                     "refId"
-                ),
+                ).ifBlank {
+                    val hist = data["paymentHistory"] as? List<*>
+                    val lastEntry = hist?.lastOrNull() as? Map<*, *>
+                    lastEntry?.get("utrId")?.toString()?.trim().orEmpty()
+                },
                 invoiceNo = invNoVal,
                 timestamp = timestamp,
                 status = extractString(
@@ -1387,10 +1394,16 @@ class OneClickRepository(context: Context) {
                 expiresAtMs = expiresAtMsVal,
                 createdAtMs = createdAtMsVal,
                 adminSeen = (data["adminSeen"] as? Boolean) == true,
-                deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true,
+                deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true ||
+                    (data["isDeleted"] as? Boolean) == true,
                 routerCategory = extractString(data, "routerCategory", "router_category", "routerType"),
                 routerModel = extractString(data, "routerModel", "router_model", "ontModel", "routerName", "cpeModel"),
-                routerSupplier = extractString(data, "routerSupplier", "router_supplier")
+                routerSupplier = extractString(data, "routerSupplier", "router_supplier"),
+                paidAmount = extractOptionalDouble(data["paidAmount"]) ?: -1.0,
+                pendingBalance = extractOptionalDouble(data["pendingBalance"]) ?: 0.0,
+                promiseDate = extractString(data, "promiseDate"),
+                baseMonths = (data["baseMonths"] as? Number)?.toInt() ?: 0,
+                extraFreeMonths = (data["extraFreeMonths"] as? Number)?.toInt() ?: 0
             )
     }
 
@@ -3196,33 +3209,80 @@ class OneClickRepository(context: Context) {
     }
 
     /**
-     * Real-time listener for generated manual/extra bills stored in `extra_bills`
-     * inside the (default) Firestore DB of project oneclick-internet.
+     * Real-time unified listener for generated manual/extra bills across `billing_ledger`,
+     * legacy `extra_bills`, and `extra_customer_bills` inside the (default) Firestore DB.
+     * Unordered capped queries are used for legacy collections so older documents missing
+     * `createdAt`/`timestamp` are never silently excluded.
      */
     fun observeExtraBills(): Flow<List<TransactionItem>> = callbackFlow {
-        val cleanup = attachDescLimitedListener(
-            collection = "extra_bills",
-            orderFields = listOf("createdAt", "timestamp"),
-            limitCount = REALTIME_QUERY_LIMIT
-        ) { snapshot ->
-            val items = snapshot.documents
-                .mapNotNull { doc ->
-                    if (AlertStateStore.isDeleted(appContext, "extra_bills", doc.id)) return@mapNotNull null
-                    mapDocumentToTransaction(doc, "extra_bills")
+        val stateLock = Any()
+        val collections = listOf("billing_ledger", "extra_bills", "extra_customer_bills")
+        val byCollection = mutableMapOf<String, List<TransactionItem>>()
+
+        fun emitMerged() {
+            val merged = synchronized(stateLock) {
+                val dedup = LinkedHashMap<String, TransactionItem>()
+                // Prefer billing_ledger when an invoiceNo exists in both legacy and ledger
+                collections.forEach { col ->
+                    byCollection[col].orEmpty().forEach { item ->
+                        val invKey = item.invoiceNo.trim().uppercase(Locale.ROOT)
+                        val key = if (invKey.isNotBlank()) "INV:$invKey" else "${item.collection}_${item.id}"
+                        dedup.putIfAbsent(key, item)
+                    }
                 }
-                .filter { !it.deletedByAdmin }
-                .sortedWith(
+                dedup.values.sortedWith(
                     compareByDescending<TransactionItem> { it.timestamp.seconds }
                         .thenByDescending { it.timestamp.nanoseconds }
                 )
-            trySend(items)
+            }
+            trySend(merged)
         }
-        awaitClose { cleanup() }
+
+        val cleanups = collections.map { col ->
+            if (col == "billing_ledger") {
+                attachDescLimitedListener(
+                    collection = col,
+                    orderFields = listOf("timestamp", "createdAt"),
+                    limitCount = REALTIME_QUERY_LIMIT
+                ) { snapshot ->
+                    val items = snapshot.documents
+                        .mapNotNull { doc ->
+                            if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
+                            mapDocumentToTransaction(doc, col)
+                        }
+                        .filter { !it.deletedByAdmin }
+                    synchronized(stateLock) { byCollection[col] = items }
+                    emitMerged()
+                }
+            } else {
+                val reg = db.collection(col)
+                    .limit(REALTIME_QUERY_LIMIT)
+                    .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                        if (error != null) {
+                            Log.w("OneClickRepo", "Legacy extra bills listener failed for $col: ${error.message}")
+                            return@addSnapshotListener
+                        }
+                        if (snapshot == null) return@addSnapshotListener
+                        val items = snapshot.documents
+                            .mapNotNull { doc ->
+                                if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
+                                mapDocumentToTransaction(doc, col)
+                            }
+                            .filter { !it.deletedByAdmin }
+                        synchronized(stateLock) { byCollection[col] = items }
+                        emitMerged()
+                    }
+                val dispose: () -> Unit = { reg.remove() }
+                dispose
+            }
+        }
+        awaitClose { cleanups.forEach { it() } }
     }
 
     /**
-     * Updates an existing generated manual/extra bill (`extra_bills` or custom invoice in `payments`)
-     * in the (default) Firestore DB and returns the updated `TransactionItem` for A4 PDF regeneration.
+     * Updates an existing generated manual/extra bill (`billing_ledger`, `extra_bills`,
+     * `extra_customer_bills`, or custom invoice in `payments`) in place using merge semantics
+     * to preserve all legacy fields and generate updated A4 PDFs.
      */
     suspend fun updateExtraOrCustomBill(item: TransactionItem): Result<TransactionItem> = withContext(Dispatchers.IO) {
         val targetCol = item.collection.trim().ifBlank { "extra_bills" }
@@ -3291,6 +3351,19 @@ class OneClickRepository(context: Context) {
                 "updatedAt" to FieldValue.serverTimestamp(),
                 "updatedAtMs" to nowMs
             )
+
+            if (targetCol == "billing_ledger" || item.paidAmount >= 0.0) {
+                val safePaid = if (item.paidAmount >= 0.0) item.paidAmount else if (statusLabel.equals("Paid", ignoreCase = true)) item.amount else 0.0
+                val safePending = (item.amount - safePaid).coerceAtLeast(0.0)
+                updates["totalAmount"] = item.amount
+                updates["paidAmount"] = safePaid
+                updates["pendingBalance"] = safePending
+                updates["totalValidityDays"] = item.validityDays
+                updates["planSpeed"] = item.planType.trim()
+                if (item.baseMonths > 0) updates["baseMonths"] = item.baseMonths
+                if (item.extraFreeMonths >= 0) updates["extraFreeMonths"] = item.extraFreeMonths
+                if (item.promiseDate.isNotBlank()) updates["promiseDate"] = item.promiseDate.trim()
+            }
 
             db.collection(targetCol)
                 .document(docId)
@@ -3834,21 +3907,25 @@ class OneClickRepository(context: Context) {
             } else {
                 ""
             }
+            val isSoftDeleteOnly = cleanCol == "customers" || cleanCol == "billing_ledger"
             try {
-                docRef.set(
-                    mapOf(
-                        "deletedByAdmin" to true,
-                        "adminSeen" to true,
-                        "deletedAt" to FieldValue.serverTimestamp(),
-                        "deletedAtMs" to System.currentTimeMillis()
-                    ),
-                    SetOptions.merge()
-                ).await()
+                val tombstone = mutableMapOf<String, Any>(
+                    "deletedByAdmin" to true,
+                    "adminSeen" to true,
+                    "deletedAt" to FieldValue.serverTimestamp(),
+                    "deletedAtMs" to System.currentTimeMillis()
+                )
+                if (isSoftDeleteOnly) {
+                    tombstone["isDeleted"] = true
+                }
+                docRef.set(tombstone, SetOptions.merge()).await()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
             }
-            docRef.delete().await()
+            if (!isSoftDeleteOnly) {
+                docRef.delete().await()
+            }
             if (noticeStoragePath.startsWith("pushed_files/")) {
                 cleanupNoticeStorageFile(noticeStoragePath)
             }
@@ -8069,45 +8146,81 @@ class OneClickRepository(context: Context) {
                 }
             }
 
-            val docRef = db.collection("billing_ledger").document(ledgerId)
+            val ledgerRef = db.collection("billing_ledger").document(ledgerId)
+            val legacyExtraRef = db.collection("extra_bills").document(ledgerId)
+            val legacyExtraCustRef = db.collection("extra_customer_bills").document(ledgerId)
             val utrRef = if (isOnline && cleanUtr.isNotBlank()) db.collection("used_utrs").document(cleanUtr) else null
 
             db.runTransaction { transaction ->
-                if (utrRef != null) {
-                    val utrSnap = transaction.get(utrRef)
-                    if (utrSnap.exists()) {
-                        throw IllegalStateException("Anti-Fraud Security Alert: UTR '$cleanUtr' has already been used. Duplicate or fake UTR rejected.")
-                    }
-                    transaction.set(utrRef, mapOf("used" to true, "ledgerId" to ledgerId, "timestamp" to FieldValue.serverTimestamp()))
+                // Read all candidate docs before performing any writes (Firestore transaction requirement)
+                val utrSnap = if (utrRef != null) transaction.get(utrRef) else null
+                val ledgerSnap = transaction.get(ledgerRef)
+                val legacyExtraSnap = if (!ledgerSnap.exists()) transaction.get(legacyExtraRef) else null
+                val legacyExtraCustSnap = if (!ledgerSnap.exists() && legacyExtraSnap?.exists() != true) {
+                    transaction.get(legacyExtraCustRef)
+                } else {
+                    null
                 }
 
-                val snap = transaction.get(docRef)
+                if (utrSnap != null && utrSnap.exists()) {
+                    throw IllegalStateException("Anti-Fraud Security Alert: UTR '$cleanUtr' has already been used. Duplicate or fake UTR rejected.")
+                }
+
+                val (targetRef, sourceCol, snap) = when {
+                    ledgerSnap.exists() -> Triple(ledgerRef, "billing_ledger", ledgerSnap)
+                    legacyExtraSnap?.exists() == true -> Triple(legacyExtraRef, "extra_bills", legacyExtraSnap)
+                    legacyExtraCustSnap?.exists() == true -> Triple(legacyExtraCustRef, "extra_customer_bills", legacyExtraCustSnap)
+                    else -> throw IllegalStateException("Ledger record not found")
+                }
+
+                if (utrRef != null) {
+                    transaction.set(
+                        utrRef,
+                        mapOf(
+                            "used" to true,
+                            "ledgerId" to ledgerId,
+                            "sourceCollection" to sourceCol,
+                            "timestamp" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+
                 val data = snap.data ?: throw IllegalStateException("Ledger record not found")
-                val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromMap(snap.id, data)
+                val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromLegacyMap(snap.id, sourceCol, data)
                 val newPaid = item.paidAmount + amountPaid
                 val newBalance = (item.totalAmount - newPaid).coerceAtLeast(0.0)
                 val newStatus = if (newBalance <= 0.0) "Paid" else "Partial"
                 val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.US)
                 val todayStr = dateFormat.format(Date())
+                val resolvedUtr = cleanUtr.ifBlank { "CASH-${(100000..999999).random()}" }
                 val newInstallment = com.oneclick.adminsync.data.model.PaymentInstallment(
                     id = UUID.randomUUID().toString(),
                     amount = amountPaid,
                     paymentMode = paymentMode,
-                    utrId = cleanUtr.ifBlank { "UTR-${(100000..999999).random()}" },
+                    utrId = resolvedUtr,
                     date = todayStr,
                     timestamp = Timestamp.now()
                 )
                 val updatedHistory = item.paymentHistory + newInstallment
-                transaction.update(
-                    docRef,
-                    mapOf(
-                        "paidAmount" to newPaid,
-                        "pendingBalance" to newBalance,
-                        "status" to newStatus,
-                        "paymentHistory" to updatedHistory.map { it.toMap() },
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
+                val patch = mutableMapOf<String, Any>(
+                    "paidAmount" to newPaid,
+                    "pendingBalance" to newBalance,
+                    "status" to newStatus,
+                    "paymentHistory" to updatedHistory.map { it.toMap() },
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (sourceCol != "billing_ledger") {
+                    patch["paymentStatus"] = newStatus
+                    patch["totalAmount"] = item.totalAmount
+                    patch["paymentMode"] = paymentMode
+                    patch["paymentMethod"] = paymentMode
+                    if (isOnline && cleanUtr.isNotBlank()) {
+                        patch["utrId"] = cleanUtr
+                        patch["utr"] = cleanUtr
+                        patch["bankUtr"] = cleanUtr
+                    }
+                }
+                transaction.update(targetRef, patch)
             }.await()
             Result.success(Unit)
         } catch (ce: CancellationException) {
@@ -8118,20 +8231,71 @@ class OneClickRepository(context: Context) {
         }
     }
 
+    /**
+     * Real-time unified billing ledger combining new `billing_ledger` records with historical
+     * `extra_bills` and `extra_customer_bills` documents (preserving all historical records
+     * even when `timestamp` or `isDeleted` fields are absent).
+     */
     fun observeBillingLedger(): Flow<List<com.oneclick.adminsync.data.model.BillingLedgerItem>> = callbackFlow {
-        val cleanup = attachDescLimitedListener(
-            collection = "billing_ledger",
-            orderFields = listOf("timestamp"),
-            limitCount = REALTIME_QUERY_LIMIT
-        ) { snapshot ->
-            val list = snapshot.documents.mapNotNull { doc ->
-                if (AlertStateStore.isDeleted(appContext, "billing_ledger", doc.id)) return@mapNotNull null
-                val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromMap(doc.id, doc.data ?: emptyMap())
-                if (!item.deletedByAdmin) item else null
-            }.sortedByDescending { it.timestamp.seconds }
-            trySend(list)
+        val stateLock = Any()
+        val collections = listOf("billing_ledger", "extra_bills", "extra_customer_bills")
+        val byCollection = mutableMapOf<String, List<com.oneclick.adminsync.data.model.BillingLedgerItem>>()
+
+        fun emitMerged() {
+            val merged = synchronized(stateLock) {
+                val dedup = LinkedHashMap<String, com.oneclick.adminsync.data.model.BillingLedgerItem>()
+                collections.forEach { col ->
+                    byCollection[col].orEmpty().forEach { item ->
+                        val invKey = item.invoiceNo.trim().uppercase(Locale.ROOT)
+                        val key = if (invKey.isNotBlank()) "INV:$invKey" else "${item.sourceCollection}_${item.id}"
+                        dedup.putIfAbsent(key, item)
+                    }
+                }
+                dedup.values.sortedWith(
+                    compareByDescending<com.oneclick.adminsync.data.model.BillingLedgerItem> { it.timestamp.seconds }
+                        .thenByDescending { it.timestamp.nanoseconds }
+                )
+            }
+            trySend(merged)
         }
-        awaitClose { cleanup() }
+
+        val cleanups = collections.map { col ->
+            if (col == "billing_ledger") {
+                attachDescLimitedListener(
+                    collection = col,
+                    orderFields = listOf("timestamp", "createdAt"),
+                    limitCount = REALTIME_QUERY_LIMIT
+                ) { snapshot ->
+                    val list = snapshot.documents.mapNotNull { doc ->
+                        if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
+                        val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromLegacyMap(doc.id, col, doc.data ?: emptyMap())
+                        if (!item.deletedByAdmin) item else null
+                    }
+                    synchronized(stateLock) { byCollection[col] = list }
+                    emitMerged()
+                }
+            } else {
+                val reg = db.collection(col)
+                    .limit(REALTIME_QUERY_LIMIT)
+                    .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                        if (error != null) {
+                            Log.w("OneClickRepo", "Legacy billing listener failed for $col: ${error.message}")
+                            return@addSnapshotListener
+                        }
+                        if (snapshot == null) return@addSnapshotListener
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
+                            val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromLegacyMap(doc.id, col, doc.data ?: emptyMap())
+                            if (!item.deletedByAdmin) item else null
+                        }
+                        synchronized(stateLock) { byCollection[col] = list }
+                        emitMerged()
+                    }
+                val dispose: () -> Unit = { reg.remove() }
+                dispose
+            }
+        }
+        awaitClose { cleanups.forEach { it() } }
     }
 
     suspend fun saveAreaOutage(item: com.oneclick.adminsync.data.model.AreaOutageItem): Result<String> = withContext(Dispatchers.IO) {
