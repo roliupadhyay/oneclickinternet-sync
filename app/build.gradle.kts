@@ -149,9 +149,9 @@ dependencies {
   implementation(libs.firebase.storage)
   implementation(libs.androidx.work.runtime.ktx)
 
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
+  implementation(libs.firebase.auth)
+  // Uncomment ALL THREE of the following dependencies together to use Google
   // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
   // implementation(libs.androidx.credentials)
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)

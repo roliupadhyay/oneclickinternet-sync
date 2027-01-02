@@ -42,7 +42,7 @@ import com.oneclick.adminsync.data.model.CctvCameraItem
 import com.oneclick.adminsync.data.model.TEST_PAYMENT_TTL_MS
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
-import com.oneclick.adminsync.auth.Msg91OtpClient
+import com.oneclick.adminsync.auth.FirebasePhoneOtpHelper
 import com.oneclick.adminsync.pdf.ParsedCustomerRow
 import com.oneclick.adminsync.pdf.PdfCustomerListParser
 import java.text.SimpleDateFormat
@@ -1569,13 +1569,15 @@ class OneClickRepository(context: Context) {
 
         data class OtpRequired(
             val operatorId: String,
+            val challengeId: String? = null,
             val reqId: String? = null,
             val challengeToken: String? = null,
             val requiresDeviceOtp: Boolean = false,
             val deviceName: String = "",
-            val maskedPhone: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
-            val email: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL,
-            val message: String = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage()
+            val rawPhone: String = FirebasePhoneOtpHelper.OPERATOR_OTP_PHONE,
+            val maskedPhone: String = FirebasePhoneOtpHelper.OPERATOR_OTP_DISPLAY_PHONE,
+            val email: String = FirebasePhoneOtpHelper.OPERATOR_OTP_EMAIL,
+            val message: String = FirebasePhoneOtpHelper.formatDualChannelOtpMessage()
         ) : OperatorLoginResult
 
         data class Error(
@@ -1586,10 +1588,12 @@ class OneClickRepository(context: Context) {
 
     sealed interface OperatorOtpResult {
         data class Success(
+            val challengeId: String? = null,
             val reqId: String? = null,
-            val maskedPhone: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
-            val email: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL,
-            val message: String = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage()
+            val rawPhone: String = FirebasePhoneOtpHelper.OPERATOR_OTP_PHONE,
+            val maskedPhone: String = FirebasePhoneOtpHelper.OPERATOR_OTP_DISPLAY_PHONE,
+            val email: String = FirebasePhoneOtpHelper.OPERATOR_OTP_EMAIL,
+            val message: String = FirebasePhoneOtpHelper.formatDualChannelOtpMessage()
         ) : OperatorOtpResult
 
         data class Error(val message: String) : OperatorOtpResult
@@ -1822,27 +1826,36 @@ class OneClickRepository(context: Context) {
 
                 if (otpRequired) {
                     val rawPhone = listOf(
-                        json.optString("maskedPhone"),
-                        json.optString("phone"),
                         json.optString("mobile"),
-                        dataObj?.optString("maskedPhone").orEmpty(),
+                        json.optString("phone"),
+                        json.optString("maskedPhone"),
+                        dataObj?.optString("mobile").orEmpty(),
                         dataObj?.optString("phone").orEmpty(),
-                        dataObj?.optString("mobile").orEmpty()
-                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                    val maskedPhone = com.oneclick.adminsync.auth.Msg91OtpClient.maskPhoneForDisplay(rawPhone)
+                        dataObj?.optString("maskedPhone").orEmpty()
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+                    val maskedPhone = FirebasePhoneOtpHelper.maskPhoneForDisplay(rawPhone)
                     val email = listOf(
+                        json.optString("maskedEmail"),
                         json.optString("email"),
                         json.optString("registeredEmail"),
-                        json.optString("maskedEmail"),
+                        dataObj?.optString("maskedEmail").orEmpty(),
                         dataObj?.optString("email").orEmpty(),
                         dataObj?.optString("registeredEmail").orEmpty()
                     ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
-                        ?: com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL
+                        ?: FirebasePhoneOtpHelper.OPERATOR_OTP_EMAIL
+                    val challengeId = listOf(
+                        json.optString("challengeId"),
+                        json.optString("challenge_id"),
+                        json.optString("deviceChallengeId"),
+                        dataObj?.optString("challengeId").orEmpty(),
+                        dataObj?.optString("challenge_id").orEmpty()
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
                     val challengeReqId = listOf(
                         json.optString("reqId"),
                         json.optString("requestId"),
                         json.optString("otpSessionId"),
                         json.optString("deviceChallengeId"),
+                        challengeId.orEmpty(),
                         dataObj?.optString("reqId").orEmpty(),
                         dataObj?.optString("requestId").orEmpty(),
                         dataObj?.optString("otpSessionId").orEmpty()
@@ -1857,16 +1870,18 @@ class OneClickRepository(context: Context) {
                         dataObj?.optString("tempToken").orEmpty()
                     ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
                     val msg = if (requiresDeviceOtp) {
-                        "A 6-digit security code has been sent to SMS ($maskedPhone), Email & WhatsApp. Verify to authorize this device and sign out older sessions."
+                        "A 6-digit security code has been sent via SMS ($maskedPhone) & Email ($email). Enter either code to authorize this device and sign out older sessions."
                     } else {
-                        com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhone)
+                        FirebasePhoneOtpHelper.formatDualChannelOtpMessage(maskedPhone, email)
                     }
                     return@fold OperatorLoginResult.OtpRequired(
                         operatorId = operatorId,
+                        challengeId = challengeId ?: challengeReqId,
                         reqId = challengeReqId,
                         challengeToken = challengeToken,
                         requiresDeviceOtp = requiresDeviceOtp,
                         deviceName = deviceName,
+                        rawPhone = FirebasePhoneOtpHelper.resolveE164Phone(rawPhone),
                         maskedPhone = maskedPhone,
                         email = email,
                         message = msg
@@ -1918,13 +1933,16 @@ class OneClickRepository(context: Context) {
 
     suspend fun verifyDeviceOtp(
         username: String,
-        otp: String,
+        otp: String? = null,
+        challengeId: String? = null,
         reqId: String? = null,
-        challengeToken: String? = null
+        challengeToken: String? = null,
+        firebaseIdToken: String? = null
     ): OperatorLoginResult = withContext(Dispatchers.IO) {
         val normalizedUser = username.trim().lowercase()
-        val cleanOtp = otp.filter { it.isDigit() }.trim()
-        if (cleanOtp.length != 6) {
+        val cleanOtp = otp?.filter { it.isDigit() }?.trim().orEmpty()
+        val cleanFirebaseToken = firebaseIdToken?.trim().orEmpty()
+        if (cleanFirebaseToken.isBlank() && cleanOtp.length != 6) {
             return@withContext OperatorLoginResult.Error("Please enter the 6-digit security verification code.")
         }
 
@@ -1933,10 +1951,20 @@ class OneClickRepository(context: Context) {
 
         val payload = JSONObject().apply {
             put("username", normalizedUser)
-            put("otp", cleanOtp)
             put("deviceId", deviceId)
             put("deviceName", deviceName)
             put("takeover", true)
+            if (cleanFirebaseToken.isNotBlank()) {
+                put("firebaseIdToken", cleanFirebaseToken)
+            }
+            if (cleanOtp.length == 6) {
+                put("otp", cleanOtp)
+            }
+            val effectiveChallengeId = challengeId?.trim()?.takeIf { it.isNotBlank() }
+                ?: reqId?.trim()?.takeIf { it.isNotBlank() }
+            if (!effectiveChallengeId.isNullOrBlank()) {
+                put("challengeId", effectiveChallengeId)
+            }
             if (!reqId.isNullOrBlank()) {
                 put("reqId", reqId.trim())
                 put("requestId", reqId.trim())
@@ -2044,45 +2072,55 @@ class OneClickRepository(context: Context) {
         result.fold(
             onSuccess = { json ->
                 val dataObj = json.optJSONObject("data")
+                val challengeId = listOf(
+                    json.optString("challengeId"),
+                    json.optString("challenge_id"),
+                    dataObj?.optString("challengeId").orEmpty(),
+                    dataObj?.optString("challenge_id").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
                 val reqId = listOf(
                     json.optString("reqId"),
                     json.optString("requestId"),
                     json.optString("otpSessionId"),
+                    challengeId.orEmpty(),
                     dataObj?.optString("reqId").orEmpty(),
                     dataObj?.optString("requestId").orEmpty()
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
 
                 val rawPhone = listOf(
-                    json.optString("maskedPhone"),
-                    json.optString("phone"),
                     json.optString("mobile"),
+                    json.optString("phone"),
                     json.optString("registeredPhone"),
                     json.optString("registeredMobile"),
+                    json.optString("maskedPhone"),
                     json.optString("sentTo"),
-                    dataObj?.optString("maskedPhone").orEmpty(),
-                    dataObj?.optString("phone").orEmpty(),
                     dataObj?.optString("mobile").orEmpty(),
+                    dataObj?.optString("phone").orEmpty(),
                     dataObj?.optString("registeredPhone").orEmpty(),
-                    dataObj?.optString("registeredMobile").orEmpty()
+                    dataObj?.optString("registeredMobile").orEmpty(),
+                    dataObj?.optString("maskedPhone").orEmpty()
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
 
-                val maskedPhone = com.oneclick.adminsync.auth.Msg91OtpClient.maskPhoneForDisplay(rawPhone)
+                val maskedPhone = FirebasePhoneOtpHelper.maskPhoneForDisplay(rawPhone)
 
                 val email = listOf(
+                    json.optString("maskedEmail"),
                     json.optString("email"),
                     json.optString("registeredEmail"),
-                    json.optString("maskedEmail"),
                     json.optString("otpEmail"),
+                    dataObj?.optString("maskedEmail").orEmpty(),
                     dataObj?.optString("email").orEmpty(),
-                    dataObj?.optString("registeredEmail").orEmpty(),
-                    dataObj?.optString("maskedEmail").orEmpty()
+                    dataObj?.optString("registeredEmail").orEmpty()
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
-                    ?: com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL
+                    ?: FirebasePhoneOtpHelper.OPERATOR_OTP_EMAIL
 
-                val message = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhone)
+                val message = FirebasePhoneOtpHelper.formatDualChannelOtpMessage(maskedPhone, email)
 
                 OperatorOtpResult.Success(
+                    challengeId = challengeId ?: reqId,
                     reqId = reqId,
+                    rawPhone = FirebasePhoneOtpHelper.resolveE164Phone(rawPhone),
                     maskedPhone = maskedPhone,
                     email = email,
                     message = message
@@ -2098,13 +2136,16 @@ class OneClickRepository(context: Context) {
 
     suspend fun resetOperatorPasswordWithOtp(
         username: String,
-        otp: String,
+        otp: String? = null,
         newPassword: String,
-        reqId: String? = null
+        challengeId: String? = null,
+        reqId: String? = null,
+        firebaseIdToken: String? = null
     ): OperatorResetPasswordResult = withContext(Dispatchers.IO) {
         val normalizedUser = username.trim().lowercase().ifBlank { "oneclicknet" }
-        val cleanOtp = otp.filter { it.isDigit() }.trim()
-        if (cleanOtp.length != 6) {
+        val cleanOtp = otp?.filter { it.isDigit() }?.trim().orEmpty()
+        val cleanFirebaseToken = firebaseIdToken?.trim().orEmpty()
+        if (cleanFirebaseToken.isBlank() && cleanOtp.length != 6) {
             return@withContext OperatorResetPasswordResult.Error("Please enter the valid 6-digit OTP.")
         }
         val policy = PasswordPolicy.validate(newPassword)
@@ -2115,8 +2156,18 @@ class OneClickRepository(context: Context) {
         }
         val payload = JSONObject().apply {
             put("username", normalizedUser)
-            put("otp", cleanOtp)
             put("newPassword", newPassword)
+            if (cleanFirebaseToken.isNotBlank()) {
+                put("firebaseIdToken", cleanFirebaseToken)
+            }
+            if (cleanOtp.length == 6) {
+                put("otp", cleanOtp)
+            }
+            val effectiveChallengeId = challengeId?.trim()?.takeIf { it.isNotBlank() }
+                ?: reqId?.trim()?.takeIf { it.isNotBlank() }
+            if (!effectiveChallengeId.isNullOrBlank()) {
+                put("challengeId", effectiveChallengeId)
+            }
             if (!reqId.isNullOrBlank()) {
                 put("reqId", reqId.trim())
             }
@@ -2139,8 +2190,6 @@ class OneClickRepository(context: Context) {
             }
         )
     }
-
-    suspend fun fetchMsg91TokenAuthIfPresent(): String? = null
 
     suspend fun updateOperatorPassword(newPassword: String): Result<Unit> = withContext(Dispatchers.IO) {
         val policy = PasswordPolicy.validate(newPassword)

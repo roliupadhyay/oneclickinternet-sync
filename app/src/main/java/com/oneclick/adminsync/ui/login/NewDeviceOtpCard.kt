@@ -45,6 +45,8 @@ fun NewDeviceOtpCard(
     onVerify: () -> Unit,
     onResend: () -> Unit,
     onBackToLogin: () -> Unit,
+    smsStatusText: String? = null,
+    autoVerifiedReady: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val busy = isLoading || isResending || isSuccess
@@ -138,6 +140,19 @@ fun NewDeviceOtpCard(
                     textAlign = TextAlign.Center,
                     lineHeight = 18.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                )
+            }
+
+            if (!smsStatusText.isNullOrBlank()) {
+                Text(
+                    text = smsStatusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (autoVerifiedReady) Color(0xFF15803D) else MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("device_otp_sms_status")
                 )
             }
 
@@ -258,7 +273,11 @@ fun NewDeviceOtpCard(
                     }
                     else -> {
                         Text(
-                            text = "Verify & Authorize This Device",
+                            text = if (autoVerifiedReady) {
+                                "Authorize Device (SMS Verified)"
+                            } else {
+                                "Verify & Authorize This Device"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Bold
                         )

@@ -42,7 +42,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.google.firebase.auth.PhoneAuthProvider
 import com.oneclick.adminsync.R
+import com.oneclick.adminsync.auth.FirebasePhoneOtpHelper
 import com.oneclick.adminsync.auth.OperatorSessionManager
 import com.oneclick.adminsync.data.repository.OneClickRepository
 import com.oneclick.adminsync.update.InAppUpdater
@@ -75,16 +77,52 @@ fun LoginScreen(
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var otpChallengeRequired by remember { mutableStateOf(false) }
     var newDeviceChallengeActive by remember { mutableStateOf(false) }
+    var newDeviceChallengeId by remember { mutableStateOf<String?>(null) }
     var newDeviceChallengeToken by remember { mutableStateOf<String?>(null) }
     var newDeviceOperatorId by remember { mutableStateOf("") }
+    var newDeviceRawPhone by remember { mutableStateOf(FirebasePhoneOtpHelper.OPERATOR_OTP_PHONE) }
     var isResendingDeviceOtp by remember { mutableStateOf(false) }
     var loginOtpInput by remember { mutableStateOf("") }
     var loginOtpReqId by remember { mutableStateOf<String?>(null) }
     var loginOtpBanner by remember { mutableStateOf<String?>(null) }
     var activeSessionBanner by remember { mutableStateOf<String?>(null) }
 
+    var firebaseVerificationId by remember { mutableStateOf<String?>(null) }
+    var firebaseResendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
+    var firebaseAutoIdToken by remember { mutableStateOf<String?>(null) }
+    var firebaseSmsStatus by remember { mutableStateOf<String?>(null) }
+
     val deviceId = remember(context) { OperatorSessionManager.getOrCreatePersistentDeviceId(context) }
     val deviceName = remember { OperatorSessionManager.getDeviceDisplayName() }
+
+    fun triggerFirebaseDeviceSmsOtp(rawPhone: String?, isResend: Boolean = false) {
+        val activity = FirebasePhoneOtpHelper.findActivity(context)
+        firebaseSmsStatus = "Sending SMS OTP via Firebase..."
+        FirebasePhoneOtpHelper.startPhoneVerification(
+            activity = activity,
+            rawPhone = rawPhone,
+            resendToken = if (isResend) firebaseResendToken else null,
+            onCodeSent = { verificationId, token ->
+                firebaseVerificationId = verificationId
+                firebaseResendToken = token
+                firebaseSmsStatus = "SMS OTP sent via Firebase • Email OTP sent"
+            },
+            onAutoVerificationCompleted = { credential ->
+                scope.launch {
+                    val tokenResult = FirebasePhoneOtpHelper.exchangeCredentialForIdToken(credential)
+                    tokenResult.onSuccess { idToken ->
+                        firebaseAutoIdToken = idToken
+                        firebaseSmsStatus = "SMS verified automatically — tap Verify to continue"
+                    }.onFailure {
+                        firebaseSmsStatus = "Enter the 6-digit code from SMS or Email"
+                    }
+                }
+            },
+            onFailed = { status ->
+                firebaseSmsStatus = status
+            }
+        )
+    }
 
     LaunchedEffect(sessionNotice) {
         if (!sessionNotice.isNullOrBlank()) {
@@ -110,7 +148,7 @@ fun LoginScreen(
             return
         }
         if (otpChallengeRequired && loginOtpInput.filter { it.isDigit() }.length != 6) {
-            errorMessage = "Please enter the 6-digit OTP from SMS, Email, or WhatsApp."
+            errorMessage = "Please enter the 6-digit OTP from SMS or Email."
             authState = LockAuthState.FAILED
             failedAttemptKey++
             return
@@ -173,12 +211,17 @@ fun LoginScreen(
                 is OneClickRepository.OperatorLoginResult.OtpRequired -> {
                     otpChallengeRequired = true
                     loginOtpReqId = loginResult.reqId
+                    newDeviceChallengeId = loginResult.challengeId ?: loginResult.reqId
+                    newDeviceRawPhone = loginResult.rawPhone
                     loginOtpBanner = loginResult.message
                     if (loginResult.requiresDeviceOtp) {
                         newDeviceChallengeActive = true
                         newDeviceChallengeToken = loginResult.challengeToken
                         newDeviceOperatorId = loginResult.operatorId
                         loginOtpInput = ""
+                        firebaseAutoIdToken = null
+                        firebaseVerificationId = null
+                        triggerFirebaseDeviceSmsOtp(loginResult.rawPhone, isResend = false)
                     } else {
                         newDeviceChallengeActive = false
                         newDeviceChallengeToken = null
@@ -198,9 +241,10 @@ fun LoginScreen(
 
     fun submitDeviceOtp() {
         if (isLoading || authState == LockAuthState.SUCCESS) return
-        val cleanOtp = loginOtpInput.filter { it.isDigit() }
-        if (cleanOtp.length != 6) {
-            errorMessage = "Please enter the 6-digit security code sent to SMS, Email & WhatsApp."
+        val cleanOtp = loginOtpInput.filter { it.isDigit() }.trim()
+        val hasAutoToken = !firebaseAutoIdToken.isNullOrBlank()
+        if (!hasAutoToken && cleanOtp.length != 6) {
+            errorMessage = "Please enter the 6-digit security code sent via SMS or Email."
             return
         }
         isLoading = true
@@ -209,12 +253,28 @@ fun LoginScreen(
         successMessage = null
 
         scope.launch {
+            val targetUser = newDeviceOperatorId.ifBlank { username.trim().lowercase() }
             val result = try {
+                val resolvedFirebaseToken: String? = when {
+                    hasAutoToken -> firebaseAutoIdToken
+                    !firebaseVerificationId.isNullOrBlank() && cleanOtp.length == 6 -> {
+                        // Try Firebase SMS verification first; if the user typed the Email OTP,
+                        // fall through cleanly to Email OTP challengeId verification on the server.
+                        FirebasePhoneOtpHelper.exchangeSmsCodeForIdToken(
+                            verificationId = firebaseVerificationId!!,
+                            smsCode = cleanOtp
+                        ).getOrNull()
+                    }
+                    else -> null
+                }
+
                 repository.verifyDeviceOtp(
-                    username = newDeviceOperatorId.ifBlank { username.trim().lowercase() },
-                    otp = cleanOtp,
+                    username = targetUser,
+                    otp = cleanOtp.takeIf { it.length == 6 },
+                    challengeId = newDeviceChallengeId,
                     reqId = loginOtpReqId,
-                    challengeToken = newDeviceChallengeToken
+                    challengeToken = newDeviceChallengeToken,
+                    firebaseIdToken = resolvedFirebaseToken
                 )
             } catch (e: Exception) {
                 OneClickRepository.OperatorLoginResult.Error(
@@ -238,11 +298,16 @@ fun LoginScreen(
                     otpChallengeRequired = false
                     loginOtpInput = ""
                     loginOtpReqId = null
+                    newDeviceChallengeId = null
                     newDeviceChallengeToken = null
+                    firebaseAutoIdToken = null
+                    firebaseVerificationId = null
+                    firebaseSmsStatus = null
                     onLoginSuccess()
                 }
                 is OneClickRepository.OperatorLoginResult.OtpRequired -> {
                     loginOtpReqId = result.reqId ?: loginOtpReqId
+                    newDeviceChallengeId = result.challengeId ?: newDeviceChallengeId
                     newDeviceChallengeToken = result.challengeToken ?: newDeviceChallengeToken
                     loginOtpBanner = result.message
                     authState = LockAuthState.IDLE
@@ -261,6 +326,7 @@ fun LoginScreen(
         isResendingDeviceOtp = true
         errorMessage = null
         successMessage = null
+        firebaseAutoIdToken = null
         scope.launch {
             val res = try {
                 repository.loginOperator(
@@ -276,9 +342,12 @@ fun LoginScreen(
             when (res) {
                 is OneClickRepository.OperatorLoginResult.OtpRequired -> {
                     loginOtpReqId = res.reqId
+                    newDeviceChallengeId = res.challengeId ?: res.reqId
                     newDeviceChallengeToken = res.challengeToken
+                    newDeviceRawPhone = res.rawPhone
                     loginOtpBanner = res.message
-                    successMessage = "A fresh 6-digit security code has been sent."
+                    triggerFirebaseDeviceSmsOtp(res.rawPhone, isResend = true)
+                    successMessage = "A fresh 6-digit code has been sent via SMS & Email."
                 }
                 is OneClickRepository.OperatorLoginResult.Success -> {
                     OperatorSessionManager.registerNewLoginSession(
@@ -333,7 +402,7 @@ fun LoginScreen(
                         deviceName = deviceName,
                         deviceId = deviceId,
                         message = loginOtpBanner?.takeIf { it.isNotBlank() }
-                            ?: "A 6-digit security code has been sent to SMS (+91 72087****4), Email & WhatsApp. Verify to authorize this device and sign out older sessions.",
+                            ?: "A 6-digit security code has been sent via SMS (+91 72087****4) & Email. Enter either code to authorize this device and sign out older sessions.",
                         otpInput = loginOtpInput,
                         onOtpChange = {
                             loginOtpInput = it
@@ -345,14 +414,20 @@ fun LoginScreen(
                         isSuccess = authState == LockAuthState.SUCCESS,
                         errorMessage = errorMessage,
                         successMessage = successMessage,
+                        smsStatusText = firebaseSmsStatus,
+                        autoVerifiedReady = !firebaseAutoIdToken.isNullOrBlank(),
                         onVerify = { submitDeviceOtp() },
                         onResend = { resendDeviceOtp() },
                         onBackToLogin = {
                             newDeviceChallengeActive = false
                             otpChallengeRequired = false
+                            newDeviceChallengeId = null
                             newDeviceChallengeToken = null
                             loginOtpReqId = null
                             loginOtpInput = ""
+                            firebaseAutoIdToken = null
+                            firebaseVerificationId = null
+                            firebaseSmsStatus = null
                             errorMessage = null
                             successMessage = null
                             authState = LockAuthState.IDLE
@@ -586,7 +661,7 @@ fun LoginScreen(
                             },
                             enabled = !isLoading && authState != LockAuthState.SUCCESS,
                             label = { Text("6-Digit OTP") },
-                            placeholder = { Text("Enter OTP from SMS, Email, or WhatsApp") },
+                            placeholder = { Text("Enter OTP from SMS or Email") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.NumberPassword,

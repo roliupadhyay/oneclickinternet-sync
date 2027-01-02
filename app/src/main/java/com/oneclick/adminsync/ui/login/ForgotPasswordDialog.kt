@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -35,7 +36,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.oneclick.adminsync.auth.Msg91OtpClient
+import com.google.firebase.auth.PhoneAuthProvider
+import com.oneclick.adminsync.auth.FirebasePhoneOtpHelper
 import com.oneclick.adminsync.auth.PasswordPolicy
 import com.oneclick.adminsync.data.repository.OneClickRepository
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
@@ -70,6 +72,7 @@ fun ResetOperatorPasswordScreen(
     onDismiss: () -> Unit,
     onPasswordResetSuccess: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var step by remember { mutableStateOf(ForgotPasswordStep.SEND_OTP) }
@@ -80,11 +83,17 @@ fun ResetOperatorPasswordScreen(
     var operatorUsername by remember {
         mutableStateOf(initialUsername.trim().lowercase().ifBlank { "oneclicknet" })
     }
+    var activeChallengeId by remember { mutableStateOf<String?>(null) }
     var activeReqId by remember { mutableStateOf<String?>(null) }
-    var maskedPhoneLabel by remember { mutableStateOf(Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE) }
-    var registeredEmailLabel by remember { mutableStateOf(Msg91OtpClient.OPERATOR_OTP_EMAIL) }
+    var maskedPhoneLabel by remember { mutableStateOf(FirebasePhoneOtpHelper.OPERATOR_OTP_DISPLAY_PHONE) }
+    var registeredEmailLabel by remember { mutableStateOf(FirebasePhoneOtpHelper.OPERATOR_OTP_EMAIL) }
     var otpInput by remember { mutableStateOf("") }
     var resendSecondsLeft by remember { mutableIntStateOf(0) }
+
+    var firebaseVerificationId by remember { mutableStateOf<String?>(null) }
+    var firebaseResendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
+    var firebaseAutoIdToken by remember { mutableStateOf<String?>(null) }
+    var firebaseSmsStatus by remember { mutableStateOf<String?>(null) }
 
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -101,24 +110,59 @@ fun ResetOperatorPasswordScreen(
         }
     }
 
+    fun triggerFirebaseResetSmsOtp(rawPhone: String?, isResend: Boolean = false) {
+        val activity = FirebasePhoneOtpHelper.findActivity(context)
+        firebaseSmsStatus = "Sending SMS OTP via Firebase..."
+        FirebasePhoneOtpHelper.startPhoneVerification(
+            activity = activity,
+            rawPhone = rawPhone,
+            resendToken = if (isResend) firebaseResendToken else null,
+            onCodeSent = { verificationId, token ->
+                firebaseVerificationId = verificationId
+                firebaseResendToken = token
+                firebaseSmsStatus = "SMS OTP sent via Firebase • Email OTP sent"
+            },
+            onAutoVerificationCompleted = { credential ->
+                scope.launch {
+                    val tokenRes = FirebasePhoneOtpHelper.exchangeCredentialForIdToken(credential)
+                    tokenRes.onSuccess { idToken ->
+                        firebaseAutoIdToken = idToken
+                        firebaseSmsStatus = "SMS verified automatically — set your new password"
+                    }.onFailure {
+                        firebaseSmsStatus = "Enter the 6-digit code from SMS or Email"
+                    }
+                }
+            },
+            onFailed = { status ->
+                firebaseSmsStatus = status
+            }
+        )
+    }
+
     fun sendOtpNow(isResend: Boolean = false) {
         val cleanUser = operatorUsername.trim().lowercase().ifBlank { "oneclicknet" }
         operatorUsername = cleanUser
         isBusy = true
         errorMessage = null
         infoMessage = null
+        firebaseAutoIdToken = null
         scope.launch {
             val result = repository.sendOperatorPasswordResetOtp(cleanUser)
             isBusy = false
             when (result) {
                 is OneClickRepository.OperatorOtpResult.Success -> {
+                    activeChallengeId = result.challengeId ?: result.reqId ?: activeChallengeId
                     activeReqId = result.reqId ?: activeReqId
-                    maskedPhoneLabel = Msg91OtpClient.maskPhoneForDisplay(result.maskedPhone)
-                    registeredEmailLabel = result.email.ifBlank { Msg91OtpClient.OPERATOR_OTP_EMAIL }
+                    maskedPhoneLabel = FirebasePhoneOtpHelper.maskPhoneForDisplay(result.maskedPhone)
+                    registeredEmailLabel = result.email.ifBlank { FirebasePhoneOtpHelper.OPERATOR_OTP_EMAIL }
                     if (!isResend) otpInput = ""
                     resendSecondsLeft = 30
-                    infoMessage = Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhoneLabel)
+                    infoMessage = FirebasePhoneOtpHelper.formatDualChannelOtpMessage(
+                        maskedPhone = maskedPhoneLabel,
+                        email = registeredEmailLabel
+                    )
                     step = ForgotPasswordStep.RESET_PASSWORD
+                    triggerFirebaseResetSmsOtp(result.rawPhone, isResend = isResend)
                 }
                 is OneClickRepository.OperatorOtpResult.Error -> {
                     errorMessage = result.message
@@ -130,8 +174,9 @@ fun ResetOperatorPasswordScreen(
     fun resetPasswordNow() {
         val cleanUser = operatorUsername.trim().lowercase().ifBlank { "oneclicknet" }
         val cleanOtp = otpInput.filter { it.isDigit() }.trim()
-        if (cleanOtp.length != 6) {
-            errorMessage = "Please enter the exact 6-digit OTP sent to $maskedPhoneLabel."
+        val hasAutoToken = !firebaseAutoIdToken.isNullOrBlank()
+        if (!hasAutoToken && cleanOtp.length != 6) {
+            errorMessage = "Please enter the exact 6-digit code sent via SMS or Email."
             return
         }
         val ruleError = passwordRules.firstErrorMessage()
@@ -147,15 +192,33 @@ fun ResetOperatorPasswordScreen(
         errorMessage = null
         infoMessage = null
         scope.launch {
+            val resolvedFirebaseToken: String? = when {
+                hasAutoToken -> firebaseAutoIdToken
+                !firebaseVerificationId.isNullOrBlank() && cleanOtp.length == 6 -> {
+                    // Try Firebase SMS verification first; if the user typed the Email OTP,
+                    // fall back cleanly to Email OTP challengeId verification on the server.
+                    FirebasePhoneOtpHelper.exchangeSmsCodeForIdToken(
+                        verificationId = firebaseVerificationId!!,
+                        smsCode = cleanOtp
+                    ).getOrNull()
+                }
+                else -> null
+            }
+
             val result = repository.resetOperatorPasswordWithOtp(
                 username = cleanUser,
-                otp = cleanOtp,
+                otp = cleanOtp.takeIf { it.length == 6 },
                 newPassword = newPassword,
-                reqId = activeReqId
+                challengeId = activeChallengeId,
+                reqId = activeReqId,
+                firebaseIdToken = resolvedFirebaseToken
             )
             isBusy = false
             when (result) {
                 is OneClickRepository.OperatorResetPasswordResult.Success -> {
+                    firebaseAutoIdToken = null
+                    firebaseVerificationId = null
+                    firebaseSmsStatus = null
                     infoMessage = result.message
                     step = ForgotPasswordStep.SUCCESS
                 }
@@ -261,8 +324,11 @@ fun ResetOperatorPasswordScreen(
 
                 Text(
                     text = when (step) {
-                        ForgotPasswordStep.SEND_OTP -> "Account: $operatorUsername • Multi-Channel OTP"
-                        ForgotPasswordStep.RESET_PASSWORD -> Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhoneLabel)
+                        ForgotPasswordStep.SEND_OTP -> "Account: $operatorUsername • Dual-Channel OTP"
+                        ForgotPasswordStep.RESET_PASSWORD -> FirebasePhoneOtpHelper.formatDualChannelOtpMessage(
+                            maskedPhone = maskedPhoneLabel,
+                            email = registeredEmailLabel
+                        )
                         ForgotPasswordStep.SUCCESS -> "Synced securely with OneClick Server"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -373,7 +439,7 @@ fun ResetOperatorPasswordScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "SMS, Email & WhatsApp (Dynamic)",
+                                                text = "Firebase SMS & Email OTP (Dual-Channel)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -401,7 +467,7 @@ fun ResetOperatorPasswordScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
 
                                 Text(
-                                    text = "A 6-digit OTP will be sent to your registered SMS ($maskedPhoneLabel), Email & WhatsApp — enter from any one.",
+                                    text = "A 6-digit OTP will be sent via Firebase SMS ($maskedPhoneLabel) & Email ($registeredEmailLabel) — enter either one.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -461,9 +527,14 @@ fun ResetOperatorPasswordScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "SMS: $maskedPhoneLabel • $registeredEmailLabel",
+                                        text = firebaseSmsStatus
+                                            ?: "SMS: $maskedPhoneLabel • $registeredEmailLabel",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (!firebaseAutoIdToken.isNullOrBlank()) {
+                                            Color(0xFF15803D)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(
@@ -577,7 +648,7 @@ fun ResetOperatorPasswordScreen(
 
                                 Button(
                                     onClick = { resetPasswordNow() },
-                                    enabled = !isBusy && otpInput.length == 6 && passwordRules.isAllValid && passwordsMatch,
+                                    enabled = !isBusy && (!firebaseAutoIdToken.isNullOrBlank() || otpInput.length == 6) && passwordRules.isAllValid && passwordsMatch,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
