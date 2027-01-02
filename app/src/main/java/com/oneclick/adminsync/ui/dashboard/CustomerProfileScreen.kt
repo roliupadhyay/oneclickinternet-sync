@@ -103,6 +103,8 @@ fun CustomerProfileScreen(
     var showAiCopilotDialog by remember { mutableStateOf(false) }
     var isTogglingGamingQos by remember { mutableStateOf(false) }
     var gamingQosFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var isSavingUlkaTv by remember { mutableStateOf(false) }
+    var ulkaTvFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
 
     val matchedLiveOnu = remember(entry, oltOnus) {
         entry.findMatchedOltOnu(oltOnus)
@@ -1086,6 +1088,70 @@ fun CustomerProfileScreen(
                 }
             }
 
+            // 2B. ULKA TV Add-On Controls (customers/{uid})
+            item(key = "profile_ulka_tv_addon") {
+                UlkaTvCustomerProfileCard(
+                    entry = entry,
+                    isSaving = isSavingUlkaTv,
+                    statusMessage = ulkaTvFeedback,
+                    onQuickToggleActive = { active, subscriberId, boxMac ->
+                        isSavingUlkaTv = true
+                        ulkaTvFeedback = null
+                        scope.launch {
+                            val res = repository.saveCustomerUlkaTvDetails(
+                                entry = entry,
+                                ulkaTvActive = active,
+                                ulkaSubscriberId = subscriberId,
+                                ulkaBoxMac = boxMac
+                            )
+                            isSavingUlkaTv = false
+                            res.fold(
+                                onSuccess = {
+                                    ulkaTvFeedback = true to if (active) {
+                                        "ULKA TV activated on customers/$it"
+                                    } else {
+                                        "ULKA TV deactivated on customers/$it"
+                                    }
+                                },
+                                onFailure = { err ->
+                                    ulkaTvFeedback = false to (err.localizedMessage ?: "Failed to update ULKA TV status.")
+                                }
+                            )
+                        }
+                    },
+                    onSaveAndShareWhatsApp = { active, subscriberId, boxMac ->
+                        isSavingUlkaTv = true
+                        ulkaTvFeedback = null
+                        scope.launch {
+                            val res = repository.saveCustomerUlkaTvDetails(
+                                entry = entry,
+                                ulkaTvActive = active,
+                                ulkaSubscriberId = subscriberId,
+                                ulkaBoxMac = boxMac
+                            )
+                            isSavingUlkaTv = false
+                            res.fold(
+                                onSuccess = {
+                                    ulkaTvFeedback = true to "ULKA TV details saved to customers/$it"
+                                    UlkaTvHelper.shareDetailsOnWhatsApp(
+                                        context = context,
+                                        customerName = entry.name,
+                                        mobile = entry.mobile,
+                                        userId = entry.userId.ifBlank { entry.id },
+                                        isActive = active,
+                                        subscriberId = subscriberId,
+                                        boxMac = boxMac
+                                    )
+                                },
+                                onFailure = { err ->
+                                    ulkaTvFeedback = false to (err.localizedMessage ?: "Failed to save ULKA details.")
+                                }
+                            )
+                        }
+                    }
+                )
+            }
+
             // Booking Technician Controls (when applicable)
             if (entry.collection == "bookings") {
                 item(key = "profile_technician") {
@@ -1470,7 +1536,7 @@ fun CustomerProfileScreen(
             isSaving = isSavingCustomerEdit,
             errorText = editCustomerError,
             onDismiss = { if (!isSavingCustomerEdit) showEditCustomerDialog = false },
-            onSave = { name, uid, mobile, area, address, plan, expiryDate, status, mac, box, port ->
+            onSave = { name, uid, mobile, area, address, plan, expiryDate, status, mac, box, port, ulkaActive, ulkaSubId, ulkaMac, shareWa ->
                 isSavingCustomerEdit = true
                 editCustomerError = null
                 scope.launch {
@@ -1486,13 +1552,28 @@ fun CustomerProfileScreen(
                         accountStatus = status,
                         onuMac = mac,
                         splitterBox = box,
-                        splitterPort = port
+                        splitterPort = port,
+                        updateUlkaTv = true,
+                        ulkaTvActive = ulkaActive,
+                        ulkaSubscriberId = ulkaSubId,
+                        ulkaBoxMac = ulkaMac
                     )
                     isSavingCustomerEdit = false
                     res.fold(
                         onSuccess = {
                             showEditCustomerDialog = false
                             Toast.makeText(context, "Customer profile updated live!", Toast.LENGTH_SHORT).show()
+                            if (shareWa) {
+                                UlkaTvHelper.shareDetailsOnWhatsApp(
+                                    context = context,
+                                    customerName = name,
+                                    mobile = mobile,
+                                    userId = uid.ifBlank { entry.id },
+                                    isActive = ulkaActive,
+                                    subscriberId = ulkaSubId,
+                                    boxMac = ulkaMac
+                                )
+                            }
                         },
                         onFailure = { err ->
                             editCustomerError = err.localizedMessage ?: "Failed to update customer."

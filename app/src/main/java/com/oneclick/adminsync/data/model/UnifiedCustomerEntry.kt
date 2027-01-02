@@ -52,6 +52,9 @@ data class UnifiedCustomerEntry(
     val splitterPort: Int = 0,
     val gamingModeEnabled: Boolean = false,
     val qosProfile: String = "",
+    val ulkaTvActive: Boolean = false,
+    val ulkaSubscriberId: String = "",
+    val ulkaBoxMac: String = "",
     val documents: List<CustomerDocumentItem> = emptyList(),
     val adminSeen: Boolean = false,
     val deletedByAdmin: Boolean = false

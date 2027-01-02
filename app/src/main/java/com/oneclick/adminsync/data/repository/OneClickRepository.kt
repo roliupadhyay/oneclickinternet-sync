@@ -575,6 +575,9 @@ class OneClickRepository(context: Context) {
             splitterPort = extractDouble(data["splitterPort"] ?: data["splitter_port"] ?: data["fatPort"] ?: data["fat_port"]).toInt().coerceAtLeast(0),
             gamingModeEnabled = extractBoolean(data, false, "gamingModeEnabled", "gamingMode", "gaming_mode", "wfhMode"),
             qosProfile = extractString(data, "qosMode", "qosProfile", "qos_mode", "qos_profile"),
+            ulkaTvActive = extractBoolean(data, false, "ulkaTvActive", "ulka_tv_active", "ulkaActive"),
+            ulkaSubscriberId = extractString(data, "ulkaSubscriberId", "ulka_subscriber_id", "ulkaId"),
+            ulkaBoxMac = extractString(data, "ulkaBoxMac", "ulka_box_mac", "ulkaMac"),
             documents = embeddedDocs,
             adminSeen = (data["adminSeen"] as? Boolean) == true,
             deletedByAdmin = (data["deletedByAdmin"] as? Boolean) == true ||
@@ -845,6 +848,141 @@ class OneClickRepository(context: Context) {
             throw ce
         } catch (e: Exception) {
             Log.e("OneClickRepo", "Failed to mark service request $requestId completed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun approveAndActivateUlkaTvRequest(request: ServiceRequestItem): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                val targetUid = request.userId.trim().replace("/", "_")
+                if (targetUid.isBlank()) {
+                    return@withContext Result.failure(IllegalArgumentException("Customer UID is missing on this request."))
+                }
+                val nowMs = System.currentTimeMillis()
+                val batch = db.batch()
+
+                val customerRef = db.collection("customers").document(targetUid)
+                batch.set(
+                    customerRef,
+                    mapOf(
+                        "ulkaTvActive" to true,
+                        "ulkaActivatedAt" to FieldValue.serverTimestamp(),
+                        "ulkaActivatedBy" to "admin",
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to nowMs,
+                        "updatedBy" to "admin"
+                    ),
+                    SetOptions.merge()
+                )
+
+                val notifTitle = "📺 ULKA TV Activated!"
+                val notifBody = "Hi ${request.customerName.ifBlank { "Customer" }}, your ULKA TV add-on is now active on your OneClick Internet account ($targetUid). Open Ulka Lite or My ULKA TV to start streaming!"
+
+                val requestRef = db.collection("service_requests").document(request.id)
+                batch.set(
+                    requestRef,
+                    mapOf(
+                        "status" to "Completed",
+                        "adminSeen" to true,
+                        "adminSeenAt" to FieldValue.serverTimestamp(),
+                        "completedAt" to FieldValue.serverTimestamp(),
+                        "completedBy" to "oneclicknet",
+                        "resolutionNote" to "ULKA TV activated on customers/$targetUid & customer notified",
+                        "customerNotificationTitle" to notifTitle,
+                        "customerNotificationBody" to notifBody,
+                        "customerNotificationAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to nowMs
+                    ),
+                    SetOptions.merge()
+                )
+
+                val notifRef = db.collection("customer_notifications").document()
+                batch.set(
+                    notifRef,
+                    hashMapOf(
+                        "collection" to "service_requests",
+                        "docId" to request.id,
+                        "customerUid" to targetUid,
+                        "userId" to targetUid,
+                        "targetUserId" to targetUid,
+                        "customerName" to request.customerName.ifBlank { "Customer" },
+                        "mobileNumber" to request.mobileNumber,
+                        "mobile" to request.mobileNumber,
+                        "type" to "ulkatv_activated",
+                        "title" to notifTitle,
+                        "body" to notifBody,
+                        "message" to notifBody,
+                        "isBroadcast" to false,
+                        "read" to false,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                )
+
+                batch.commit().await()
+                AlertStateStore.markDocSeen(appContext, "service_requests", request.id, "req_${request.id}")
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e("OneClickRepo", "Failed to approve & activate ULKA TV request ${request.id}", e)
+                Result.failure(e)
+            }
+        }
+
+    suspend fun saveCustomerUlkaTvDetails(
+        entry: UnifiedCustomerEntry,
+        ulkaTvActive: Boolean,
+        ulkaSubscriberId: String,
+        ulkaBoxMac: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        try {
+            val cleanSubId = ulkaSubscriberId.trim()
+            val cleanMac = ulkaBoxMac.trim().uppercase(Locale.ROOT)
+            val targetCustomerUid = when {
+                entry.collection == "customers" && entry.id.isNotBlank() -> entry.id.trim()
+                entry.userId.isNotBlank() -> entry.userId.trim()
+                else -> entry.id.trim()
+            }.replace("/", "_")
+
+            if (targetCustomerUid.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("Customer UID is missing."))
+            }
+
+            val nowMs = System.currentTimeMillis()
+            val payload = hashMapOf<String, Any>(
+                "ulkaTvActive" to ulkaTvActive,
+                "ulkaSubscriberId" to cleanSubId,
+                "ulkaBoxMac" to cleanMac,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "updatedAtMs" to nowMs,
+                "updatedBy" to "admin"
+            )
+            if (ulkaTvActive) {
+                payload["ulkaActivatedAt"] = FieldValue.serverTimestamp()
+            }
+
+            val batch = db.batch()
+            batch.set(
+                db.collection("customers").document(targetCustomerUid),
+                payload,
+                SetOptions.merge()
+            )
+            if (entry.collection.isNotBlank() && entry.collection != "customers" && entry.id.isNotBlank()) {
+                batch.set(
+                    db.collection(entry.collection).document(entry.id.trim()),
+                    payload,
+                    SetOptions.merge()
+                )
+            }
+            batch.commit().await()
+            Result.success(targetCustomerUid)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.e("OneClickRepo", "Failed to save ULKA TV details for ${entry.id}", e)
             Result.failure(e)
         }
     }
@@ -1208,7 +1346,7 @@ class OneClickRepository(context: Context) {
             id = doc.id,
             requestTypeRaw = extractString(data, "type", "requestType", "category", "action", "title", "subject"),
             customerName = extractString(data, "customerName", "name", "fullName", "userName").ifBlank { "Customer" },
-            userId = extractString(data, "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
+            userId = extractString(data, "customerUid", "userId", "customerId", "uid", "accountId").ifBlank { doc.id },
             mobileNumber = extractString(data, "mobile", "mobileNumber", "phone", "phoneNumber"),
             newAddress = extractString(data, "newAddress", "address", "requestedAddress", "updatedAddress"),
             newWifiPassword = extractString(data, "newWifiPassword", "wifiPassword", "newPassword", "password", "requestedPassword"),
@@ -3326,7 +3464,11 @@ class OneClickRepository(context: Context) {
         accountStatus: String,
         onuMac: String = "",
         splitterBox: SplitterBox? = null,
-        splitterPort: Int = 0
+        splitterPort: Int = 0,
+        updateUlkaTv: Boolean = false,
+        ulkaTvActive: Boolean = false,
+        ulkaSubscriberId: String = "",
+        ulkaBoxMac: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             val cleanName = customerName.trim()
@@ -3405,6 +3547,14 @@ class OneClickRepository(context: Context) {
                 payload["splitterBoxId"] = ""
                 payload["splitterBoxCode"] = ""
                 payload["splitterPort"] = 0
+            }
+            if (updateUlkaTv) {
+                payload["ulkaTvActive"] = ulkaTvActive
+                payload["ulkaSubscriberId"] = ulkaSubscriberId.trim()
+                payload["ulkaBoxMac"] = ulkaBoxMac.trim().uppercase(Locale.ROOT)
+                if (ulkaTvActive) {
+                    payload["ulkaActivatedAt"] = FieldValue.serverTimestamp()
+                }
             }
             if (isNew) {
                 payload["createdBy"] = "admin"

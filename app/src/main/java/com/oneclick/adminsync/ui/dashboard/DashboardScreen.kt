@@ -3248,6 +3248,40 @@ fun DashboardScreen(
                             }
                         }
                     },
+                    onApproveUlkaTv = { req ->
+                        scope.launch {
+                            completingRequestIds = completingRequestIds + req.id
+                            val res = repository.approveAndActivateUlkaTvRequest(req)
+                            completingRequestIds = completingRequestIds - req.id
+                            if (res.isSuccess) {
+                                val matchedCustomer = customerEntries.firstOrNull {
+                                    it.id == req.userId ||
+                                        it.userId.equals(req.userId, ignoreCase = true) ||
+                                        (req.mobileNumber.isNotBlank() && it.safePhoneDigits.takeLast(10) == req.mobileNumber.filter { ch -> ch.isDigit() }.takeLast(10))
+                                }
+                                Toast.makeText(
+                                    context,
+                                    "ULKA TV activated & push alert sent! Opening WhatsApp...",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                                UlkaTvHelper.shareDetailsOnWhatsApp(
+                                    context = context,
+                                    customerName = matchedCustomer?.name?.ifBlank { req.customerName } ?: req.customerName,
+                                    mobile = req.mobileNumber.ifBlank { matchedCustomer?.mobile.orEmpty() },
+                                    userId = req.userId.ifBlank { matchedCustomer?.userId.orEmpty() },
+                                    isActive = true,
+                                    subscriberId = matchedCustomer?.ulkaSubscriberId.orEmpty(),
+                                    boxMac = matchedCustomer?.ulkaBoxMac.orEmpty()
+                                )
+                            } else {
+                                Toast.makeText(
+                                    context,
+                                    "Activation failed: ${res.exceptionOrNull()?.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    },
                     onAssignTicketTechnician = { ticket ->
                         assignTechError = null
                         assignTechTarget = TechnicianDispatchTarget(
@@ -4195,7 +4229,7 @@ fun DashboardScreen(
                     addEditCustomerError = null
                 }
             },
-            onSave = { name, uid, mobile, area, address, plan, expiryIso, status, mac, box, port ->
+            onSave = { name, uid, mobile, area, address, plan, expiryIso, status, mac, box, port, ulkaActive, ulkaSubId, ulkaMac, shareWa ->
                 isSavingCustomerProfile = true
                 addEditCustomerError = null
                 scope.launch {
@@ -4211,7 +4245,11 @@ fun DashboardScreen(
                         accountStatus = status,
                         onuMac = mac,
                         splitterBox = box,
-                        splitterPort = port
+                        splitterPort = port,
+                        updateUlkaTv = true,
+                        ulkaTvActive = ulkaActive,
+                        ulkaSubscriberId = ulkaSubId,
+                        ulkaBoxMac = ulkaMac
                     )
                     isSavingCustomerProfile = false
                     res.fold(
@@ -4227,6 +4265,17 @@ fun DashboardScreen(
                                 },
                                 Toast.LENGTH_SHORT
                             ).show()
+                            if (shareWa) {
+                                UlkaTvHelper.shareDetailsOnWhatsApp(
+                                    context = context,
+                                    customerName = name,
+                                    mobile = mobile,
+                                    userId = uid.ifBlank { docId },
+                                    isActive = ulkaActive,
+                                    subscriberId = ulkaSubId,
+                                    boxMac = ulkaMac
+                                )
+                            }
                         },
                         onFailure = { err ->
                             addEditCustomerError = err.localizedMessage ?: "Failed to save customer profile."

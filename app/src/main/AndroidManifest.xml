@@ -14,6 +14,13 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.CAMERA" />
 
+    <!-- Android 11+ scoped package visibility for ULKA TV diagnostics & WhatsApp sharing -->
+    <queries>
+        <package android:name="tv.ulka.ulkalite" />
+        <package android:name="com.ulkatv.ulka" />
+        <package android:name="com.whatsapp" />
+    </queries>
+
     <application
         android:name=".AdminSyncApplication"
         android:allowBackup="false"

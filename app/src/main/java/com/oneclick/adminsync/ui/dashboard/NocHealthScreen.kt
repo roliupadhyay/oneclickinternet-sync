@@ -118,6 +118,10 @@ fun NocHealthScreen(
                 }
             }
 
+            item(key = "ulka_tv_diagnostics_card") {
+                UlkaTvDiagnosticsCard()
+            }
+
             // Failed Commands Section Header
             item(key = "failed_commands_header") {
                 Row(

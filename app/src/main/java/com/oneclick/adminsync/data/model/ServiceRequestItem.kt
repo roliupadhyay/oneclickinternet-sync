@@ -6,6 +6,7 @@ enum class ServiceRequestType {
     ADDRESS_UPDATE,
     WIFI_PASSWORD_CHANGE,
     MAC_RESET,
+    ULKA_TV_ACTIVATION,
     OTHER
 }
 
@@ -29,6 +30,8 @@ data class ServiceRequestItem(
         get() {
             val normalized = requestTypeRaw.lowercase()
             return when {
+                normalized == "ulkatv_activation" || normalized.contains("ulka") ->
+                    ServiceRequestType.ULKA_TV_ACTIVATION
                 normalized.contains("address") || (newAddress.isNotBlank() && normalized.isBlank()) ->
                     ServiceRequestType.ADDRESS_UPDATE
                 normalized.contains("wifi") || normalized.contains("password") || (newWifiPassword.isNotBlank() && normalized.isBlank()) ->
@@ -49,6 +52,7 @@ data class ServiceRequestItem(
             ServiceRequestType.ADDRESS_UPDATE -> "🏠 Address Update Request"
             ServiceRequestType.WIFI_PASSWORD_CHANGE -> "🔑 Wi-Fi Password Change Request"
             ServiceRequestType.MAC_RESET -> "🔄 MAC Reset Request"
+            ServiceRequestType.ULKA_TV_ACTIVATION -> "📺 ULKA TV Activation Request"
             ServiceRequestType.OTHER -> "📋 Service Request: ${requestTypeRaw.ifBlank { "Customer Request" }}"
         }
 
@@ -62,6 +66,8 @@ data class ServiceRequestItem(
                     "$customerName ($safeUser) requested Wi-Fi Password: ${newWifiPassword.ifBlank { details.ifBlank { "Not specified" } }}"
                 ServiceRequestType.MAC_RESET ->
                     "$customerName ($safeUser • ${mobileNumber.ifBlank { "N/A" }}) requested MAC Address Reset"
+                ServiceRequestType.ULKA_TV_ACTIVATION ->
+                    "$customerName ($safeUser • ${mobileNumber.ifBlank { "N/A" }}) requested ULKA TV Activation"
                 ServiceRequestType.OTHER ->
                     "$customerName ($safeUser) submitted a request: ${details.ifBlank { requestTypeRaw.ifBlank { "View details" } }}"
             }
@@ -72,6 +78,7 @@ data class ServiceRequestItem(
             ServiceRequestType.ADDRESS_UPDATE -> "Address Update"
             ServiceRequestType.WIFI_PASSWORD_CHANGE -> "Wi-Fi Password"
             ServiceRequestType.MAC_RESET -> "MAC Reset"
+            ServiceRequestType.ULKA_TV_ACTIVATION -> "ULKA TV Activation"
             ServiceRequestType.OTHER -> requestTypeRaw.ifBlank { "Request" }
         }
 }

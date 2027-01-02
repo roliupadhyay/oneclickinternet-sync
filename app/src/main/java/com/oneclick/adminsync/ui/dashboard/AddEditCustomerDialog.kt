@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Edit
@@ -71,7 +72,11 @@ fun AddEditCustomerDialog(
         accountStatus: String,
         onuMac: String,
         splitterBox: SplitterBox?,
-        splitterPort: Int
+        splitterPort: Int,
+        ulkaTvActive: Boolean,
+        ulkaSubscriberId: String,
+        ulkaBoxMac: String,
+        shareUlkaOnWhatsApp: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
@@ -173,6 +178,9 @@ fun AddEditCustomerDialog(
     var selectedSplitterPort by remember(initialEntry) { mutableIntStateOf(initialEntry?.splitterPort ?: 0) }
     var splitterDropdownExpanded by remember { mutableStateOf(false) }
     var portDropdownExpanded by remember { mutableStateOf(false) }
+    var ulkaTvActive by remember(initialEntry) { mutableStateOf(initialEntry?.ulkaTvActive ?: false) }
+    var ulkaSubscriberId by remember(initialEntry) { mutableStateOf(initialEntry?.ulkaSubscriberId.orEmpty()) }
+    var ulkaBoxMac by remember(initialEntry) { mutableStateOf(initialEntry?.ulkaBoxMac.orEmpty()) }
     var localError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -576,6 +584,67 @@ fun AddEditCustomerDialog(
                     }
                 }
 
+                UlkaTvAddOnFormFields(
+                    ulkaTvActive = ulkaTvActive,
+                    onUlkaTvActiveChange = { ulkaTvActive = it },
+                    ulkaSubscriberId = ulkaSubscriberId,
+                    onUlkaSubscriberIdChange = { ulkaSubscriberId = it },
+                    ulkaBoxMac = ulkaBoxMac,
+                    onUlkaBoxMacChange = { ulkaBoxMac = it },
+                    enabled = !isSaving
+                )
+
+                Button(
+                    enabled = !isSaving,
+                    onClick = {
+                        when {
+                            customerName.isBlank() -> localError = "Customer Name is required."
+                            userId.isBlank() -> localError = "User ID is required."
+                            mobile.length != 10 -> localError = "Enter a valid 10-digit Mobile Number."
+                            else -> onSave(
+                                customerName.trim(),
+                                userId.trim(),
+                                mobile,
+                                area.trim(),
+                                address.trim(),
+                                selectedPlan,
+                                expiryDateIso.trim(),
+                                accountStatus,
+                                onuMac.trim(),
+                                selectedSplitterBox,
+                                selectedSplitterPort,
+                                ulkaTvActive,
+                                ulkaSubscriberId.trim(),
+                                ulkaBoxMac.trim().uppercase(),
+                                true
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF16A34A),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("add_edit_save_share_ulka_whatsapp_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Save & Share ULKA Details on WhatsApp",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 val combinedError = localError ?: errorText
                 if (!combinedError.isNullOrBlank()) {
                     Text(
@@ -606,7 +675,11 @@ fun AddEditCustomerDialog(
                             accountStatus,
                             onuMac.trim(),
                             selectedSplitterBox,
-                            selectedSplitterPort
+                            selectedSplitterPort,
+                            ulkaTvActive,
+                            ulkaSubscriberId.trim(),
+                            ulkaBoxMac.trim().uppercase(),
+                            false
                         )
                     }
                 },

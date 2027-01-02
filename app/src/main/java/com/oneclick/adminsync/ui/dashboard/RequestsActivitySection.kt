@@ -38,6 +38,7 @@ fun LazyListScope.customerRequestsAndActivityItems(
     completingIds: Set<String>,
     onFilterChange: (String) -> Unit,
     onMarkCompleted: (ServiceRequestItem) -> Unit,
+    onApproveUlkaTv: ((ServiceRequestItem) -> Unit)? = null,
     onAssignTicketTechnician: (TransactionItem) -> Unit,
     onOpenTicketOtpVerify: (TransactionItem) -> Unit,
     onDeleteTicket: ((TransactionItem) -> Unit)? = null,
@@ -98,7 +99,7 @@ fun LazyListScope.customerRequestsAndActivityItems(
 
     // Filter chips
     item(key = "req_filters") {
-        val filters = listOf("All", "Pending", "Completed", "Tickets", "Address", "Wi-Fi", "MAC Reset", "Activity")
+        val filters = listOf("All", "Pending", "Completed", "ULKA TV", "Tickets", "Address", "Wi-Fi", "MAC Reset", "Activity")
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -142,6 +143,7 @@ fun LazyListScope.customerRequestsAndActivityItems(
         val matchesFilter = when (requestFilter) {
             "Pending" -> !req.isCompleted
             "Completed" -> req.isCompleted
+            "ULKA TV" -> req.type == ServiceRequestType.ULKA_TV_ACTIVATION
             "Address" -> req.type == ServiceRequestType.ADDRESS_UPDATE
             "Wi-Fi" -> req.type == ServiceRequestType.WIFI_PASSWORD_CHANGE
             "MAC Reset" -> req.type == ServiceRequestType.MAC_RESET
@@ -299,6 +301,7 @@ fun LazyListScope.customerRequestsAndActivityItems(
                     request = req,
                     isUpdating = completingIds.contains(req.id),
                     onMarkCompleted = { onMarkCompleted(req) },
+                    onApproveUlkaTv = if (onApproveUlkaTv != null) ({ onApproveUlkaTv(req) }) else null,
                     onDelete = if (onDeleteRequest != null) ({ onDeleteRequest(req) }) else null
                 )
             }
@@ -500,6 +503,7 @@ private fun ServiceRequestCard(
     request: ServiceRequestItem,
     isUpdating: Boolean,
     onMarkCompleted: () -> Unit,
+    onApproveUlkaTv: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
 ) {
     val dateFormat = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
@@ -513,12 +517,14 @@ private fun ServiceRequestCard(
         ServiceRequestType.ADDRESS_UPDATE -> Icons.Default.Home
         ServiceRequestType.WIFI_PASSWORD_CHANGE -> Icons.Default.VpnKey
         ServiceRequestType.MAC_RESET -> Icons.Default.Refresh
+        ServiceRequestType.ULKA_TV_ACTIVATION -> Icons.Default.LiveTv
         ServiceRequestType.OTHER -> Icons.Default.SupportAgent
     }
     val accentColor = when (request.type) {
         ServiceRequestType.ADDRESS_UPDATE -> MaterialTheme.colorScheme.primary
         ServiceRequestType.WIFI_PASSWORD_CHANGE -> MaterialTheme.colorScheme.secondary
         ServiceRequestType.MAC_RESET -> Color(0xFFA78BFA)
+        ServiceRequestType.ULKA_TV_ACTIVATION -> Color(0xFF7C3AED)
         ServiceRequestType.OTHER -> MaterialTheme.colorScheme.tertiary
     }
     val statusColor = if (request.isCompleted) Color(0xFF34D399) else Color(0xFFFBBF24)
@@ -652,6 +658,22 @@ private fun ServiceRequestCard(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
+                        ServiceRequestType.ULKA_TV_ACTIVATION -> {
+                            Text(
+                                text = "ULKA TV Activation Requested",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF7C3AED),
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = request.details.ifBlank {
+                                    "Tap below to set ulkaTvActive = true on customers/${request.userId.ifBlank { request.id }} and complete this request."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                         ServiceRequestType.OTHER -> {
                             Text(
                                 text = request.details.ifBlank { request.requestTypeRaw.ifBlank { "Service request submitted" } },
@@ -673,48 +695,100 @@ private fun ServiceRequestCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = dateStr,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            val isUlkaActivationPending = !request.isCompleted &&
+                request.type == ServiceRequestType.ULKA_TV_ACTIVATION &&
+                onApproveUlkaTv != null
 
-                if (!request.isCompleted) {
+            if (isUlkaActivationPending) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Button(
-                        onClick = onMarkCompleted,
+                        onClick = onApproveUlkaTv!!,
                         enabled = !isUpdating,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF7C3AED),
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                         modifier = Modifier
+                            .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp)
-                            .testTag("mark_completed_button_${request.id}")
+                            .testTag("approve_ulka_tv_button_${request.id}")
                     ) {
                         if (isUpdating) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                                color = Color.White
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Default.CheckCircle,
+                                imageVector = Icons.Default.LiveTv,
                                 contentDescription = null,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isUpdating) "Updating..." else "✅ Mark Completed",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = if (isUpdating) "Activating..." else "Activate ULKA TV & Notify Customer",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else {
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = dateStr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (!request.isCompleted) {
+                        Button(
+                            onClick = onMarkCompleted,
+                            enabled = !isUpdating,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("mark_completed_button_${request.id}")
+                        ) {
+                            if (isUpdating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isUpdating) "Updating..." else "✅ Mark Completed",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Verified,
@@ -734,6 +808,7 @@ private fun ServiceRequestCard(
             }
         }
     }
+}
 }
 
 @Composable

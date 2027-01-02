@@ -808,6 +808,16 @@ fun CompactHomeDashboardContent(
             }
         }
 
+        Text(
+            text = "Tools & Network",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+        )
+
+        UlkaTvDiagnosticsCard()
+
         // Compact Utility Action Row (Check Update + Test Alert)
         Row(
             modifier = Modifier
