@@ -138,7 +138,7 @@ data class BillingLedgerItem(
         }
 
         private fun parseLegacyTimestamp(data: Map<String, Any?>): Timestamp {
-            val raw = data["timestamp"] ?: data["createdAt"] ?: data["createdAtMs"] ?: data["updatedAt"] ?: data["date"]
+            val raw = data["timestamp"] ?: data["createdAt"] ?: data["createdAtMs"] ?: data["updatedAt"] ?: data["paymentDate"] ?: data["date"]
             return when (raw) {
                 is Timestamp -> raw
                 is java.util.Date -> Timestamp(raw)
@@ -147,6 +147,17 @@ data class BillingLedgerItem(
                     if (v > 1_000_000_000_000L) Timestamp(java.util.Date(v))
                     else if (v > 0L) Timestamp(v, 0)
                     else Timestamp(0, 0)
+                }
+                is String -> {
+                    val key = DailyCollectionCalculator.parseDateStringToIstDateKey(raw)
+                    if (key.isNotBlank()) {
+                        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+                            timeZone = IST_TIME_ZONE
+                        }
+                        runCatching { sdf.parse(key) }.getOrNull()?.let { Timestamp(it) } ?: Timestamp(0, 0)
+                    } else {
+                        Timestamp(0, 0)
+                    }
                 }
                 else -> Timestamp(0, 0)
             }
@@ -158,15 +169,26 @@ data class BillingLedgerItem(
         fun fromLegacyMap(docId: String, sourceCol: String, data: Map<String, Any?>): BillingLedgerItem {
             val tAmt = parseDouble(data["totalAmount"])
                 ?: parseDouble(data["amount"])
+                ?: parseDouble(data["grandTotal"])
                 ?: parseDouble(data["price"])
                 ?: parseDouble(data["finalAmount"])
                 ?: 0.0
             val rawStatus = firstNonBlank(data, "status", "paymentStatus")
             val normStatus = rawStatus.lowercase(Locale.ROOT)
             val looksPaid = normStatus == "paid" || normStatus == "success" || normStatus == "completed"
-            val pAmt = parseDouble(data["paidAmount"])
-                ?: if (looksPaid && tAmt > 0.0) tAmt else 0.0
-            val pBal = (parseDouble(data["pendingBalance"]) ?: (tAmt - pAmt)).coerceAtLeast(0.0)
+            val explicitPaid = parseDouble(data["paidAmount"])
+                ?: parseDouble(data["amountPaid"])
+                ?: parseDouble(data["receivedAmount"])
+                ?: parseDouble(data["collectedAmount"])
+            val pAmt = when {
+                explicitPaid != null && explicitPaid > 0.0 -> explicitPaid
+                looksPaid && tAmt > 0.0 -> tAmt
+                else -> explicitPaid ?: 0.0
+            }.coerceAtLeast(0.0)
+            val explicitBalance = parseDouble(data["pendingBalance"])
+                ?: parseDouble(data["balanceDue"])
+                ?: parseDouble(data["dueAmount"])
+            val pBal = (explicitBalance ?: if (looksPaid) 0.0 else (tAmt - pAmt)).coerceAtLeast(0.0)
             val effectiveStatus = when {
                 rawStatus.isNotBlank() -> rawStatus
                 tAmt > 0.0 && pBal <= 0.0 -> "Paid"
@@ -181,7 +203,7 @@ data class BillingLedgerItem(
             val baseMonths = parseInt(data["baseMonths"]) ?: (validityDays / 30).coerceAtLeast(1)
             val extraFreeMonths = parseInt(data["extraFreeMonths"]) ?: 0
             val payMode = firstNonBlank(data, "paymentMode", "paymentMethod", "gateway", "mode").ifBlank { "Cash" }
-            val activationDate = firstNonBlank(data, "activationDate", "serviceStartDate", "startDate", "planStartDate")
+            val activationDate = firstNonBlank(data, "activationDate", "serviceStartDate", "startDate", "planStartDate", "date")
             val expiryDate = firstNonBlank(data, "expiryDate", "serviceEndDate", "expiry_date", "endDate", "validTill")
             val ts = parseLegacyTimestamp(data)
 
@@ -212,7 +234,7 @@ data class BillingLedgerItem(
 
             return BillingLedgerItem(
                 id = docId,
-                invoiceNo = firstNonBlank(data, "invoiceNo", "receiptNo", "billNo"),
+                invoiceNo = firstNonBlank(data, "invoiceNumber", "invoiceNo", "receiptNo", "billNo"),
                 userId = firstNonBlank(data, "userId", "user_id", "customerId", "uid", "accountId"),
                 customerName = firstNonBlank(data, "customerName", "customer_name", "name", "fullName", "userName").ifBlank { "Customer" },
                 mobile = firstNonBlank(data, "mobile", "mobileNumber", "customerPhone", "phone", "phoneNumber"),

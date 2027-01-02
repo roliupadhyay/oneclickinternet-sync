@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.data.model.BroadbandPlanCatalog
+import com.oneclick.adminsync.data.model.DailyCollectionSummary
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.pdf.InvoicePdfHelper
 
@@ -30,8 +31,21 @@ fun LazyListScope.generatedExtraBillsItems(
     onEditBill: (TransactionItem) -> Unit,
     onRegenerateBill: (TransactionItem) -> Unit,
     onOpenPdf: (TransactionItem) -> Unit,
-    onDeleteBill: ((TransactionItem) -> Unit)? = null
+    onDeleteBill: ((TransactionItem) -> Unit)? = null,
+    dailySummary: DailyCollectionSummary? = null,
+    selectedDateKey: String = "",
+    onDateSelected: ((String) -> Unit)? = null
 ) {
+    if (dailySummary != null && onDateSelected != null && selectedDateKey.isNotBlank()) {
+        item(key = "extra_bills_hisab_kitab_card") {
+            DailyHisabKitabCard(
+                summary = dailySummary,
+                selectedDateKey = selectedDateKey,
+                onDateSelected = onDateSelected,
+                compact = true
+            )
+        }
+    }
     if (bills.isEmpty()) return
 
     item(key = "extra_bills_section_header") {

@@ -27,3 +27,13 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Google ML Kit Barcode Scanning & CameraX
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class androidx.camera.** { *; }
+-dontwarn androidx.camera.**
+
+# OSMDroid offline map engine
+-keep class org.osmdroid.** { *; }
+-dontwarn org.osmdroid.**

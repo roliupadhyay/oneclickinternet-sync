@@ -3,13 +3,23 @@ package com.oneclick.adminsync.pdf
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Xml
 import com.oneclick.adminsync.data.model.OltOnuItem
+import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStreamReader
+import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
+import java.util.zip.ZipInputStream
 import kotlin.math.abs
 
 data class ParsedCustomerRow(
@@ -69,43 +79,140 @@ data class PdfExtractResult(
 
 object PdfCustomerListParser {
 
+    private const val STREAM_COPY_BUFFER_BYTES = 64 * 1024
+    private const val PDF_SCAN_CHUNK_BYTES = 512 * 1024
+    private const val MAX_PREVIEW_TEXT_CHARS = 16_000
+    private const val MAX_SINGLE_STREAM_BYTES = 8 * 1024 * 1024
+
     fun extractAndParse(context: Context, uri: Uri): PdfExtractResult {
+        return extractAndParseStreaming(context, uri) { _, _ -> }
+    }
+
+    /**
+     * Memory-safe streaming parser for massive 50 MB+ PDFs, CSV/TSV/TXT files, and XLSX Excel sheets.
+     * Never loads full file bytes into RAM: processes PDF streams one block at a time via RandomAccessFile,
+     * CSV lines via BufferedReader, and XLSX sheets via ZipInputStream + XmlPullParser.
+     */
+    fun extractAndParseStreaming(
+        context: Context,
+        uri: Uri,
+        onProgress: (fraction: Float, stage: String) -> Unit = { _, _ -> }
+    ): PdfExtractResult {
         val resolver = context.contentResolver
         val fileName = resolveFileName(context, uri)
+        val lowerName = fileName.lowercase(Locale.ROOT)
         val mime = resolver.getType(uri).orEmpty().lowercase(Locale.ROOT)
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalStateException("Unable to read selected file.")
 
-        if (bytes.isEmpty()) {
-            throw IllegalStateException("Selected file is empty.")
+        onProgress(0.05f, "Opening $fileName...")
+
+        val tmpDir = File(context.cacheDir, "import_stream_tmp").apply { mkdirs() }
+        val tmpFile = File.createTempFile("import_", ".bin", tmpDir)
+        try {
+            val totalBytes = copyUriToTempFile(context, uri, tmpFile) { copied ->
+                val approxMb = String.format(Locale.US, "%.1f", copied / (1024.0 * 1024.0))
+                onProgress(0.12f, "Staging file (${approxMb} MB)...")
+            }
+            if (totalBytes <= 0L) {
+                throw IllegalStateException("Selected file is empty.")
+            }
+
+            val head = ByteArray(8)
+            val headLen = FileInputStream(tmpFile).use { it.read(head) }.coerceAtLeast(0)
+            val headAscii = if (headLen >= 4) String(head, 0, 4, Charsets.ISO_8859_1) else ""
+            val isPdf = mime.contains("pdf") || lowerName.endsWith(".pdf") || headAscii == "%PDF"
+            val isZip = headLen >= 4 &&
+                head[0] == 0x50.toByte() && head[1] == 0x4B.toByte() &&
+                head[2] == 0x03.toByte() && head[3] == 0x04.toByte()
+            val isOleXls = headLen >= 4 &&
+                head[0] == 0xD0.toByte() && head[1] == 0xCF.toByte() &&
+                head[2] == 0x11.toByte() && head[3] == 0xE0.toByte()
+            val isXlsx = !isPdf && (isZip ||
+                lowerName.endsWith(".xlsx") ||
+                mime.contains("spreadsheetml") ||
+                mime.contains("openxmlformats"))
+
+            if (isOleXls && lowerName.endsWith(".xls")) {
+                throw IllegalStateException(
+                    "Legacy binary .XLS format is not supported for streaming import. Please re-save as .XLSX, .CSV, or .PDF."
+                )
+            }
+
+            val previewBuilder = StringBuilder()
+            val parsedRows = mutableListOf<ParsedCustomerRow>()
+            var pageCount = 1
+
+            when {
+                isPdf -> {
+                    pageCount = extractAndParsePdfFileStreaming(tmpFile, totalBytes, previewBuilder, parsedRows, onProgress)
+                }
+                isXlsx -> {
+                    pageCount = extractAndParseXlsxFileStreaming(tmpFile, previewBuilder, parsedRows, onProgress)
+                }
+                else -> {
+                    pageCount = extractAndParseDelimitedFileStreaming(tmpFile, totalBytes, previewBuilder, parsedRows, onProgress)
+                }
+            }
+
+            val rawPreview = previewBuilder.toString()
+            val warning = when {
+                isPdf && rawPreview.isBlank() && parsedRows.isEmpty() ->
+                    "No embedded text found in this PDF (it may be a scanned image PDF). You can add customer rows manually below or upload a text-based PDF/CSV/XLSX export."
+                parsedRows.isEmpty() ->
+                    "Text was extracted, but no structured customer rows were matched automatically. Review the extracted text or add rows manually."
+                else -> null
+            }
+
+            onProgress(1f, "Ready (${parsedRows.size} rows parsed)")
+            return PdfExtractResult(
+                fileName = fileName,
+                pageCount = pageCount.coerceAtLeast(1),
+                rawText = rawPreview,
+                rows = parsedRows,
+                warning = warning
+            )
+        } finally {
+            runCatching { tmpFile.delete() }
         }
+    }
 
-        val isPdf = mime.contains("pdf") ||
-            fileName.lowercase(Locale.ROOT).endsWith(".pdf") ||
-            (bytes.size >= 4 && String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF")
+    private fun copyUriToTempFile(
+        context: Context,
+        uri: Uri,
+        dest: File,
+        onBytesCopied: (Long) -> Unit
+    ): Long {
+        val resolver = context.contentResolver
+        var copied = 0L
+        var lastNotifyAt = 0L
+        resolver.openInputStream(uri)?.use { input ->
+            BufferedInputStream(input, STREAM_COPY_BUFFER_BYTES).use { bis ->
+                FileOutputStream(dest).use { out ->
+                    val buf = ByteArray(STREAM_COPY_BUFFER_BYTES)
+                    var read: Int
+                    while (bis.read(buf).also { read = it } != -1) {
+                        out.write(buf, 0, read)
+                        copied += read
+                        if (copied - lastNotifyAt >= 2L * 1024L * 1024L) {
+                            lastNotifyAt = copied
+                            onBytesCopied(copied)
+                        }
+                    }
+                    out.flush()
+                }
+            }
+        } ?: throw IllegalStateException("Unable to read selected file.")
+        return copied
+    }
 
-        val (rawText, pageCount) = if (isPdf) {
-            extractTextFromPdfBytes(bytes)
+    private fun appendPreview(preview: StringBuilder, line: String) {
+        if (preview.length >= MAX_PREVIEW_TEXT_CHARS) return
+        val remaining = MAX_PREVIEW_TEXT_CHARS - preview.length
+        if (preview.isNotEmpty()) preview.append('\n')
+        if (line.length <= remaining) {
+            preview.append(line)
         } else {
-            String(bytes, Charsets.UTF_8) to 1
+            preview.append(line, 0, remaining)
         }
-
-        val parsedRows = parseCustomersFromText(rawText)
-        val warning = when {
-            isPdf && rawText.isBlank() ->
-                "No embedded text found in this PDF (it may be a scanned image PDF). You can add customer rows manually below or upload a text-based PDF export."
-            parsedRows.isEmpty() ->
-                "Text was extracted, but no structured customer rows were matched automatically. Review the extracted text or add rows manually."
-            else -> null
-        }
-
-        return PdfExtractResult(
-            fileName = fileName,
-            pageCount = pageCount.coerceAtLeast(1),
-            rawText = rawText,
-            rows = parsedRows,
-            warning = warning
-        )
     }
 
     private fun resolveFileName(context: Context, uri: Uri): String {
@@ -122,81 +229,469 @@ object PdfCustomerListParser {
     }
 
     // =========================================================================
-    // Pure-Kotlin PDF Text Extractor (FlateDecode + ToUnicode CMap + Tj/TJ)
+    // Streaming CSV / TSV / TXT Parser (BufferedReader Line-by-Line)
     // =========================================================================
 
-    private fun extractTextFromPdfBytes(pdfBytes: ByteArray): Pair<String, Int> {
-        val rawLatin1 = String(pdfBytes, Charsets.ISO_8859_1)
-        val pageCount = Regex("""/Type\s*/Page\b(?!s)""").findAll(rawLatin1).count().coerceAtLeast(1)
+    private fun extractAndParseDelimitedFileStreaming(
+        file: File,
+        totalBytes: Long,
+        previewBuilder: StringBuilder,
+        outRows: MutableList<ParsedCustomerRow>,
+        onProgress: (Float, String) -> Unit
+    ): Int {
+        val batch = mutableListOf<String>()
+        var headerLine: String? = null
+        var processedBytes = 0L
+        var lineCount = 0
 
-        // Collect all decompressed streams
-        val streams = mutableListOf<String>()
-        val cmap = mutableMapOf<Int, String>()
-        val streamMarker = "stream"
-        val endStreamMarker = "endstream"
-
-        var searchPos = 0
-        while (searchPos < pdfBytes.size) {
-            val sIdx = indexOfAscii(pdfBytes, streamMarker, searchPos)
-            if (sIdx < 0) break
-
-            // Ensure marker is standalone token ("stream" followed by \r\n or \n)
-            val prevChar = if (sIdx > 0) pdfBytes[sIdx - 1].toInt().toChar() else '\n'
-            var dataStart = sIdx + streamMarker.length
-            if (prevChar.isLetterOrDigit() || dataStart >= pdfBytes.size) {
-                searchPos = sIdx + 1
-                continue
+        BufferedReader(InputStreamReader(BufferedInputStream(FileInputStream(file), STREAM_COPY_BUFFER_BYTES), Charsets.UTF_8)).use { reader ->
+            while (true) {
+                val rawLine = reader.readLine() ?: break
+                processedBytes += rawLine.length + 1
+                val clean = rawLine.trim()
+                if (clean.isEmpty()) continue
+                lineCount++
+                appendPreview(previewBuilder, clean)
+                if (headerLine == null && lineCount == 1 && looksLikeHeaderLine(clean)) {
+                    headerLine = clean
+                }
+                batch.add(clean)
+                if (batch.size >= 250) {
+                    val chunkText = if (headerLine != null && batch.first() != headerLine) {
+                        headerLine + "\n" + batch.joinToString("\n")
+                    } else {
+                        batch.joinToString("\n")
+                    }
+                    outRows.addAll(parseCustomersFromText(chunkText))
+                    batch.clear()
+                    val pct = (0.15f + 0.80f * (processedBytes.toFloat() / totalBytes.coerceAtLeast(1L).toFloat())).coerceIn(0.15f, 0.95f)
+                    onProgress(pct, "Parsed $lineCount lines (${outRows.size} customers)...")
+                }
             }
-            if (pdfBytes[dataStart] == '\r'.code.toByte()) {
-                dataStart++
-                if (dataStart < pdfBytes.size && pdfBytes[dataStart] == '\n'.code.toByte()) dataStart++
-            } else if (pdfBytes[dataStart] == '\n'.code.toByte()) {
-                dataStart++
+        }
+        if (batch.isNotEmpty()) {
+            val chunkText = if (headerLine != null && batch.first() != headerLine) {
+                headerLine + "\n" + batch.joinToString("\n")
             } else {
-                searchPos = sIdx + 1
-                continue
+                batch.joinToString("\n")
             }
+            outRows.addAll(parseCustomersFromText(chunkText))
+        }
+        return 1
+    }
 
-            val eIdx = indexOfAscii(pdfBytes, endStreamMarker, dataStart)
-            if (eIdx < 0) break
+    private fun looksLikeHeaderLine(line: String): Boolean {
+        val l = line.lowercase(Locale.ROOT)
+        val hasId = l.contains("user id") || l.contains("userid") || l.contains("username") || l.contains("customer id")
+        val hasContact = l.contains("mobile") || l.contains("phone") || l.contains("name") || l.contains("plan")
+        return hasId && hasContact
+    }
 
-            var dataEnd = eIdx
-            if (dataEnd > dataStart && pdfBytes[dataEnd - 1] == '\n'.code.toByte()) dataEnd--
-            if (dataEnd > dataStart && pdfBytes[dataEnd - 1] == '\r'.code.toByte()) dataEnd--
+    // =========================================================================
+    // Streaming XLSX (Excel) Parser (ZipInputStream + XmlPullParser)
+    // =========================================================================
 
-            val headerStart = (sIdx - 512).coerceAtLeast(0)
-            val dictHeader = String(pdfBytes, headerStart, sIdx - headerStart, Charsets.ISO_8859_1)
-            val isImage = dictHeader.contains("/Subtype /Image") || dictHeader.contains("/Subtype/Image")
-            if (!isImage && dataEnd > dataStart) {
-                val slice = pdfBytes.copyOfRange(dataStart, dataEnd)
-                val decodedBytes = if (dictHeader.contains("FlateDecode")) {
-                    inflateBytes(slice) ?: slice
+    private fun extractAndParseXlsxFileStreaming(
+        file: File,
+        previewBuilder: StringBuilder,
+        outRows: MutableList<ParsedCustomerRow>,
+        onProgress: (Float, String) -> Unit
+    ): Int {
+        onProgress(0.20f, "Reading Excel shared strings...")
+        val sharedStrings = ArrayList<String>()
+        ZipInputStream(BufferedInputStream(FileInputStream(file), STREAM_COPY_BUFFER_BYTES)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (entry.name.equals("xl/sharedStrings.xml", ignoreCase = true)) {
+                    readXlsxSharedStrings(zis, sharedStrings)
+                    break
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        onProgress(0.45f, "Streaming Excel worksheet rows...")
+        var sheetCount = 0
+        val batch = mutableListOf<String>()
+        var headerLine: String? = null
+        var rowCounter = 0
+
+        ZipInputStream(BufferedInputStream(FileInputStream(file), STREAM_COPY_BUFFER_BYTES)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val n = entry.name.lowercase(Locale.ROOT)
+                if (n.startsWith("xl/worksheets/sheet") && n.endsWith(".xml")) {
+                    sheetCount++
+                    streamXlsxSheetRows(zis, sharedStrings) { rowValues ->
+                        val joined = rowValues.joinToString(" | ") { it.trim() }.trim()
+                        if (joined.isBlank() || joined.replace("|", "").isBlank()) return@streamXlsxSheetRows
+                        rowCounter++
+                        appendPreview(previewBuilder, joined)
+                        if (headerLine == null && rowCounter == 1 && looksLikeHeaderLine(joined)) {
+                            headerLine = joined
+                        }
+                        batch.add(joined)
+                        if (batch.size >= 250) {
+                            val chunkText = if (headerLine != null && batch.first() != headerLine) {
+                                headerLine + "\n" + batch.joinToString("\n")
+                            } else {
+                                batch.joinToString("\n")
+                            }
+                            outRows.addAll(parseCustomersFromText(chunkText))
+                            batch.clear()
+                            onProgress(0.75f, "Parsed $rowCounter Excel rows (${outRows.size} customers)...")
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+
+        if (batch.isNotEmpty()) {
+            val chunkText = if (headerLine != null && batch.first() != headerLine) {
+                headerLine + "\n" + batch.joinToString("\n")
+            } else {
+                batch.joinToString("\n")
+            }
+            outRows.addAll(parseCustomersFromText(chunkText))
+        }
+        return sheetCount.coerceAtLeast(1)
+    }
+
+    private fun readXlsxSharedStrings(zipStream: ZipInputStream, out: MutableList<String>) {
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(zipStream, "UTF-8")
+        var inSi = false
+        var inText = false
+        val sb = StringBuilder()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "si" -> { inSi = true; sb.setLength(0) }
+                    "t" -> if (inSi) inText = true
+                }
+                XmlPullParser.TEXT -> if (inSi && inText) sb.append(parser.text.orEmpty())
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "t" -> inText = false
+                    "si" -> {
+                        if (out.size < 250_000) {
+                            out.add(sb.toString())
+                        }
+                        inSi = false
+                    }
+                }
+            }
+            event = parser.next()
+        }
+    }
+
+    private fun streamXlsxSheetRows(
+        zipStream: ZipInputStream,
+        sharedStrings: List<String>,
+        onRow: (List<String>) -> Unit
+    ) {
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(zipStream, "UTF-8")
+        var currentRow = mutableListOf<String>()
+        var cellType = ""
+        var cellRef = ""
+        var inValue = false
+        var inInlineText = false
+        val valueBuf = StringBuilder()
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> when (parser.name) {
+                    "row" -> currentRow = mutableListOf()
+                    "c" -> {
+                        cellType = parser.getAttributeValue(null, "t").orEmpty()
+                        cellRef = parser.getAttributeValue(null, "r").orEmpty()
+                        valueBuf.setLength(0)
+                    }
+                    "v" -> inValue = true
+                    "t" -> if (cellType == "inlineStr") inInlineText = true
+                }
+                XmlPullParser.TEXT -> if (inValue || inInlineText) valueBuf.append(parser.text.orEmpty())
+                XmlPullParser.END_TAG -> when (parser.name) {
+                    "v" -> inValue = false
+                    "t" -> inInlineText = false
+                    "c" -> {
+                        val rawVal = valueBuf.toString().trim()
+                        val resolved = if (cellType == "s") {
+                            rawVal.toIntOrNull()?.let { idx -> sharedStrings.getOrNull(idx) }.orEmpty()
+                        } else {
+                            rawVal
+                        }
+                        val colIdx = excelColumnIndex(cellRef)
+                        if (colIdx in 0..32) {
+                            while (currentRow.size <= colIdx) currentRow.add("")
+                            currentRow[colIdx] = resolved
+                        } else {
+                            currentRow.add(resolved)
+                        }
+                    }
+                    "row" -> {
+                        if (currentRow.isNotEmpty()) onRow(currentRow)
+                    }
+                }
+            }
+            event = parser.next()
+        }
+    }
+
+    private fun excelColumnIndex(cellRef: String): Int {
+        var idx = 0
+        var hasLetters = false
+        for (ch in cellRef) {
+            if (ch in 'A'..'Z') {
+                hasLetters = true
+                idx = idx * 26 + (ch - 'A' + 1)
+            } else if (ch in 'a'..'z') {
+                hasLetters = true
+                idx = idx * 26 + (ch - 'a' + 1)
+            } else {
+                break
+            }
+        }
+        return if (hasLetters) idx - 1 else -1
+    }
+
+    // =========================================================================
+    // Streaming Pure-Kotlin PDF Text Extractor (RandomAccessFile Block-by-Block)
+    // =========================================================================
+
+    private data class PdfStreamSpan(val dataStart: Long, val dataEnd: Long, val isFlate: Boolean)
+
+    private fun extractAndParsePdfFileStreaming(
+        pdfFile: File,
+        totalBytes: Long,
+        previewBuilder: StringBuilder,
+        outRows: MutableList<ParsedCustomerRow>,
+        onProgress: (Float, String) -> Unit
+    ): Int {
+        var pageCount = 0
+        val streamSpans = ArrayList<PdfStreamSpan>()
+        val cmap = mutableMapOf<Int, String>()
+
+        val streamBytes = "stream".toByteArray(Charsets.ISO_8859_1)
+        val endStreamBytes = "endstream".toByteArray(Charsets.ISO_8859_1)
+        val pageRegex = Regex("""/Type\s*/Page\b(?!s)""")
+
+        // Pass 1: Chunk-scan file in 512 KB slices to locate pages & non-image stream spans
+        onProgress(0.18f, "Indexing PDF pages & streams...")
+        RandomAccessFile(pdfFile, "r").use { raf ->
+            var filePos = 0L
+            val chunk = ByteArray(PDF_SCAN_CHUNK_BYTES)
+            var overlap = ByteArray(0)
+
+            while (filePos < totalBytes) {
+                raf.seek(filePos)
+                val read = raf.read(chunk)
+                if (read <= 0) break
+
+                val combined = if (overlap.isEmpty()) {
+                    chunk.copyOf(read)
                 } else {
-                    slice
+                    ByteArray(overlap.size + read).also {
+                        System.arraycopy(overlap, 0, it, 0, overlap.size)
+                        System.arraycopy(chunk, 0, it, overlap.size, read)
+                    }
                 }
-                val textStream = String(decodedBytes, Charsets.ISO_8859_1)
-                if (textStream.contains("begincmap") || textStream.contains("beginbfchar") || textStream.contains("beginbfrange")) {
-                    parseToUnicodeCMap(textStream, cmap)
-                } else if (textStream.contains("BT") && (textStream.contains("Tj") || textStream.contains("TJ"))) {
-                    streams.add(textStream)
+                val baseOffset = filePos - overlap.size
+                val latinSlice = String(chunk, 0, read, Charsets.ISO_8859_1)
+                pageCount += pageRegex.findAll(latinSlice).count()
+
+                var localIdx = 0
+                while (localIdx < combined.size - 16) {
+                    val sLocal = indexOfBytes(combined, streamBytes, localIdx)
+                    if (sLocal < 0) break
+                    val absS = baseOffset + sLocal
+                    val prevByte = if (sLocal > 0) combined[sLocal - 1].toInt().toChar() else '\n'
+                    var dataStartRel = sLocal + streamBytes.size
+                    if (prevByte.isLetterOrDigit() || dataStartRel >= combined.size) {
+                        localIdx = sLocal + 1
+                        continue
+                    }
+                    when (combined[dataStartRel].toInt().toChar()) {
+                        '\r' -> {
+                            dataStartRel++
+                            if (dataStartRel < combined.size && combined[dataStartRel] == '\n'.code.toByte()) {
+                                dataStartRel++
+                            }
+                        }
+                        '\n' -> dataStartRel++
+                        else -> {
+                            localIdx = sLocal + 1
+                            continue
+                        }
+                    }
+
+                    val absDataStart = baseOffset + dataStartRel
+                    if (absDataStart >= totalBytes) break
+
+                    // Peek dictionary header before "stream" to skip image streams immediately
+                    val headerStart = (absS - 512L).coerceAtLeast(0L)
+                    val headerLen = (absS - headerStart).toInt().coerceAtLeast(0)
+                    val headerBuf = ByteArray(headerLen)
+                    raf.seek(headerStart)
+                    raf.readFully(headerBuf)
+                    val dictHeader = String(headerBuf, Charsets.ISO_8859_1)
+                    val isImage = dictHeader.contains("/Subtype /Image") || dictHeader.contains("/Subtype/Image")
+                    val isFlate = dictHeader.contains("FlateDecode")
+
+                    if (!isImage) {
+                        val absEnd = findMarkerOffset(raf, absDataStart, totalBytes, endStreamBytes)
+                        if (absEnd > absDataStart) {
+                            var cleanEnd = absEnd
+                            raf.seek((cleanEnd - 1L).coerceAtLeast(0L))
+                            if (raf.read() == '\n'.code) cleanEnd--
+                            if (cleanEnd > absDataStart) {
+                                raf.seek((cleanEnd - 1L).coerceAtLeast(0L))
+                                if (raf.read() == '\r'.code) cleanEnd--
+                            }
+                            if (cleanEnd > absDataStart && (cleanEnd - absDataStart) <= MAX_SINGLE_STREAM_BYTES) {
+                                streamSpans.add(PdfStreamSpan(absDataStart, cleanEnd, isFlate))
+                            }
+                        }
+                    }
+
+                    // Advance past end of current stream match so we don't re-index it in overlap
+                    localIdx = sLocal + streamBytes.size + 1
+                }
+
+                val nextOverlapLen = minOf(64, combined.size)
+                overlap = combined.copyOfRange(combined.size - nextOverlapLen, combined.size)
+                filePos += read
+                val scanPct = (0.18f + 0.22f * (filePos.toFloat() / totalBytes.coerceAtLeast(1L).toFloat())).coerceIn(0.18f, 0.40f)
+                onProgress(scanPct, "Indexed ${streamSpans.size} text stream(s)...")
+            }
+
+            // Pass 2: Extract ToUnicode CMaps first (strictly one stream at a time)
+            val uniqueSpans = streamSpans.distinctBy { it.dataStart }
+            val lineBatch = mutableListOf<String>()
+            var headerLine: String? = null
+            var processed = 0
+            val totalSpans = uniqueSpans.size.coerceAtLeast(1)
+
+            for (span in uniqueSpans) {
+                val len = (span.dataEnd - span.dataStart).toInt()
+                if (len <= 0 || len > MAX_SINGLE_STREAM_BYTES) continue
+                val rawBuf = ByteArray(len)
+                raf.seek(span.dataStart)
+                raf.readFully(rawBuf)
+                val decoded = if (span.isFlate) inflateBytes(rawBuf) ?: rawBuf else rawBuf
+                val text = String(decoded, Charsets.ISO_8859_1)
+                if (text.contains("begincmap") || text.contains("beginbfchar") || text.contains("beginbfrange")) {
+                    parseToUnicodeCMap(text, cmap)
                 }
             }
-            searchPos = eIdx + endStreamMarker.length
+
+            // Pass 3: Extract BT..ET lines one stream at a time & parse rows incrementally
+            for (span in uniqueSpans) {
+                processed++
+                val len = (span.dataEnd - span.dataStart).toInt()
+                if (len <= 0 || len > MAX_SINGLE_STREAM_BYTES) continue
+                val rawBuf = ByteArray(len)
+                raf.seek(span.dataStart)
+                raf.readFully(rawBuf)
+                val decoded = if (span.isFlate) inflateBytes(rawBuf) ?: rawBuf else rawBuf
+                val text = String(decoded, Charsets.ISO_8859_1)
+                if (text.contains("BT") && (text.contains("Tj") || text.contains("TJ"))) {
+                    val extracted = extractLinesFromContentStream(text, cmap)
+                    for (line in extracted) {
+                        val cleaned = line.replace(Regex("""\s+"""), " ").trim()
+                        if (cleaned.isBlank()) continue
+                        appendPreview(previewBuilder, cleaned)
+                        if (headerLine == null && looksLikeHeaderLine(cleaned)) {
+                            headerLine = cleaned
+                        }
+                        lineBatch.add(cleaned)
+                    }
+                    if (lineBatch.size >= 250) {
+                        val chunkText = if (headerLine != null && lineBatch.first() != headerLine) {
+                            headerLine + "\n" + lineBatch.joinToString("\n")
+                        } else {
+                            lineBatch.joinToString("\n")
+                        }
+                        outRows.addAll(parseCustomersFromText(chunkText))
+                        lineBatch.clear()
+                    }
+                }
+                if (processed % 5 == 0 || processed == totalSpans) {
+                    val pct = (0.40f + 0.55f * (processed.toFloat() / totalSpans.toFloat())).coerceIn(0.40f, 0.95f)
+                    onProgress(pct, "Parsing PDF stream $processed / $totalSpans (${outRows.size} rows)...")
+                }
+            }
+
+            if (lineBatch.isNotEmpty()) {
+                val chunkText = if (headerLine != null && lineBatch.first() != headerLine) {
+                    headerLine + "\n" + lineBatch.joinToString("\n")
+                } else {
+                    lineBatch.joinToString("\n")
+                }
+                outRows.addAll(parseCustomersFromText(chunkText))
+            }
         }
 
-        val allLines = mutableListOf<String>()
-        for (content in streams) {
-            val extractedLines = extractLinesFromContentStream(content, cmap)
-            allLines.addAll(extractedLines)
+        return pageCount.coerceAtLeast(1)
+    }
+
+    private fun findMarkerOffset(
+        raf: RandomAccessFile,
+        startOffset: Long,
+        totalBytes: Long,
+        marker: ByteArray
+    ): Long {
+        val bufSize = 128 * 1024
+        val buf = ByteArray(bufSize)
+        var pos = startOffset
+        var overlap = ByteArray(0)
+        val maxSearchEnd = (startOffset + MAX_SINGLE_STREAM_BYTES + 4096L).coerceAtMost(totalBytes)
+        while (pos < maxSearchEnd) {
+            val toRead = minOf(bufSize.toLong(), maxSearchEnd - pos).toInt()
+            raf.seek(pos)
+            val read = raf.read(buf, 0, toRead)
+            if (read <= 0) break
+            val combined = if (overlap.isEmpty()) {
+                buf.copyOf(read)
+            } else {
+                ByteArray(overlap.size + read).also {
+                    System.arraycopy(overlap, 0, it, 0, overlap.size)
+                    System.arraycopy(buf, 0, it, overlap.size, read)
+                }
+            }
+            val found = indexOfBytes(combined, marker, 0)
+            if (found >= 0) {
+                return pos - overlap.size + found
+            }
+            val keep = minOf(marker.size, combined.size)
+            overlap = combined.copyOfRange(combined.size - keep, combined.size)
+            pos += read
         }
+        return -1L
+    }
 
-        // Fallback: if no BT..ET lines were extracted, look for readable ASCII lines inside raw streams
-        val finalText = allLines
-            .map { it.replace(Regex("""\s+"""), " ").trim() }
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
-
-        return finalText to pageCount
+    private fun indexOfBytes(haystack: ByteArray, target: ByteArray, startIndex: Int): Int {
+        val max = haystack.size - target.size
+        var i = startIndex
+        while (i <= max) {
+            var matched = true
+            for (j in target.indices) {
+                if (haystack[i + j] != target[j]) {
+                    matched = false
+                    break
+                }
+            }
+            if (matched) return i
+            i++
+        }
+        return -1
     }
 
     private fun indexOfAscii(haystack: ByteArray, needle: String, startIndex: Int): Int {

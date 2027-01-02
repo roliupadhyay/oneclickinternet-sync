@@ -9,10 +9,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -29,11 +32,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,13 +85,32 @@ fun UnifiedFilePreviewDialog(
     var loadedFile by remember(source) { mutableStateOf<LoadedPreviewFile?>(null) }
     var currentPageIndex by remember(source) { mutableIntStateOf(0) }
     var pdfPageBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
+    var isPageRendering by remember(source) { mutableStateOf(false) }
+    var showJumpPageDialog by remember(source) { mutableStateOf(false) }
+    var jumpPageInput by remember(source) { mutableStateOf("") }
     var isActionBusy by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember(source) { mutableStateOf(false) }
+
+    val pdfSession = remember(loadedFile?.file?.absolutePath, loadedFile?.contentKind) {
+        val current = loadedFile
+        if (current != null && current.contentKind == PreviewContentKind.PDF) {
+            LazyPdfRendererSession(current.file)
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(pdfSession) {
+        onDispose {
+            pdfSession?.close()
+            pdfPageBitmap = null
+        }
+    }
 
     var zoomScale by remember(source) { mutableFloatStateOf(1f) }
     var panOffset by remember(source) { mutableStateOf(Offset.Zero) }
     val transformState = rememberTransformableState { zoomChange, offsetChange, _ ->
-        val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
+        val nextScale = (zoomScale * zoomChange).coerceIn(1f, 5f)
         zoomScale = nextScale
         if (nextScale > 1f) {
             panOffset += offsetChange
@@ -136,14 +160,17 @@ fun UnifiedFilePreviewDialog(
         )
     }
 
-    LaunchedEffect(loadedFile, currentPageIndex) {
+    LaunchedEffect(pdfSession, loadedFile, currentPageIndex) {
         val current = loadedFile ?: return@LaunchedEffect
+        val session = pdfSession ?: return@LaunchedEffect
         if (current.contentKind == PreviewContentKind.PDF && current.pdfPageCount > 0) {
             val safeIndex = currentPageIndex.coerceIn(0, current.pdfPageCount - 1)
+            isPageRendering = true
             val bmp = withContext(Dispatchers.IO) {
-                renderPreviewPdfPage(current.file, safeIndex)
+                session.renderPage(safeIndex)
             }
             pdfPageBitmap = bmp
+            isPageRendering = false
         }
     }
 
@@ -351,7 +378,7 @@ fun UnifiedFilePreviewDialog(
                                     } else {
                                         current.bitmap
                                     }
-                                    if (displayBitmap != null) {
+                                    if (displayBitmap != null && !displayBitmap.isRecycled) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
@@ -363,6 +390,18 @@ fun UnifiedFilePreviewDialog(
                                                         Color.Black
                                                     }
                                                 )
+                                                .pointerInput(currentPageIndex) {
+                                                    detectTapGestures(
+                                                        onDoubleTap = {
+                                                            if (zoomScale > 1.2f) {
+                                                                zoomScale = 1f
+                                                                panOffset = Offset.Zero
+                                                            } else {
+                                                                zoomScale = 2.5f
+                                                            }
+                                                        }
+                                                    )
+                                                }
                                                 .transformable(state = transformState),
                                             contentAlignment = Alignment.Center
                                         ) {
@@ -379,6 +418,16 @@ fun UnifiedFilePreviewDialog(
                                                         translationY = panOffset.y
                                                     )
                                             )
+                                            if (isPageRendering && current.contentKind == PreviewContentKind.PDF) {
+                                                CircularProgressIndicator(
+                                                    color = Color(0xFF60A5FA),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(12.dp)
+                                                        .size(22.dp),
+                                                    strokeWidth = 2.5.dp
+                                                )
+                                            }
                                         }
                                     } else {
                                         CircularProgressIndicator(color = Color(0xFF60A5FA))
@@ -460,12 +509,26 @@ fun UnifiedFilePreviewDialog(
                                                     tint = if (currentPageIndex > 0) Color.White else Color.Gray
                                                 )
                                             }
-                                            Text(
-                                                text = "Page ${currentPageIndex + 1} / ${current.pdfPageCount}",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontSize = 12.sp
-                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = ViewerSurface,
+                                                border = BorderStroke(1.dp, ViewerBorder),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .clickable {
+                                                        jumpPageInput = "${currentPageIndex + 1}"
+                                                        showJumpPageDialog = true
+                                                    }
+                                                    .testTag("preview_page_counter_chip")
+                                            ) {
+                                                Text(
+                                                    text = "Page ${currentPageIndex + 1} / ${current.pdfPageCount}",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontSize = 12.sp,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                )
+                                            }
                                             IconButton(
                                                 enabled = currentPageIndex < current.pdfPageCount - 1,
                                                 onClick = {
@@ -681,6 +744,48 @@ fun UnifiedFilePreviewDialog(
             },
             dismissButton = {
                 TextButton(enabled = !isDeleting, onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showJumpPageDialog && loadedFile != null) {
+        val total = loadedFile!!.pdfPageCount.coerceAtLeast(1)
+        AlertDialog(
+            onDismissRequest = { showJumpPageDialog = false },
+            title = { Text("Jump to Page (1 - $total)", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = jumpPageInput,
+                    onValueChange = { raw -> jumpPageInput = raw.filter { it.isDigit() }.take(5) },
+                    label = { Text("Page Number") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("preview_jump_page_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = jumpPageInput.toIntOrNull()?.coerceIn(1, total) ?: (currentPageIndex + 1)
+                        currentPageIndex = target - 1
+                        zoomScale = 1f
+                        panOffset = Offset.Zero
+                        showJumpPageDialog = false
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Go")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showJumpPageDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }

@@ -22,8 +22,27 @@ sealed interface OtpApiResult {
 
 object Msg91OtpClient {
     const val WIDGET_ID = "366c69424836343433313337"
-    const val OPERATOR_OTP_IDENTIFIER = "919619267489"
-    const val OPERATOR_OTP_DISPLAY_PHONE = "+91 9619267489"
+    const val OPERATOR_OTP_IDENTIFIER = "917208749934"
+    const val OPERATOR_OTP_DISPLAY_PHONE = "+91 72087****4"
+    const val OPERATOR_OTP_EMAIL = "oneclickinternetbroadband@gmail.com"
+
+    fun maskPhoneForDisplay(rawPhone: String?): String {
+        val trimmed = rawPhone?.trim().orEmpty()
+        if (trimmed.isBlank()) return OPERATOR_OTP_DISPLAY_PHONE
+        if (trimmed.contains("*")) return trimmed
+        val digits = trimmed.filter { it.isDigit() }
+        val tenDigits = when {
+            digits.length >= 12 && digits.startsWith("91") -> digits.takeLast(10)
+            digits.length == 10 -> digits
+            else -> return trimmed
+        }
+        return "+91 ${tenDigits.take(5)}****${tenDigits.takeLast(1)}"
+    }
+
+    fun formatMultiChannelOtpMessage(rawPhone: String? = null): String {
+        val masked = maskPhoneForDisplay(rawPhone)
+        return "6-digit OTP sent to SMS ($masked), Email & WhatsApp — enter from any one"
+    }
 
     private const val SEND_OTP_URL = "https://control.msg91.com/api/v5/widget/sendOtp"
     private const val RETRY_OTP_URL = "https://control.msg91.com/api/v5/widget/retryOtp"

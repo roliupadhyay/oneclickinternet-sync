@@ -69,10 +69,16 @@ fun LoginScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successMessage by remember { mutableStateOf<String?>(null) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
+    var otpChallengeRequired by remember { mutableStateOf(false) }
+    var loginOtpInput by remember { mutableStateOf("") }
+    var loginOtpReqId by remember { mutableStateOf<String?>(null) }
+    var loginOtpBanner by remember { mutableStateOf<String?>(null) }
+    var activeSessionBanner by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(sessionNotice) {
         if (!sessionNotice.isNullOrBlank()) {
-            errorMessage = sessionNotice
+            activeSessionBanner = sessionNotice
+            errorMessage = null
         }
     }
 
@@ -92,18 +98,32 @@ fun LoginScreen(
             failedAttemptKey++
             return
         }
+        if (otpChallengeRequired && loginOtpInput.filter { it.isDigit() }.length != 6) {
+            errorMessage = "Please enter the 6-digit OTP from SMS, Email, or WhatsApp."
+            authState = LockAuthState.FAILED
+            failedAttemptKey++
+            return
+        }
 
         isLoading = true
         authState = LockAuthState.VERIFYING
-        secondsLeft = 10
+        secondsLeft = if (otpChallengeRequired) 3 else 10
+        activeSessionBanner = null
         errorMessage = null
         successMessage = null
 
         scope.launch {
             val normalizedUsername = username.trim().lowercase()
+            val submittedOtp = if (otpChallengeRequired) loginOtpInput.filter { it.isDigit() } else null
+            val submittedReqId = if (otpChallengeRequired) loginOtpReqId else null
             val credentialCheck = async {
                 try {
-                    repository.loginOperator(normalizedUsername, password)
+                    repository.loginOperator(
+                        username = normalizedUsername,
+                        password = password,
+                        otp = submittedOtp,
+                        reqId = submittedReqId
+                    )
                 } catch (e: Exception) {
                     OneClickRepository.OperatorLoginResult.Error(
                         e.localizedMessage?.takeIf { it.isNotBlank() }
@@ -112,8 +132,9 @@ fun LoginScreen(
                 }
             }
 
-            // Smooth 10-second security verification countdown (10s down to 1s)
-            for (sec in 10 downTo 1) {
+            // Smooth security verification countdown
+            val totalSeconds = if (otpChallengeRequired) 3 else 10
+            for (sec in totalSeconds downTo 1) {
                 secondsLeft = sec
                 delay(1000L)
             }
@@ -123,6 +144,10 @@ fun LoginScreen(
 
             when (loginResult) {
                 is OneClickRepository.OperatorLoginResult.Success -> {
+                    otpChallengeRequired = false
+                    loginOtpInput = ""
+                    loginOtpReqId = null
+                    loginOtpBanner = null
                     OperatorSessionManager.registerNewLoginSession(
                         context = context,
                         operatorId = loginResult.operatorId,
@@ -133,6 +158,14 @@ fun LoginScreen(
                     successMessage = "Security verified! Opening dashboard..."
                     delay(900L)
                     onLoginSuccess()
+                }
+                is OneClickRepository.OperatorLoginResult.OtpRequired -> {
+                    otpChallengeRequired = true
+                    loginOtpReqId = loginResult.reqId
+                    loginOtpBanner = loginResult.message
+                    authState = LockAuthState.IDLE
+                    successMessage = null
+                    errorMessage = null
                 }
                 is OneClickRepository.OperatorLoginResult.Error -> {
                     authState = LockAuthState.FAILED
@@ -345,6 +378,69 @@ fun LoginScreen(
                             }
                         }
 
+                    if (activeSessionBanner != null) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = Color(0xFFFEF3C7),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("signed_in_elsewhere_banner")
+                        ) {
+                            Text(
+                                text = activeSessionBanner!!,
+                                color = Color(0xFF92400E),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    if (otpChallengeRequired) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (!loginOtpBanner.isNullOrBlank()) {
+                            Surface(
+                                color = Color(0xFFE0F2FE),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("login_otp_channel_banner")
+                            ) {
+                                Text(
+                                    text = loginOtpBanner!!,
+                                    color = Color(0xFF075985),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                        }
+                        OutlinedTextField(
+                            value = loginOtpInput,
+                            onValueChange = { raw ->
+                                loginOtpInput = raw.filter { it.isDigit() }.take(6)
+                                errorMessage = null
+                            },
+                            enabled = !isLoading && authState != LockAuthState.SUCCESS,
+                            label = { Text("6-Digit OTP") },
+                            placeholder = { Text("Enter OTP from SMS, Email, or WhatsApp") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(onDone = { submitLogin() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("login_otp_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+
                     if (successMessage != null) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Surface(
@@ -375,13 +471,13 @@ fun LoginScreen(
                     if (errorMessage != null) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Surface(
-                            color = Color(0xFFDC2626).copy(alpha = 0.14f),
+                            color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = errorMessage!!,
-                                color = Color(0xFFFCA5A5),
+                                color = MaterialTheme.colorScheme.onErrorContainer,
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)

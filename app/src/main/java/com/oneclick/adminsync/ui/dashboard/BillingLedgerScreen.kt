@@ -29,6 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.data.model.BillingLedgerItem
+import com.oneclick.adminsync.data.model.DailyCollectionCalculator
+import com.oneclick.adminsync.data.model.DailyCollectionEntry
 import com.oneclick.adminsync.data.model.TransactionItem
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
@@ -38,27 +40,48 @@ import java.util.Locale
 @Composable
 fun BillingLedgerScreen(
     ledgerItems: List<BillingLedgerItem>,
+    extraBillTransactions: List<TransactionItem> = emptyList(),
     customerEntries: List<UnifiedCustomerEntry>,
     isSaving: Boolean,
     onSaveNewLedger: (BillingLedgerItem) -> Unit,
     onAddInstallment: (ledgerId: String, amount: Double, mode: String, utr: String) -> Unit,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
     BackHandler { onBack() }
 
-    var selectedTab by remember { mutableStateOf(0) } // 0: All, 1: Paid, 2: Pending/Partial
+    var selectedTab by remember { mutableIntStateOf(0) } // 0: Day Receipts, 1: All, 2: Paid, 3: Pending
+    var selectedDateKey by remember { mutableStateOf(DailyCollectionCalculator.todayIstDateKey()) }
     var searchQuery by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
 
     var viewingInvoiceLedger by remember { mutableStateOf<BillingLedgerItem?>(null) }
     var payingLedgerItem by remember { mutableStateOf<BillingLedgerItem?>(null) }
 
-    val filteredItems = remember(ledgerItems, selectedTab, searchQuery) {
-        ledgerItems.filter { item ->
+    val mergedItems = remember(ledgerItems, extraBillTransactions) {
+        DailyCollectionCalculator.mergeLedgerAndTransactions(ledgerItems, extraBillTransactions)
+    }
+
+    val dailySummary = remember(mergedItems, selectedDateKey) {
+        DailyCollectionCalculator.computeDailySummary(mergedItems, selectedDateKey)
+    }
+
+    val filteredDayEntries = remember(dailySummary, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isBlank()) dailySummary.entries
+        else dailySummary.entries.filter { entry ->
+            entry.customerName.lowercase(Locale.ROOT).contains(q) ||
+                entry.mobile.contains(q) ||
+                entry.invoiceNo.lowercase(Locale.ROOT).contains(q) ||
+                entry.userId.lowercase(Locale.ROOT).contains(q) ||
+                entry.paymentMode.lowercase(Locale.ROOT).contains(q)
+        }
+    }
+
+    val filteredItems = remember(mergedItems, selectedTab, searchQuery) {
+        mergedItems.filter { item ->
             val matchesTab = when (selectedTab) {
-                1 -> item.isPaid
-                2 -> !item.isPaid
+                2 -> item.isPaid && item.pendingBalance <= 0.0
+                3 -> item.pendingBalance > 0.0 || !item.isPaid
                 else -> true
             }
             val query = searchQuery.trim().lowercase(Locale.ROOT)
@@ -71,16 +94,17 @@ fun BillingLedgerScreen(
         }
     }
 
-    val totalCollected = remember(ledgerItems) { ledgerItems.sumOf { it.paidAmount } }
-    val totalPending = remember(ledgerItems) { ledgerItems.sumOf { it.pendingBalance } }
-
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("💰 Cash Collection & Pending Ledger", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                        Text("Backed by billing_ledger & counters/invoice_seq", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Daily Cash & UPI Register", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(
+                            text = "Hisab-Kitab • billing_ledger + extra_bills (IST)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
                 navigationIcon = {
@@ -100,86 +124,110 @@ fun BillingLedgerScreen(
             }
         }
     ) { padding ->
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
+                .padding(padding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Summary Cards
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF047857).copy(alpha = 0.08f),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Total Collected", style = MaterialTheme.typography.labelSmall, color = Color(0xFF065F46), fontWeight = FontWeight.Bold)
-                        Text("₹${formatAmt(totalCollected)}", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color(0xFF047857))
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFFD97706).copy(alpha = 0.08f),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Total Pending Due", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB45309), fontWeight = FontWeight.Bold)
-                        Text("₹${formatAmt(totalPending)}", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color(0xFFD97706))
-                    }
-                }
-            }
-
-            // Search Bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = { Text("Search by Name, Mobile, Invoice No, User ID") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("ledger_search_bar")
-            )
-
-            // Filter Tabs
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    text = { Text("All (${ledgerItems.size})", fontSize = 12.sp) }
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    text = { Text("Paid (${ledgerItems.count { it.isPaid }})", fontSize = 12.sp) }
-                )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    text = { Text("Pending (${ledgerItems.count { !it.isPaid }})", fontSize = 12.sp) }
+            item(key = "hisab_kitab_summary") {
+                DailyHisabKitabCard(
+                    summary = dailySummary,
+                    selectedDateKey = selectedDateKey,
+                    onDateSelected = { selectedDateKey = it }
                 )
             }
 
-            // Ledger List
-            if (filteredItems.isEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text("No billing records found.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item(key = "ledger_search") {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    label = { Text("Search Name, Mobile, Invoice No, User ID") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("ledger_search_bar")
+                )
+            }
+
+            item(key = "ledger_tabs") {
+                PrimaryScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 0.dp) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Day (${dailySummary.entries.size})", fontSize = 12.sp, maxLines = 1) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("All (${mergedItems.size})", fontSize = 12.sp, maxLines = 1) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                    Tab(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        text = { Text("Paid (${mergedItems.count { it.isPaid && it.pendingBalance <= 0.0 }})", fontSize = 12.sp, maxLines = 1) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                    Tab(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        text = { Text("Pending (${mergedItems.count { it.pendingBalance > 0.0 || !it.isPaid }})", fontSize = 12.sp, maxLines = 1) },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                    )
+                }
+            }
+
+            if (selectedTab == 0) {
+                if (filteredDayEntries.isEmpty()) {
+                    item(key = "day_empty") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "No Cash or UPI receipts on ${dailySummary.displayDateIst}.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(filteredDayEntries, key = { it.key }) { entry ->
+                        DayCollectionReceiptCard(entry = entry)
                     }
                 }
             } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(filteredItems, key = { it.id }) { item ->
+                if (filteredItems.isEmpty()) {
+                    item(key = "all_empty") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("No billing records found.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                } else {
+                    items(filteredItems, key = { "${it.sourceCollection}_${it.id}" }) { item ->
                         LedgerCardItem(
                             item = item,
                             onViewPdf = { viewingInvoiceLedger = item },
@@ -187,6 +235,10 @@ fun BillingLedgerScreen(
                         )
                     }
                 }
+            }
+
+            item(key = "ledger_bottom_spacer") {
+                Spacer(modifier = Modifier.height(72.dp))
             }
         }
     }
@@ -246,6 +298,82 @@ fun BillingLedgerScreen(
                 payingLedgerItem = null
             }
         )
+    }
+}
+
+@Composable
+private fun DayCollectionReceiptCard(entry: DailyCollectionEntry) {
+    val modeColor = if (entry.isCash) Color(0xFF047857) else Color(0xFF1D4ED8)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, modeColor.copy(alpha = 0.28f)),
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = entry.customerName,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = buildString {
+                        append(entry.invoiceNo)
+                        if (entry.timeLabelIst.isNotBlank()) append(" • ${entry.timeLabelIst}")
+                        if (entry.utrId.isNotBlank()) append(" • Ref ${entry.utrId}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (entry.pendingBalance > 0.0) {
+                    Text(
+                        text = "Balance Due: ${DailyCollectionCalculator.formatInr(entry.pendingBalance)}${if (entry.promiseDate.isNotBlank()) " • Promise: ${entry.promiseDate}" else ""}",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFB45309)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = DailyCollectionCalculator.formatInr(entry.amountCollected),
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 15.sp,
+                    color = modeColor
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = modeColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = entry.paymentMode.uppercase(Locale.ROOT),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = modeColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

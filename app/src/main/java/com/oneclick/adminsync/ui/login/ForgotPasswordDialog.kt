@@ -82,6 +82,7 @@ fun ResetOperatorPasswordScreen(
     }
     var activeReqId by remember { mutableStateOf<String?>(null) }
     var maskedPhoneLabel by remember { mutableStateOf(Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE) }
+    var registeredEmailLabel by remember { mutableStateOf(Msg91OtpClient.OPERATOR_OTP_EMAIL) }
     var otpInput by remember { mutableStateOf("") }
     var resendSecondsLeft by remember { mutableIntStateOf(0) }
 
@@ -112,10 +113,11 @@ fun ResetOperatorPasswordScreen(
             when (result) {
                 is OneClickRepository.OperatorOtpResult.Success -> {
                     activeReqId = result.reqId ?: activeReqId
-                    result.maskedPhone?.takeIf { it.isNotBlank() }?.let { maskedPhoneLabel = it }
+                    maskedPhoneLabel = Msg91OtpClient.maskPhoneForDisplay(result.maskedPhone)
+                    registeredEmailLabel = result.email.ifBlank { Msg91OtpClient.OPERATOR_OTP_EMAIL }
                     if (!isResend) otpInput = ""
                     resendSecondsLeft = 30
-                    infoMessage = result.message
+                    infoMessage = Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhoneLabel)
                     step = ForgotPasswordStep.RESET_PASSWORD
                 }
                 is OneClickRepository.OperatorOtpResult.Error -> {
@@ -259,8 +261,8 @@ fun ResetOperatorPasswordScreen(
 
                 Text(
                     text = when (step) {
-                        ForgotPasswordStep.SEND_OTP -> "Account: $operatorUsername • Verified by OneClick Server"
-                        ForgotPasswordStep.RESET_PASSWORD -> "Enter the 6-digit OTP sent to $maskedPhoneLabel"
+                        ForgotPasswordStep.SEND_OTP -> "Account: $operatorUsername • Multi-Channel OTP"
+                        ForgotPasswordStep.RESET_PASSWORD -> Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhoneLabel)
                         ForgotPasswordStep.SUCCESS -> "Synced securely with OneClick Server"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -371,7 +373,7 @@ fun ResetOperatorPasswordScreen(
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "Registered Operator Mobile (Locked)",
+                                                text = "SMS, Email & WhatsApp (Dynamic)",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -381,10 +383,15 @@ fun ResetOperatorPasswordScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
+                                            Text(
+                                                text = registeredEmailLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
                                         Icon(
                                             imageVector = Icons.Default.Lock,
-                                            contentDescription = "Locked number",
+                                            contentDescription = "Locked contact",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -394,7 +401,7 @@ fun ResetOperatorPasswordScreen(
                                 Spacer(modifier = Modifier.height(12.dp))
 
                                 Text(
-                                    text = "A 6-digit verification OTP will be dispatched securely by the OneClick server to the registered operator mobile.",
+                                    text = "A 6-digit OTP will be sent to your registered SMS ($maskedPhoneLabel), Email & WhatsApp — enter from any one.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -454,9 +461,10 @@ fun ResetOperatorPasswordScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Sent to $maskedPhoneLabel",
+                                        text = "SMS: $maskedPhoneLabel • $registeredEmailLabel",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
                                     )
                                     TextButton(
                                         onClick = { sendOtpNow(isResend = true) },

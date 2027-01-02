@@ -59,7 +59,8 @@ fun LazyListScope.splitterBoxesItems(
     onDeleteBox: (SplitterBox, List<UnifiedCustomerEntry>) -> Unit,
     onAssignCustomerToBox: (SplitterBox) -> Unit,
     onEditCustomerPort: (UnifiedCustomerEntry) -> Unit,
-    onOpenCustomerProfile: (UnifiedCustomerEntry) -> Unit
+    onOpenCustomerProfile: (UnifiedCustomerEntry) -> Unit,
+    onOpenFiberMap: () -> Unit = {}
 ) {
     // Pre-compute linked customers per box once for consistent stats & cards
     val linkedByBoxId: Map<String, List<UnifiedCustomerEntry>> = boxes.associate { box ->
@@ -189,6 +190,21 @@ fun LazyListScope.splitterBoxesItems(
                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Add Splitter / FAT Box", fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenFiberMap,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, FatBlue.copy(alpha = 0.55f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = FatBlue),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("splitter_open_osm_map_button")
+                ) {
+                    Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Offline DP Box & ONU Map", fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
         }

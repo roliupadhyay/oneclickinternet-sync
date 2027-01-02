@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.oneclick.adminsync.data.model.UnifiedCustomerEntry
 import com.oneclick.adminsync.data.repository.OneClickRepository
+import com.oneclick.adminsync.ui.components.OnuBarcodeScannerDialog
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -233,6 +234,7 @@ fun OntProvisioningDialog(
     var isSaving by remember { mutableStateOf(false) }
     var isPushing by remember { mutableStateOf(false) }
     var showConfigureConfirm by remember { mutableStateOf(false) }
+    var showBarcodeScanner by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var latestCommand by remember(resolvedUserId) {
         mutableStateOf<OneClickRepository.RouterCommandStatus?>(null)
@@ -356,6 +358,19 @@ fun OntProvisioningDialog(
                     label = { Text("ONT Serial Number (ontSerial)") },
                     placeholder = { Text("e.g. ZTEG1234ABCD") },
                     leadingIcon = { Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        IconButton(
+                            enabled = !isBusy,
+                            onClick = { showBarcodeScanner = true },
+                            modifier = Modifier.testTag("ont_scan_serial_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan ONU Serial or MAC barcode",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
                     singleLine = true,
                     enabled = !isBusy,
                     modifier = Modifier
@@ -615,6 +630,18 @@ fun OntProvisioningDialog(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (showBarcodeScanner) {
+        OnuBarcodeScannerDialog(
+            title = "Scan ONU Serial / MAC",
+            onResult = { scanned ->
+                ontSerial = scanned
+                showBarcodeScanner = false
+                statusMessage = true to "Scanned ONU Serial/MAC: $scanned"
+            },
+            onDismiss = { showBarcodeScanner = false }
         )
     }
 }

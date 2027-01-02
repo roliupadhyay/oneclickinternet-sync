@@ -212,18 +212,13 @@ class MainActivity : ComponentActivity() {
           }
           var sessionRevokedNotice by remember { mutableStateOf<String?>(null) }
 
-          // Real-time Single-Device Session & Server Revocation listeners
+          // Real-time Single-Device Session Takeover & Server Revocation listeners
           DisposableEffect(isLoggedIn) {
             val sessionReg = if (isLoggedIn) {
               OperatorSessionManager.observeSingleDeviceSession(context) {
                 runOnUiThread {
-                  sessionRevokedNotice = "Signed out because your account was logged in on another device."
+                  sessionRevokedNotice = OperatorSessionManager.SIGNED_IN_ELSEWHERE_MESSAGE
                   isLoggedIn = false
-                  Toast.makeText(
-                    context,
-                    "Signed out: Account opened on another device.",
-                    Toast.LENGTH_LONG
-                  ).show()
                 }
               }
             } else {
@@ -232,13 +227,8 @@ class MainActivity : ComponentActivity() {
             val revocationReg = if (isLoggedIn) {
               OperatorSessionManager.observeOperatorSessionRevocations(context) { reason ->
                 runOnUiThread {
-                  sessionRevokedNotice = reason
+                  sessionRevokedNotice = reason.ifBlank { OperatorSessionManager.SIGNED_IN_ELSEWHERE_MESSAGE }
                   isLoggedIn = false
-                  Toast.makeText(
-                    context,
-                    reason,
-                    Toast.LENGTH_LONG
-                  ).show()
                 }
               }
             } else {

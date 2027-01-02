@@ -210,6 +210,9 @@ fun DashboardScreen(
     var outageAlertsSnapshot by remember { mutableStateOf<OltOutageAlertsSnapshot?>(null) }
     var splitterBoxes by remember { mutableStateOf<List<SplitterBox>>(emptyList()) }
     var billingLedgerItems by remember { mutableStateOf<List<com.oneclick.adminsync.data.model.BillingLedgerItem>>(emptyList()) }
+    var hisabSelectedDateKey by remember {
+        mutableStateOf(com.oneclick.adminsync.data.model.DailyCollectionCalculator.todayIstDateKey())
+    }
     var areaOutages by remember { mutableStateOf<List<AreaOutageItem>>(emptyList()) }
     var isLoadingSplitterBoxes by remember { mutableStateOf(false) }
     var splitterSearchQuery by remember { mutableStateOf("") }
@@ -245,6 +248,7 @@ fun DashboardScreen(
     var isTogglingPon by remember { mutableStateOf(false) }
     var genieAcsSnapshot by remember { mutableStateOf<GenieAcsDevicesSnapshot?>(null) }
     var isLoadingGenieAcs by remember { mutableStateOf(false) }
+    var showDpBoxFiberMap by remember { mutableStateOf(false) }
     var genieAcsError by remember { mutableStateOf<String?>(null) }
     var genieAcsSearchQuery by remember { mutableStateOf("") }
     var genieAcsSelectedFilter by remember { mutableStateOf("All") }
@@ -955,7 +959,9 @@ fun DashboardScreen(
 
     LaunchedEffect(Unit) {
         repository.observeBillingLedger().collectLatest { list ->
-            billingLedgerItems = list.filterNot { it.deletedByAdmin || AlertStateStore.isDeleted(context, "billing_ledger", it.id) }
+            billingLedgerItems = list.filterNot {
+                it.deletedByAdmin || AlertStateStore.isDeleted(context, it.sourceCollection, it.id)
+            }
         }
     }
 
@@ -963,6 +969,13 @@ fun DashboardScreen(
         repository.observeAreaOutages().collectLatest { list ->
             areaOutages = list.filterNot { AlertStateStore.isDeleted(context, "area_outages", it.id) }
         }
+    }
+
+    val extraBillsDailySummary = remember(billingLedgerItems, extraBills, hisabSelectedDateKey) {
+        val merged = com.oneclick.adminsync.data.model.DailyCollectionCalculator
+            .mergeLedgerAndTransactions(billingLedgerItems, extraBills)
+        com.oneclick.adminsync.data.model.DailyCollectionCalculator
+            .computeDailySummary(merged, hisabSelectedDateKey)
     }
 
     val registeredBillHistory = remember(extraBills, transactions, customerEntries) {
@@ -1720,6 +1733,7 @@ fun DashboardScreen(
     if (activeSection == "billing_ledger") {
         BillingLedgerScreen(
             ledgerItems = billingLedgerItems,
+            extraBillTransactions = extraBills,
             customerEntries = customerEntries,
             isSaving = isSavingExtraBill,
             onSaveNewLedger = { newItem ->
@@ -3882,6 +3896,9 @@ fun DashboardScreen(
                     },
                     onOpenCustomerProfile = { cust ->
                         selectedCustomerProfile = cust
+                    },
+                    onOpenFiberMap = {
+                        showDpBoxFiberMap = true
                     }
                 )
             } else {
@@ -4015,7 +4032,10 @@ fun DashboardScreen(
                         title = "Delete Generated Bill?",
                         subtitle = "${bill.customerName} • ₹${bill.amount.toInt()} (${bill.displayInvoiceNo})"
                     )
-                }
+                },
+                dailySummary = extraBillsDailySummary,
+                selectedDateKey = hisabSelectedDateKey,
+                onDateSelected = { hisabSelectedDateKey = it }
             )
 
             // Section Header
@@ -4473,6 +4493,32 @@ fun DashboardScreen(
             repository = repository,
             onDismiss = { ontProvisioningTarget = null }
         )
+    }
+
+    if (showDpBoxFiberMap) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { showDpBoxFiberMap = false },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
+        ) {
+            DpBoxFiberMapScreen(
+                boxes = splitterBoxes,
+                allCustomers = customerEntries,
+                allOnus = oltOnuResponse?.data.orEmpty(),
+                onBack = { showDpBoxFiberMap = false },
+                onHome = {
+                    showDpBoxFiberMap = false
+                    activeSection = "home"
+                },
+                onOpenBoxList = { boxId ->
+                    showDpBoxFiberMap = false
+                    expandedSplitterBoxIds = expandedSplitterBoxIds + boxId
+                    activeSection = "splitter_boxes"
+                }
+            )
+        }
     }
 
     if (deleteLeadTarget != null) {

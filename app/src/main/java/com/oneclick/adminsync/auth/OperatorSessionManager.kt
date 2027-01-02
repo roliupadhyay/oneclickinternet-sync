@@ -49,9 +49,11 @@ object OperatorSessionManager {
     private const val OPERATOR_AUTH_DOC = "operator_auth"
     private const val REVOCATIONS_COLLECTION = "operator_session_revocations"
     private const val KEY_LOGIN_TIMESTAMP_MS = "login_timestamp_ms"
+    const val FIRESTORE_ACTIVE_SESSION_FIELD = "activeSessionId"
     const val FIRESTORE_SESSION_FIELD = "activeAdminAppSessionId"
     private const val FIRESTORE_SESSION_UPDATED_AT = "activeAdminSessionUpdatedAt"
     private const val FIRESTORE_SESSION_UPDATED_AT_MS = "activeAdminSessionUpdatedAtMs"
+    const val SIGNED_IN_ELSEWHERE_MESSAGE = "Signed in on another device"
 
     fun generateSessionId(): String = UUID.randomUUID().toString()
 
@@ -64,6 +66,8 @@ object OperatorSessionManager {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         return prefs.getString(KEY_OPERATOR_ID, "oneclicknet").orEmpty().trim().ifBlank { "oneclicknet" }
     }
+
+    fun getActiveSessionId(context: Context): String? = getLocalSessionId(context)
 
     fun getLocalSessionId(context: Context): String? {
         val appCtx = context.applicationContext
@@ -169,6 +173,7 @@ object OperatorSessionManager {
         withTimeoutOrNull(5000L) {
             try {
                 val payload = mapOf(
+                    FIRESTORE_ACTIVE_SESSION_FIELD to sessionId,
                     FIRESTORE_SESSION_FIELD to sessionId,
                     FIRESTORE_SESSION_UPDATED_AT to FieldValue.serverTimestamp(),
                     FIRESTORE_SESSION_UPDATED_AT_MS to System.currentTimeMillis()
@@ -200,10 +205,12 @@ object OperatorSessionManager {
                     .collection(CONFIG_COLLECTION)
                     .document(OPERATOR_AUTH_DOC)
                 val snap = docRef.get().await()
-                val remoteId = snap.getString(FIRESTORE_SESSION_FIELD)?.trim().orEmpty()
+                val remoteId = snap.getString(FIRESTORE_ACTIVE_SESSION_FIELD)?.trim()?.takeIf { it.isNotBlank() }
+                    ?: snap.getString(FIRESTORE_SESSION_FIELD)?.trim().orEmpty()
                 if (remoteId == localId) {
                     docRef.set(
                         mapOf(
+                            FIRESTORE_ACTIVE_SESSION_FIELD to "",
                             FIRESTORE_SESSION_FIELD to "",
                             FIRESTORE_SESSION_UPDATED_AT to FieldValue.serverTimestamp(),
                             FIRESTORE_SESSION_UPDATED_AT_MS to System.currentTimeMillis()
@@ -237,7 +244,8 @@ object OperatorSessionManager {
             if (snap.metadata.hasPendingWrites()) return@addSnapshotListener
             if (!isLoggedIn(appCtx)) return@addSnapshotListener
 
-            val remoteSessionId = snap.getString(FIRESTORE_SESSION_FIELD)?.trim().orEmpty()
+            val remoteSessionId = snap.getString(FIRESTORE_ACTIVE_SESSION_FIELD)?.trim()?.takeIf { it.isNotBlank() }
+                ?: snap.getString(FIRESTORE_SESSION_FIELD)?.trim().orEmpty()
             val localSessionId = getLocalSessionId(appCtx)?.trim().orEmpty()
 
             if (localSessionId.isBlank()) {
@@ -249,6 +257,7 @@ object OperatorSessionManager {
                     saveLocalSession(appCtx, operatorId, newId)
                     docRef.set(
                         mapOf(
+                            FIRESTORE_ACTIVE_SESSION_FIELD to newId,
                             FIRESTORE_SESSION_FIELD to newId,
                             FIRESTORE_SESSION_UPDATED_AT to FieldValue.serverTimestamp(),
                             FIRESTORE_SESSION_UPDATED_AT_MS to System.currentTimeMillis()
@@ -293,8 +302,13 @@ object OperatorSessionManager {
             val revokedAtMs = (snap.get("revokedAtMs") as? Number)?.toLong() ?: 0L
             val loginAtMs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getLong(KEY_LOGIN_TIMESTAMP_MS, 0L)
-            val reason = snap.getString("reason")?.trim()?.takeIf { it.isNotBlank() }
-                ?: "Your session was revoked by the administrator."
+            val rawReason = snap.getString("reason")?.trim().orEmpty()
+            val reason = when {
+                rawReason.isBlank() ||
+                    rawReason.contains("another device", ignoreCase = true) ||
+                    rawReason.contains("new login", ignoreCase = true) -> SIGNED_IN_ELSEWHERE_MESSAGE
+                else -> rawReason
+            }
 
             val isRevokedAfterLogin = (revokedAtMs > 0L && (loginAtMs == 0L || revokedAtMs >= loginAtMs))
             if (revoked || isRevokedAfterLogin) {

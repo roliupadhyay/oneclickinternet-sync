@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/img_oneclick_letterhead_logo,@drawable/img_stamp_paid,@drawable/img_stamp_balance_due" />

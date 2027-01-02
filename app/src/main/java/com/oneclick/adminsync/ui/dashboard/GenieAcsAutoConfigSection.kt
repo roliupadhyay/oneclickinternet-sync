@@ -953,6 +953,7 @@ fun ConfigurePppoeGenieDialog(
                 ?: initialCustomer?.ontSerial.orEmpty()
         )
     }
+    var showBarcodeScanner by remember { mutableStateOf(false) }
     var pppoeUsername by remember(initialDevice?.uniqueKey, initialCustomer?.id) {
         mutableStateOf(
             initialCustomer?.pppoeUsername?.ifBlank { initialDevice?.pppoeUsername.orEmpty() }
@@ -1112,12 +1113,36 @@ fun ConfigurePppoeGenieDialog(
                     onValueChange = { ontSerial = it },
                     label = { Text("ONT Serial Number") },
                     placeholder = { Text("e.g. SYRO12345678") },
+                    trailingIcon = {
+                        IconButton(
+                            enabled = !isSaving,
+                            onClick = { showBarcodeScanner = true },
+                            modifier = Modifier.testTag("genieacs_scan_serial_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = "Scan ONU Serial or MAC",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("genieacs_serial_input")
                 )
+
+                if (showBarcodeScanner) {
+                    com.oneclick.adminsync.ui.components.OnuBarcodeScannerDialog(
+                        title = "Scan ONU Serial / MAC",
+                        onResult = { scanned ->
+                            ontSerial = scanned
+                            showBarcodeScanner = false
+                        },
+                        onDismiss = { showBarcodeScanner = false }
+                    )
+                }
 
                 // Matched OLT ONU pill (olt, onuId, mac passed automatically into router_commands)
                 if (matchedOnu != null) {

@@ -28,6 +28,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.oneclick.adminsync.R
 import com.oneclick.adminsync.data.model.OltOnuItem
 import com.oneclick.adminsync.data.repository.OneClickRepository
 import com.oneclick.adminsync.pdf.ParsedCustomerRow
@@ -51,6 +53,8 @@ fun SmartPdfCustomerLoaderScreen(
     val scope = rememberCoroutineScope()
 
     var isParsing by remember { mutableStateOf(false) }
+    var parseProgress by remember { mutableFloatStateOf(0f) }
+    var parseStage by remember { mutableStateOf("") }
     var isSaving by remember { mutableStateOf(false) }
     var saveProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
@@ -77,18 +81,29 @@ fun SmartPdfCustomerLoaderScreen(
     }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         isParsing = true
+        parseProgress = 0.04f
+        parseStage = "Initializing streaming parser..."
         errorText = null
         warningText = null
         successSummary = null
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                runCatching { PdfCustomerListParser.extractAndParse(context, uri) }
+                runCatching {
+                    PdfCustomerListParser.extractAndParseStreaming(context, uri) { frac, stage ->
+                        scope.launch(Dispatchers.Main) {
+                            parseProgress = frac
+                            parseStage = stage
+                        }
+                    }
+                }
             }
             isParsing = false
+            parseProgress = 0f
+            parseStage = ""
             result.fold(
                 onSuccess = { extracted ->
                     loadedFileName = extracted.fileName
@@ -98,7 +113,7 @@ fun SmartPdfCustomerLoaderScreen(
                     warningText = extracted.warning
                 },
                 onFailure = { err ->
-                    errorText = err.message ?: "Failed to read PDF file."
+                    errorText = err.message ?: "Failed to read selected PDF/CSV/Excel file."
                 }
             )
         }
@@ -170,14 +185,14 @@ fun SmartPdfCustomerLoaderScreen(
                 title = {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
-                            text = "Import from PDF",
-                            fontSize = 15.5.sp,
+                            text = "Streaming PDF / CSV / XLSX Importer",
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "8-Col Subscriber PDF • Auto-Link OLT ONUs",
+                            text = "50 MB+ Safe • 200-Row Batch Sync • Auto-Link ONUs",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -211,11 +226,18 @@ fun SmartPdfCustomerLoaderScreen(
                     ) {
                         val prog = saveProgress
                         if (isSaving && prog != null && prog.second > 0) {
+                            val pct = ((prog.first.toFloat() / prog.second.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                            Text(
+                                text = "Committing 200-row batches: ${prog.first} / ${prog.second} ($pct%)",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                             LinearProgressIndicator(
                                 progress = { (prog.first.toFloat() / prog.second.toFloat()).coerceIn(0f, 1f) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(4.dp)
+                                    .height(6.dp)
                             )
                         }
                         Button(
@@ -310,30 +332,51 @@ fun SmartPdfCustomerLoaderScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(44.dp)
+                                color = Color.White,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.size(width = 72.dp, height = 44.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.PictureAsPdf,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
+                                AsyncImage(
+                                    model = R.drawable.img_oneclick_letterhead_logo,
+                                    contentDescription = "OneClick Internet Broadband Services",
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "📄 8-Column Subscriber PDF Importer",
+                                    text = "Streaming PDF / CSV / XLSX Importer",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Text(
-                                    text = "Parses Name, User ID, Mobile, Email, Address, Plan, Expiry & Activation • Saves to Firestore & auto-links ONUs from olt_onus_v2",
+                                    text = "Handles 50 MB+ PDFs & 5,000+ rows smoothly on background IO with 200-row batched Firestore sync & ONU auto-link.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     lineHeight = 16.sp
+                                )
+                            }
+                        }
+
+                        if (isParsing) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                LinearProgressIndicator(
+                                    progress = { parseProgress.coerceIn(0.05f, 1f) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .testTag("smart_pdf_parse_progress")
+                                )
+                                Text(
+                                    text = "${(parseProgress * 100).toInt().coerceIn(1, 100)}% • ${parseStage.ifBlank { "Streaming file..." }}",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -345,7 +388,16 @@ fun SmartPdfCustomerLoaderScreen(
                             Button(
                                 enabled = !isParsing && !isSaving,
                                 onClick = {
-                                    pdfPickerLauncher.launch("application/pdf")
+                                    pdfPickerLauncher.launch(
+                                        arrayOf(
+                                            "application/pdf",
+                                            "text/csv",
+                                            "text/comma-separated-values",
+                                            "text/plain",
+                                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            "application/vnd.ms-excel"
+                                        )
+                                    )
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
@@ -360,12 +412,12 @@ fun SmartPdfCustomerLoaderScreen(
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Parsing PDF...")
+                                    Text("Streaming...")
                                 } else {
                                     Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (loadedFileName.isBlank()) "Pick .PDF File" else "Pick Another .PDF",
+                                        text = if (loadedFileName.isBlank()) "Pick PDF / CSV / XLSX" else "Pick Another File",
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis

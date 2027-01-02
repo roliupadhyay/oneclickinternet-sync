@@ -402,24 +402,64 @@ private fun inspectLocalFileForPreview(
     )
 }
 
-fun renderPreviewPdfPage(pdfFile: File, pageIndex: Int): Bitmap? {
-    return try {
-        ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-            PdfRenderer(pfd).use { renderer ->
-                if (pageIndex !in 0 until renderer.pageCount) return null
-                renderer.openPage(pageIndex).use { page ->
-                    val targetWidth = 1440
-                    val scale = targetWidth.toFloat() / page.width.coerceAtLeast(1)
-                    val targetHeight = (page.height * scale).toInt().coerceAtLeast(1)
-                    val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-                    bitmap.eraseColor(AndroidColor.WHITE)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bitmap
-                }
-            }
+/**
+ * Reusable single-session PdfRenderer wrapper that keeps the file descriptor open
+ * across page turns and renders strictly one page bitmap at a time for zero-lag viewing
+ * of 100+ page documents without memory spikes.
+ */
+class LazyPdfRendererSession(private val pdfFile: File) : java.io.Closeable {
+    private val lock = Any()
+    private var pfd: ParcelFileDescriptor? = null
+    private var renderer: PdfRenderer? = null
+
+    val pageCount: Int
+        get() = synchronized(lock) {
+            ensureOpen()?.pageCount ?: 0
         }
-    } catch (_: Exception) {
-        null
+
+    private fun ensureOpen(): PdfRenderer? {
+        if (renderer != null) return renderer
+        return try {
+            val descriptor = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val created = PdfRenderer(descriptor)
+            pfd = descriptor
+            renderer = created
+            created
+        } catch (_: Exception) {
+            close()
+            null
+        }
+    }
+
+    fun renderPage(pageIndex: Int, maxWidthPx: Int = 1440): Bitmap? = synchronized(lock) {
+        val active = ensureOpen() ?: return null
+        if (pageIndex !in 0 until active.pageCount) return null
+        return try {
+            active.openPage(pageIndex).use { page ->
+                val targetWidth = maxWidthPx.coerceIn(720, 2048)
+                val scale = targetWidth.toFloat() / page.width.coerceAtLeast(1)
+                val targetHeight = (page.height * scale).toInt().coerceIn(1, 3200)
+                val bitmap = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(AndroidColor.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun close() = synchronized(lock) {
+        runCatching { renderer?.close() }
+        runCatching { pfd?.close() }
+        renderer = null
+        pfd = null
+    }
+}
+
+fun renderPreviewPdfPage(pdfFile: File, pageIndex: Int): Bitmap? {
+    return LazyPdfRendererSession(pdfFile).use { session ->
+        session.renderPage(pageIndex)
     }
 }
 

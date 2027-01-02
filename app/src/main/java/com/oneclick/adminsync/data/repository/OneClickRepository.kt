@@ -69,6 +69,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -1399,8 +1401,13 @@ class OneClickRepository(context: Context) {
                 routerCategory = extractString(data, "routerCategory", "router_category", "routerType"),
                 routerModel = extractString(data, "routerModel", "router_model", "ontModel", "routerName", "cpeModel"),
                 routerSupplier = extractString(data, "routerSupplier", "router_supplier"),
-                paidAmount = extractOptionalDouble(data["paidAmount"]) ?: -1.0,
-                pendingBalance = extractOptionalDouble(data["pendingBalance"]) ?: 0.0,
+                paidAmount = extractOptionalDouble(data["paidAmount"])
+                    ?: extractOptionalDouble(data["amountPaid"])
+                    ?: extractOptionalDouble(data["receivedAmount"])
+                    ?: -1.0,
+                pendingBalance = extractOptionalDouble(data["pendingBalance"])
+                    ?: extractOptionalDouble(data["balanceDue"])
+                    ?: 0.0,
                 promiseDate = extractString(data, "promiseDate"),
                 baseMonths = (data["baseMonths"] as? Number)?.toInt() ?: 0,
                 extraFreeMonths = (data["extraFreeMonths"] as? Number)?.toInt() ?: 0
@@ -1422,6 +1429,14 @@ class OneClickRepository(context: Context) {
             val message: String = "Authenticated"
         ) : OperatorLoginResult
 
+        data class OtpRequired(
+            val operatorId: String,
+            val reqId: String? = null,
+            val maskedPhone: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
+            val email: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL,
+            val message: String = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage()
+        ) : OperatorLoginResult
+
         data class Error(
             val message: String,
             val httpCode: Int? = null
@@ -1431,8 +1446,9 @@ class OneClickRepository(context: Context) {
     sealed interface OperatorOtpResult {
         data class Success(
             val reqId: String? = null,
-            val maskedPhone: String? = null,
-            val message: String = "6-digit OTP sent to registered operator mobile"
+            val maskedPhone: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
+            val email: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL,
+            val message: String = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage()
         ) : OperatorOtpResult
 
         data class Error(val message: String) : OperatorOtpResult
@@ -1598,7 +1614,12 @@ class OneClickRepository(context: Context) {
         return Result.failure(lastError ?: IllegalStateException("Operator auth server unreachable."))
     }
 
-    suspend fun loginOperator(username: String, password: String): OperatorLoginResult = withContext(Dispatchers.IO) {
+    suspend fun loginOperator(
+        username: String,
+        password: String,
+        otp: String? = null,
+        reqId: String? = null
+    ): OperatorLoginResult = withContext(Dispatchers.IO) {
         val normalizedUser = username.trim().lowercase()
         if (normalizedUser.isBlank() || password.isBlank()) {
             return@withContext OperatorLoginResult.Error("Please enter Operator Username and Password.")
@@ -1607,6 +1628,14 @@ class OneClickRepository(context: Context) {
         val payload = JSONObject().apply {
             put("username", normalizedUser)
             put("password", password)
+            put("takeover", true)
+            val cleanOtp = otp?.filter { it.isDigit() }?.trim().orEmpty()
+            if (cleanOtp.isNotBlank()) {
+                put("otp", cleanOtp)
+            }
+            if (!reqId.isNullOrBlank()) {
+                put("reqId", reqId.trim())
+            }
         }
 
         val result = postAuthApi(
@@ -1621,6 +1650,56 @@ class OneClickRepository(context: Context) {
                 val sessionObj = json.optJSONObject("session")
                 val operatorObj = json.optJSONObject("operator") ?: json.optJSONObject("user")
 
+                val operatorId = listOf(
+                    json.optString("operatorId"),
+                    json.optString("username"),
+                    operatorObj?.optString("operatorId").orEmpty(),
+                    operatorObj?.optString("username").orEmpty(),
+                    dataObj?.optString("operatorId").orEmpty(),
+                    dataObj?.optString("username").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?.trim()?.lowercase()
+                    ?: normalizedUser
+
+                val otpRequired = json.optBoolean("otpRequired", false) ||
+                    json.optBoolean("requiresOtp", false) ||
+                    dataObj?.optBoolean("otpRequired", false) == true ||
+                    dataObj?.optBoolean("requiresOtp", false) == true
+
+                if (otpRequired) {
+                    val rawPhone = listOf(
+                        json.optString("maskedPhone"),
+                        json.optString("phone"),
+                        json.optString("mobile"),
+                        dataObj?.optString("maskedPhone").orEmpty(),
+                        dataObj?.optString("phone").orEmpty(),
+                        dataObj?.optString("mobile").orEmpty()
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    val maskedPhone = com.oneclick.adminsync.auth.Msg91OtpClient.maskPhoneForDisplay(rawPhone)
+                    val email = listOf(
+                        json.optString("email"),
+                        json.optString("registeredEmail"),
+                        json.optString("maskedEmail"),
+                        dataObj?.optString("email").orEmpty(),
+                        dataObj?.optString("registeredEmail").orEmpty()
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+                        ?: com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL
+                    val challengeReqId = listOf(
+                        json.optString("reqId"),
+                        json.optString("requestId"),
+                        json.optString("otpSessionId"),
+                        dataObj?.optString("reqId").orEmpty()
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+                    val msg = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhone)
+                    return@fold OperatorLoginResult.OtpRequired(
+                        operatorId = operatorId,
+                        reqId = challengeReqId,
+                        maskedPhone = maskedPhone,
+                        email = email,
+                        message = msg
+                    )
+                }
+
                 val token = listOf(
                     json.optString("token"),
                     json.optString("sessionToken"),
@@ -1634,23 +1713,16 @@ class OneClickRepository(context: Context) {
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
 
                 val sessionId = listOf(
+                    json.optString("activeSessionId"),
+                    json.optString("active_session_id"),
                     json.optString("sessionId"),
                     json.optString("session_id"),
+                    dataObj?.optString("activeSessionId").orEmpty(),
                     dataObj?.optString("sessionId").orEmpty(),
+                    sessionObj?.optString("activeSessionId").orEmpty(),
                     sessionObj?.optString("sessionId").orEmpty(),
                     sessionObj?.optString("id").orEmpty()
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
-
-                val operatorId = listOf(
-                    json.optString("operatorId"),
-                    json.optString("username"),
-                    operatorObj?.optString("operatorId").orEmpty(),
-                    operatorObj?.optString("username").orEmpty(),
-                    dataObj?.optString("operatorId").orEmpty(),
-                    dataObj?.optString("username").orEmpty()
-                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-                    ?.trim()?.lowercase()
-                    ?: normalizedUser
 
                 val message = json.optString("message").takeIf { it.isNotBlank() } ?: "Authenticated"
 
@@ -1679,7 +1751,7 @@ class OneClickRepository(context: Context) {
                 }
                 true
             }
-            is OperatorLoginResult.Error -> false
+            is OperatorLoginResult.OtpRequired, is OperatorLoginResult.Error -> false
         }
     }
 
@@ -1709,23 +1781,39 @@ class OneClickRepository(context: Context) {
                     dataObj?.optString("requestId").orEmpty()
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
 
-                val maskedPhone = listOf(
+                val rawPhone = listOf(
                     json.optString("maskedPhone"),
                     json.optString("phone"),
+                    json.optString("mobile"),
+                    json.optString("registeredPhone"),
+                    json.optString("registeredMobile"),
                     json.optString("sentTo"),
-                    dataObj?.optString("maskedPhone").orEmpty()
+                    dataObj?.optString("maskedPhone").orEmpty(),
+                    dataObj?.optString("phone").orEmpty(),
+                    dataObj?.optString("mobile").orEmpty(),
+                    dataObj?.optString("registeredPhone").orEmpty(),
+                    dataObj?.optString("registeredMobile").orEmpty()
                 ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
 
-                val message = json.optString("message").takeIf { it.isNotBlank() }
-                    ?: if (!maskedPhone.isNullOrBlank()) {
-                        "6-digit OTP sent to $maskedPhone"
-                    } else {
-                        "6-digit OTP sent to the registered operator mobile."
-                    }
+                val maskedPhone = com.oneclick.adminsync.auth.Msg91OtpClient.maskPhoneForDisplay(rawPhone)
+
+                val email = listOf(
+                    json.optString("email"),
+                    json.optString("registeredEmail"),
+                    json.optString("maskedEmail"),
+                    json.optString("otpEmail"),
+                    dataObj?.optString("email").orEmpty(),
+                    dataObj?.optString("registeredEmail").orEmpty(),
+                    dataObj?.optString("maskedEmail").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+                    ?: com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL
+
+                val message = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhone)
 
                 OperatorOtpResult.Success(
                     reqId = reqId,
                     maskedPhone = maskedPhone,
+                    email = email,
                     message = message
                 )
             },
@@ -3526,12 +3614,14 @@ class OneClickRepository(context: Context) {
         }
 
         val cleanups = collections.map { col ->
-            if (col == "billing_ledger") {
-                attachDescLimitedListener(
-                    collection = col,
-                    orderFields = listOf("timestamp", "createdAt"),
-                    limitCount = REALTIME_QUERY_LIMIT
-                ) { snapshot ->
+            val reg = db.collection(col)
+                .limit(REALTIME_QUERY_LIMIT)
+                .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                    if (error != null) {
+                        Log.w("OneClickRepo", "Extra bills listener failed for $col: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null) return@addSnapshotListener
                     val items = snapshot.documents
                         .mapNotNull { doc ->
                             if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
@@ -3541,27 +3631,8 @@ class OneClickRepository(context: Context) {
                     synchronized(stateLock) { byCollection[col] = items }
                     emitMerged()
                 }
-            } else {
-                val reg = db.collection(col)
-                    .limit(REALTIME_QUERY_LIMIT)
-                    .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
-                        if (error != null) {
-                            Log.w("OneClickRepo", "Legacy extra bills listener failed for $col: ${error.message}")
-                            return@addSnapshotListener
-                        }
-                        if (snapshot == null) return@addSnapshotListener
-                        val items = snapshot.documents
-                            .mapNotNull { doc ->
-                                if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
-                                mapDocumentToTransaction(doc, col)
-                            }
-                            .filter { !it.deletedByAdmin }
-                        synchronized(stateLock) { byCollection[col] = items }
-                        emitMerged()
-                    }
-                val dispose: () -> Unit = { reg.remove() }
-                dispose
-            }
+            val dispose: () -> Unit = { reg.remove() }
+            dispose
         }
         awaitClose { cleanups.forEach { it() } }
     }
@@ -4573,91 +4644,114 @@ class OneClickRepository(context: Context) {
             var done = 0
             var linkedCount = 0
             var softDeletedSkipped = 0
-            for (row in validRows) {
-                val docId = row.cleanUserId
-                val mob10 = normalizeCanonicalMobile(row.normalizedMobile)
-                val ref = db.collection("customers").document(docId)
-                val payload = hashMapOf<String, Any>(
-                    "userId" to docId,
-                    "user_id" to docId,
-                    "customerId" to docId,
-                    "customerName" to row.name.trim().ifBlank { docId },
-                    "name" to row.name.trim().ifBlank { docId },
-                    "accountStatus" to "Active",
-                    "isDeleted" to false,
-                    "source" to "PDF Import (AdminSync)",
-                    "importedAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                    "updatedAtMs" to (System.currentTimeMillis() + done),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "timestamp" to FieldValue.serverTimestamp()
-                )
-                if (mob10.length == 10) {
-                    payload["mobile"] = mob10
-                    payload["mobileNumber"] = mob10
-                    payload["phone"] = mob10
-                }
-                if (row.cleanEmail.isNotBlank()) {
-                    payload["email"] = row.cleanEmail
-                    payload["emailAddress"] = row.cleanEmail
-                }
-                if (row.plan.isNotBlank()) {
-                    payload["planType"] = row.plan.trim()
-                    payload["planName"] = row.plan.trim()
-                }
-                if (row.address.isNotBlank()) {
-                    payload["fullAddress"] = row.address.trim()
-                    payload["address"] = row.address.trim()
-                }
-                if (row.expiryDate.isNotBlank()) {
-                    val exp = row.expiryDate.trim()
-                    payload["expiryDate"] = exp
-                    payload["expiry_date"] = exp
-                    payload["serviceEndDate"] = exp
-                }
-                if (row.activationDate.isNotBlank()) {
-                    val act = row.activationDate.trim()
-                    payload["activationDate"] = act
-                    payload["serviceStartDate"] = act
+            val batchSize = 200
+            val chunks = validRows.chunked(batchSize)
+
+            for (chunk in chunks) {
+                // Parallel soft-delete check (20 at a time) so deleted customers are never overwritten
+                val softDeletedIds = mutableSetOf<String>()
+                chunk.chunked(20).forEach { subChunk ->
+                    val flags = kotlinx.coroutines.coroutineScope {
+                        subChunk.map { row ->
+                            async {
+                                val docId = row.cleanUserId
+                                val snap = runCatching { db.collection("customers").document(docId).get().await() }.getOrNull()
+                                val deleted = snap != null && snap.exists() &&
+                                    (snap.getBoolean("isDeleted") == true || snap.getBoolean("deletedByAdmin") == true)
+                                docId to deleted
+                            }
+                        }.awaitAll()
+                    }
+                    flags.forEach { (id, isDel) -> if (isDel) softDeletedIds.add(id) }
                 }
 
-                val matchedOnu = PdfCustomerListParser.matchBestOltOnu(row, effectiveOnus)
-                if (matchedOnu != null) {
-                    linkedCount++
-                    payload["oltPort"] = matchedOnu.olt
-                    payload["ponPort"] = matchedOnu.ponPort
-                    payload["onuId"] = matchedOnu.onuId
-                    payload["ponStatus"] = matchedOnu.status.ifBlank { if (matchedOnu.isOnline) "Online" else "Offline" }
-                    if (matchedOnu.hasValidMac) {
-                        payload["onuMac"] = matchedOnu.normalizedMac
-                        payload["onu_mac"] = matchedOnu.normalizedMac
+                // Commit up to 200 records atomically in a single Firestore WriteBatch
+                val writeBatch = db.batch()
+                var batchWrites = 0
+                val baseTs = System.currentTimeMillis()
+                chunk.forEachIndexed { idx, row ->
+                    val docId = row.cleanUserId
+                    if (docId in softDeletedIds) {
+                        softDeletedSkipped++
+                        done++
+                        return@forEachIndexed
                     }
-                    if (matchedOnu.isRxAvailable) {
-                        payload["rxPower"] = matchedOnu.displayRxPower
+                    val mob10 = normalizeCanonicalMobile(row.normalizedMobile)
+                    val ref = db.collection("customers").document(docId)
+                    val payload = hashMapOf<String, Any>(
+                        "userId" to docId,
+                        "user_id" to docId,
+                        "customerId" to docId,
+                        "customerName" to row.name.trim().ifBlank { docId },
+                        "name" to row.name.trim().ifBlank { docId },
+                        "accountStatus" to "Active",
+                        "isDeleted" to false,
+                        "source" to "PDF/CSV/Excel Import (AdminSync)",
+                        "importedAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                        "updatedAtMs" to (baseTs + done),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "timestamp" to FieldValue.serverTimestamp()
+                    )
+                    if (mob10.length == 10) {
+                        payload["mobile"] = mob10
+                        payload["mobileNumber"] = mob10
+                        payload["phone"] = mob10
                     }
-                    if (matchedOnu.isTxAvailable) {
-                        payload["txPower"] = matchedOnu.displayTxPower
+                    if (row.cleanEmail.isNotBlank()) {
+                        payload["email"] = row.cleanEmail
+                        payload["emailAddress"] = row.cleanEmail
                     }
-                    payload["oltAutoLinkedAt"] = FieldValue.serverTimestamp()
+                    if (row.plan.isNotBlank()) {
+                        payload["planType"] = row.plan.trim()
+                        payload["planName"] = row.plan.trim()
+                    }
+                    if (row.address.isNotBlank()) {
+                        payload["fullAddress"] = row.address.trim()
+                        payload["address"] = row.address.trim()
+                    }
+                    if (row.expiryDate.isNotBlank()) {
+                        val exp = row.expiryDate.trim()
+                        payload["expiryDate"] = exp
+                        payload["expiry_date"] = exp
+                        payload["serviceEndDate"] = exp
+                    }
+                    if (row.activationDate.isNotBlank()) {
+                        val act = row.activationDate.trim()
+                        payload["activationDate"] = act
+                        payload["serviceStartDate"] = act
+                    }
+
+                    val matchedOnu = PdfCustomerListParser.matchBestOltOnu(row, effectiveOnus)
+                    if (matchedOnu != null) {
+                        linkedCount++
+                        payload["oltPort"] = matchedOnu.olt
+                        payload["ponPort"] = matchedOnu.ponPort
+                        payload["onuId"] = matchedOnu.onuId
+                        payload["ponStatus"] = matchedOnu.status.ifBlank { if (matchedOnu.isOnline) "Online" else "Offline" }
+                        if (matchedOnu.hasValidMac) {
+                            payload["onuMac"] = matchedOnu.normalizedMac
+                            payload["onu_mac"] = matchedOnu.normalizedMac
+                        }
+                        if (matchedOnu.isRxAvailable) {
+                            payload["rxPower"] = matchedOnu.displayRxPower
+                        }
+                        if (matchedOnu.isTxAvailable) {
+                            payload["txPower"] = matchedOnu.displayTxPower
+                        }
+                        payload["oltAutoLinkedAt"] = FieldValue.serverTimestamp()
+                    }
+
+                    writeBatch.set(ref, payload, SetOptions.merge())
+                    batchWrites++
+                    done++
                 }
 
-                val wasSkipped = db.runTransaction { tx ->
-                    val snap = tx.get(ref)
-                    if (snap.exists() && (snap.getBoolean("isDeleted") == true || snap.getBoolean("deletedByAdmin") == true)) {
-                        true
-                    } else {
-                        tx.set(ref, payload, SetOptions.merge())
-                        false
-                    }
-                }.await()
-                if (wasSkipped) {
-                    softDeletedSkipped++
+                if (batchWrites > 0) {
+                    writeBatch.commit().await()
                 }
-                done++
-                if (done % 10 == 0 || done == total) {
-                    withContext(Dispatchers.Main) {
-                        onProgress(done, total)
-                    }
+                withContext(Dispatchers.Main) {
+                    onProgress(done, total)
                 }
             }
 
@@ -8547,12 +8641,14 @@ class OneClickRepository(context: Context) {
         }
 
         val cleanups = collections.map { col ->
-            if (col == "billing_ledger") {
-                attachDescLimitedListener(
-                    collection = col,
-                    orderFields = listOf("timestamp", "createdAt"),
-                    limitCount = REALTIME_QUERY_LIMIT
-                ) { snapshot ->
+            val reg = db.collection(col)
+                .limit(REALTIME_QUERY_LIMIT)
+                .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
+                    if (error != null) {
+                        Log.w("OneClickRepo", "Billing ledger listener failed for $col: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot == null) return@addSnapshotListener
                     val list = snapshot.documents.mapNotNull { doc ->
                         if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
                         val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromLegacyMap(doc.id, col, doc.data ?: emptyMap())
@@ -8561,26 +8657,8 @@ class OneClickRepository(context: Context) {
                     synchronized(stateLock) { byCollection[col] = list }
                     emitMerged()
                 }
-            } else {
-                val reg = db.collection(col)
-                    .limit(REALTIME_QUERY_LIMIT)
-                    .addSnapshotListener(firestoreIoExecutor, MetadataChanges.INCLUDE) { snapshot, error ->
-                        if (error != null) {
-                            Log.w("OneClickRepo", "Legacy billing listener failed for $col: ${error.message}")
-                            return@addSnapshotListener
-                        }
-                        if (snapshot == null) return@addSnapshotListener
-                        val list = snapshot.documents.mapNotNull { doc ->
-                            if (AlertStateStore.isDeleted(appContext, col, doc.id)) return@mapNotNull null
-                            val item = com.oneclick.adminsync.data.model.BillingLedgerItem.fromLegacyMap(doc.id, col, doc.data ?: emptyMap())
-                            if (!item.deletedByAdmin) item else null
-                        }
-                        synchronized(stateLock) { byCollection[col] = list }
-                        emitMerged()
-                    }
-                val dispose: () -> Unit = { reg.remove() }
-                dispose
-            }
+            val dispose: () -> Unit = { reg.remove() }
+            dispose
         }
         awaitClose { cleanups.forEach { it() } }
     }
