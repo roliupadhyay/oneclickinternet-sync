@@ -1,6 +1,8 @@
 package com.oneclick.adminsync.auth
 
 import android.content.Context
+import android.os.Build
+import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -13,6 +15,8 @@ import com.oneclick.adminsync.notifications.AdminAlertMessagingService
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -37,6 +41,8 @@ object OperatorSessionManager {
     private const val KEY_SESSION_ID_ENC = "active_admin_session_id_enc"
     private const val KEY_SESSION_ID_FALLBACK = "active_admin_session_id"
     private const val KEY_SERVER_TOKEN_ENC = "server_session_token_enc"
+    private const val KEY_DEVICE_ID_ENC = "trusted_device_id_enc"
+    private const val KEY_DEVICE_ID_FALLBACK = "trusted_device_id"
     private const val KEYSTORE_ALIAS = "oneclick_admin_session_aes_key"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
@@ -44,6 +50,9 @@ object OperatorSessionManager {
 
     @Volatile
     private var inMemoryServerToken: String? = null
+
+    @Volatile
+    private var cachedDeviceId: String? = null
 
     private const val CONFIG_COLLECTION = "app_config"
     private const val OPERATOR_AUTH_DOC = "operator_auth"
@@ -56,6 +65,79 @@ object OperatorSessionManager {
     const val SIGNED_IN_ELSEWHERE_MESSAGE = "Signed in on another device"
 
     fun generateSessionId(): String = UUID.randomUUID().toString()
+
+    /**
+     * Returns a persistent hardware-backed device identifier encrypted with Android Keystore AES-GCM.
+     * Intentionally retained across logouts so this phone keeps its trusted-device identity.
+     */
+    fun getOrCreatePersistentDeviceId(context: Context): String {
+        cachedDeviceId?.takeIf { it.isNotBlank() }?.let { return it }
+        val appCtx = context.applicationContext
+        val securePrefs = appCtx.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+
+        val encrypted = securePrefs.getString(KEY_DEVICE_ID_ENC, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = decryptWithKeystore(encrypted)
+            if (!decrypted.isNullOrBlank()) {
+                cachedDeviceId = decrypted
+                return decrypted
+            }
+        }
+        val legacyFallback = securePrefs.getString(KEY_DEVICE_ID_FALLBACK, null)
+        if (!legacyFallback.isNullOrBlank()) {
+            cachedDeviceId = legacyFallback
+            return legacyFallback
+        }
+
+        val androidId = runCatching {
+            Settings.Secure.getString(appCtx.contentResolver, Settings.Secure.ANDROID_ID)
+        }.getOrNull()?.trim().orEmpty()
+        val seed = buildString {
+            append(appCtx.packageName)
+            append("|")
+            append(Build.MANUFACTURER.orEmpty())
+            append("|")
+            append(Build.MODEL.orEmpty())
+            append("|")
+            append(if (androidId.isNotBlank()) androidId else UUID.randomUUID().toString())
+        }
+        val hashHex = runCatching {
+            val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
+            digest.joinToString("") { "%02x".format(it) }.take(24)
+        }.getOrElse {
+            UUID.randomUUID().toString().replace("-", "").take(24)
+        }
+        val newDeviceId = "dev-$hashHex"
+
+        val encNew = encryptWithKeystore(newDeviceId)
+        securePrefs.edit().apply {
+            if (!encNew.isNullOrBlank()) {
+                putString(KEY_DEVICE_ID_ENC, encNew)
+                remove(KEY_DEVICE_ID_FALLBACK)
+            } else {
+                putString(KEY_DEVICE_ID_FALLBACK, newDeviceId)
+            }
+        }.apply()
+
+        cachedDeviceId = newDeviceId
+        return newDeviceId
+    }
+
+    /**
+     * Human-readable hardware device name formatted from `Build.MANUFACTURER + " " + Build.MODEL`.
+     */
+    fun getDeviceDisplayName(): String {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        val raw = when {
+            manufacturer.isBlank() && model.isBlank() -> "Android Device"
+            model.startsWith(manufacturer, ignoreCase = true) -> model
+            else -> "$manufacturer $model".trim()
+        }
+        return raw.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(Locale.getDefault()) else ch.toString()
+        }
+    }
 
     fun isLoggedIn(context: Context): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -1570,6 +1570,9 @@ class OneClickRepository(context: Context) {
         data class OtpRequired(
             val operatorId: String,
             val reqId: String? = null,
+            val challengeToken: String? = null,
+            val requiresDeviceOtp: Boolean = false,
+            val deviceName: String = "",
             val maskedPhone: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
             val email: String = com.oneclick.adminsync.auth.Msg91OtpClient.OPERATOR_OTP_EMAIL,
             val message: String = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage()
@@ -1763,10 +1766,15 @@ class OneClickRepository(context: Context) {
             return@withContext OperatorLoginResult.Error("Please enter Operator Username and Password.")
         }
 
+        val deviceId = com.oneclick.adminsync.auth.OperatorSessionManager.getOrCreatePersistentDeviceId(appContext)
+        val deviceName = com.oneclick.adminsync.auth.OperatorSessionManager.getDeviceDisplayName()
+
         val payload = JSONObject().apply {
             put("username", normalizedUser)
             put("password", password)
             put("takeover", true)
+            put("deviceId", deviceId)
+            put("deviceName", deviceName)
             val cleanOtp = otp?.filter { it.isDigit() }?.trim().orEmpty()
             if (cleanOtp.isNotBlank()) {
                 put("otp", cleanOtp)
@@ -1799,7 +1807,15 @@ class OneClickRepository(context: Context) {
                     ?.trim()?.lowercase()
                     ?: normalizedUser
 
-                val otpRequired = json.optBoolean("otpRequired", false) ||
+                val requiresDeviceOtp = json.optBoolean("requiresDeviceOtp", false) ||
+                    json.optBoolean("requires_device_otp", false) ||
+                    json.optBoolean("newDevice", false) ||
+                    json.optBoolean("deviceVerificationRequired", false) ||
+                    dataObj?.optBoolean("requiresDeviceOtp", false) == true ||
+                    dataObj?.optBoolean("requires_device_otp", false) == true
+
+                val otpRequired = requiresDeviceOtp ||
+                    json.optBoolean("otpRequired", false) ||
                     json.optBoolean("requiresOtp", false) ||
                     dataObj?.optBoolean("otpRequired", false) == true ||
                     dataObj?.optBoolean("requiresOtp", false) == true
@@ -1826,12 +1842,31 @@ class OneClickRepository(context: Context) {
                         json.optString("reqId"),
                         json.optString("requestId"),
                         json.optString("otpSessionId"),
-                        dataObj?.optString("reqId").orEmpty()
+                        json.optString("deviceChallengeId"),
+                        dataObj?.optString("reqId").orEmpty(),
+                        dataObj?.optString("requestId").orEmpty(),
+                        dataObj?.optString("otpSessionId").orEmpty()
                     ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
-                    val msg = com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhone)
+                    val challengeToken = listOf(
+                        json.optString("challengeToken"),
+                        json.optString("verificationToken"),
+                        json.optString("tempToken"),
+                        json.optString("deviceToken"),
+                        dataObj?.optString("challengeToken").orEmpty(),
+                        dataObj?.optString("verificationToken").orEmpty(),
+                        dataObj?.optString("tempToken").orEmpty()
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+                    val msg = if (requiresDeviceOtp) {
+                        "A 6-digit security code has been sent to SMS ($maskedPhone), Email & WhatsApp. Verify to authorize this device and sign out older sessions."
+                    } else {
+                        com.oneclick.adminsync.auth.Msg91OtpClient.formatMultiChannelOtpMessage(maskedPhone)
+                    }
                     return@fold OperatorLoginResult.OtpRequired(
                         operatorId = operatorId,
                         reqId = challengeReqId,
+                        challengeToken = challengeToken,
+                        requiresDeviceOtp = requiresDeviceOtp,
+                        deviceName = deviceName,
                         maskedPhone = maskedPhone,
                         email = email,
                         message = msg
@@ -1875,6 +1910,104 @@ class OneClickRepository(context: Context) {
                 Log.w("OneClickRepo", "Operator login failed (status=${(err as? AuthApiException)?.httpCode ?: "network"})")
                 OperatorLoginResult.Error(
                     message = err.message?.takeIf { it.isNotBlank() } ?: "Unable to verify credentials. Please try again.",
+                    httpCode = (err as? AuthApiException)?.httpCode
+                )
+            }
+        )
+    }
+
+    suspend fun verifyDeviceOtp(
+        username: String,
+        otp: String,
+        reqId: String? = null,
+        challengeToken: String? = null
+    ): OperatorLoginResult = withContext(Dispatchers.IO) {
+        val normalizedUser = username.trim().lowercase()
+        val cleanOtp = otp.filter { it.isDigit() }.trim()
+        if (cleanOtp.length != 6) {
+            return@withContext OperatorLoginResult.Error("Please enter the 6-digit security verification code.")
+        }
+
+        val deviceId = com.oneclick.adminsync.auth.OperatorSessionManager.getOrCreatePersistentDeviceId(appContext)
+        val deviceName = com.oneclick.adminsync.auth.OperatorSessionManager.getDeviceDisplayName()
+
+        val payload = JSONObject().apply {
+            put("username", normalizedUser)
+            put("otp", cleanOtp)
+            put("deviceId", deviceId)
+            put("deviceName", deviceName)
+            put("takeover", true)
+            if (!reqId.isNullOrBlank()) {
+                put("reqId", reqId.trim())
+                put("requestId", reqId.trim())
+            }
+            if (!challengeToken.isNullOrBlank()) {
+                put("challengeToken", challengeToken.trim())
+                put("verificationToken", challengeToken.trim())
+            }
+        }
+
+        val result = postAuthApi(
+            path = "verify-device-otp",
+            jsonBody = payload,
+            defaultError = "Invalid or expired security code. Please try again."
+        )
+
+        result.fold(
+            onSuccess = { json ->
+                val dataObj = json.optJSONObject("data")
+                val sessionObj = json.optJSONObject("session")
+                val operatorObj = json.optJSONObject("operator") ?: json.optJSONObject("user")
+
+                val operatorId = listOf(
+                    json.optString("operatorId"),
+                    json.optString("username"),
+                    operatorObj?.optString("operatorId").orEmpty(),
+                    operatorObj?.optString("username").orEmpty(),
+                    dataObj?.optString("operatorId").orEmpty(),
+                    dataObj?.optString("username").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?.trim()?.lowercase()
+                    ?: normalizedUser
+
+                val token = listOf(
+                    json.optString("token"),
+                    json.optString("sessionToken"),
+                    json.optString("accessToken"),
+                    json.optString("authToken"),
+                    json.optString("jwt"),
+                    dataObj?.optString("token").orEmpty(),
+                    dataObj?.optString("sessionToken").orEmpty(),
+                    dataObj?.optString("accessToken").orEmpty(),
+                    sessionObj?.optString("token").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
+                val sessionId = listOf(
+                    json.optString("activeSessionId"),
+                    json.optString("active_session_id"),
+                    json.optString("sessionId"),
+                    json.optString("session_id"),
+                    dataObj?.optString("activeSessionId").orEmpty(),
+                    dataObj?.optString("sessionId").orEmpty(),
+                    sessionObj?.optString("activeSessionId").orEmpty(),
+                    sessionObj?.optString("sessionId").orEmpty(),
+                    sessionObj?.optString("id").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
+                val message = json.optString("message").takeIf { it.isNotBlank() }
+                    ?: "Device authorized & older sessions signed out."
+
+                OperatorLoginResult.Success(
+                    operatorId = operatorId,
+                    sessionToken = token,
+                    sessionId = sessionId,
+                    message = message
+                )
+            },
+            onFailure = { err ->
+                Log.w("OneClickRepo", "Device OTP verification failed (status=${(err as? AuthApiException)?.httpCode ?: "network"})")
+                OperatorLoginResult.Error(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Could not verify device code. Please try again.",
                     httpCode = (err as? AuthApiException)?.httpCode
                 )
             }

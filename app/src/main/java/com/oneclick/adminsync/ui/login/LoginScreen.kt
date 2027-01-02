@@ -1,6 +1,10 @@
 package com.oneclick.adminsync.ui.login
 
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -70,10 +74,17 @@ fun LoginScreen(
     var successMessage by remember { mutableStateOf<String?>(null) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var otpChallengeRequired by remember { mutableStateOf(false) }
+    var newDeviceChallengeActive by remember { mutableStateOf(false) }
+    var newDeviceChallengeToken by remember { mutableStateOf<String?>(null) }
+    var newDeviceOperatorId by remember { mutableStateOf("") }
+    var isResendingDeviceOtp by remember { mutableStateOf(false) }
     var loginOtpInput by remember { mutableStateOf("") }
     var loginOtpReqId by remember { mutableStateOf<String?>(null) }
     var loginOtpBanner by remember { mutableStateOf<String?>(null) }
     var activeSessionBanner by remember { mutableStateOf<String?>(null) }
+
+    val deviceId = remember(context) { OperatorSessionManager.getOrCreatePersistentDeviceId(context) }
+    val deviceName = remember { OperatorSessionManager.getDeviceDisplayName() }
 
     LaunchedEffect(sessionNotice) {
         if (!sessionNotice.isNullOrBlank()) {
@@ -163,6 +174,15 @@ fun LoginScreen(
                     otpChallengeRequired = true
                     loginOtpReqId = loginResult.reqId
                     loginOtpBanner = loginResult.message
+                    if (loginResult.requiresDeviceOtp) {
+                        newDeviceChallengeActive = true
+                        newDeviceChallengeToken = loginResult.challengeToken
+                        newDeviceOperatorId = loginResult.operatorId
+                        loginOtpInput = ""
+                    } else {
+                        newDeviceChallengeActive = false
+                        newDeviceChallengeToken = null
+                    }
                     authState = LockAuthState.IDLE
                     successMessage = null
                     errorMessage = null
@@ -171,6 +191,109 @@ fun LoginScreen(
                     authState = LockAuthState.FAILED
                     failedAttemptKey++
                     errorMessage = loginResult.message
+                }
+            }
+        }
+    }
+
+    fun submitDeviceOtp() {
+        if (isLoading || authState == LockAuthState.SUCCESS) return
+        val cleanOtp = loginOtpInput.filter { it.isDigit() }
+        if (cleanOtp.length != 6) {
+            errorMessage = "Please enter the 6-digit security code sent to SMS, Email & WhatsApp."
+            return
+        }
+        isLoading = true
+        authState = LockAuthState.VERIFYING
+        errorMessage = null
+        successMessage = null
+
+        scope.launch {
+            val result = try {
+                repository.verifyDeviceOtp(
+                    username = newDeviceOperatorId.ifBlank { username.trim().lowercase() },
+                    otp = cleanOtp,
+                    reqId = loginOtpReqId,
+                    challengeToken = newDeviceChallengeToken
+                )
+            } catch (e: Exception) {
+                OneClickRepository.OperatorLoginResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Could not verify security code. Please try again."
+                )
+            }
+            isLoading = false
+            when (result) {
+                is OneClickRepository.OperatorLoginResult.Success -> {
+                    OperatorSessionManager.registerNewLoginSession(
+                        context = context,
+                        operatorId = result.operatorId,
+                        serverToken = result.sessionToken,
+                        serverSessionId = result.sessionId
+                    )
+                    authState = LockAuthState.SUCCESS
+                    successMessage = "Device authorized! Older sessions signed out."
+                    delay(850L)
+                    newDeviceChallengeActive = false
+                    otpChallengeRequired = false
+                    loginOtpInput = ""
+                    loginOtpReqId = null
+                    newDeviceChallengeToken = null
+                    onLoginSuccess()
+                }
+                is OneClickRepository.OperatorLoginResult.OtpRequired -> {
+                    loginOtpReqId = result.reqId ?: loginOtpReqId
+                    newDeviceChallengeToken = result.challengeToken ?: newDeviceChallengeToken
+                    loginOtpBanner = result.message
+                    authState = LockAuthState.IDLE
+                    errorMessage = "Please enter the latest 6-digit security code."
+                }
+                is OneClickRepository.OperatorLoginResult.Error -> {
+                    authState = LockAuthState.FAILED
+                    errorMessage = result.message
+                }
+            }
+        }
+    }
+
+    fun resendDeviceOtp() {
+        if (isLoading || isResendingDeviceOtp || authState == LockAuthState.SUCCESS) return
+        isResendingDeviceOtp = true
+        errorMessage = null
+        successMessage = null
+        scope.launch {
+            val res = try {
+                repository.loginOperator(
+                    username = newDeviceOperatorId.ifBlank { username.trim().lowercase() },
+                    password = password
+                )
+            } catch (e: Exception) {
+                OneClickRepository.OperatorLoginResult.Error(
+                    e.localizedMessage?.takeIf { it.isNotBlank() } ?: "Could not resend security code."
+                )
+            }
+            isResendingDeviceOtp = false
+            when (res) {
+                is OneClickRepository.OperatorLoginResult.OtpRequired -> {
+                    loginOtpReqId = res.reqId
+                    newDeviceChallengeToken = res.challengeToken
+                    loginOtpBanner = res.message
+                    successMessage = "A fresh 6-digit security code has been sent."
+                }
+                is OneClickRepository.OperatorLoginResult.Success -> {
+                    OperatorSessionManager.registerNewLoginSession(
+                        context = context,
+                        operatorId = res.operatorId,
+                        serverToken = res.sessionToken,
+                        serverSessionId = res.sessionId
+                    )
+                    authState = LockAuthState.SUCCESS
+                    successMessage = "Device authorized! Opening dashboard..."
+                    delay(800L)
+                    onLoginSuccess()
+                }
+                is OneClickRepository.OperatorLoginResult.Error -> {
+                    errorMessage = res.message
                 }
             }
         }
@@ -200,12 +323,48 @@ fun LoginScreen(
                 .widthIn(max = 440.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
-            ) {
+            AnimatedContent(
+                targetState = newDeviceChallengeActive,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "login_device_otp_transition"
+            ) { showDeviceOtpCard ->
+                if (showDeviceOtpCard) {
+                    NewDeviceOtpCard(
+                        deviceName = deviceName,
+                        deviceId = deviceId,
+                        message = loginOtpBanner?.takeIf { it.isNotBlank() }
+                            ?: "A 6-digit security code has been sent to SMS (+91 72087****4), Email & WhatsApp. Verify to authorize this device and sign out older sessions.",
+                        otpInput = loginOtpInput,
+                        onOtpChange = {
+                            loginOtpInput = it
+                            errorMessage = null
+                            if (authState == LockAuthState.FAILED) authState = LockAuthState.IDLE
+                        },
+                        isLoading = isLoading,
+                        isResending = isResendingDeviceOtp,
+                        isSuccess = authState == LockAuthState.SUCCESS,
+                        errorMessage = errorMessage,
+                        successMessage = successMessage,
+                        onVerify = { submitDeviceOtp() },
+                        onResend = { resendDeviceOtp() },
+                        onBackToLogin = {
+                            newDeviceChallengeActive = false
+                            otpChallengeRequired = false
+                            newDeviceChallengeToken = null
+                            loginOtpReqId = null
+                            loginOtpInput = ""
+                            errorMessage = null
+                            successMessage = null
+                            authState = LockAuthState.IDLE
+                        }
+                    )
+                } else {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                    ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -548,10 +707,12 @@ fun LoginScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
         }
+    }
     }
 
     if (showForgotPasswordDialog) {
