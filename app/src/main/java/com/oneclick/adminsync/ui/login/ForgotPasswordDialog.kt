@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Sms
@@ -35,7 +36,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.oneclick.adminsync.auth.Msg91OtpClient
-import com.oneclick.adminsync.auth.OtpApiResult
 import com.oneclick.adminsync.auth.PasswordPolicy
 import com.oneclick.adminsync.data.repository.OneClickRepository
 import com.oneclick.adminsync.ui.components.TopLeftBackButton
@@ -44,16 +44,31 @@ import kotlinx.coroutines.launch
 
 private enum class ForgotPasswordStep {
     SEND_OTP,
-    VERIFY_OTP,
-    SET_PASSWORD,
+    RESET_PASSWORD,
     SUCCESS
 }
 
 @Composable
 fun ForgotPasswordDialog(
     repository: OneClickRepository,
+    initialUsername: String = "oneclicknet",
     onDismiss: () -> Unit,
-    onPasswordResetSuccess: () -> Unit
+    onPasswordResetSuccess: (String) -> Unit
+) {
+    ResetOperatorPasswordScreen(
+        repository = repository,
+        initialUsername = initialUsername,
+        onDismiss = onDismiss,
+        onPasswordResetSuccess = onPasswordResetSuccess
+    )
+}
+
+@Composable
+fun ResetOperatorPasswordScreen(
+    repository: OneClickRepository,
+    initialUsername: String = "oneclicknet",
+    onDismiss: () -> Unit,
+    onPasswordResetSuccess: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
 
@@ -62,9 +77,11 @@ fun ForgotPasswordDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
 
-    var remoteTokenAuth by remember { mutableStateOf<String?>(null) }
+    var operatorUsername by remember {
+        mutableStateOf(initialUsername.trim().lowercase().ifBlank { "oneclicknet" })
+    }
     var activeReqId by remember { mutableStateOf<String?>(null) }
-    var otpVerified by remember { mutableStateOf(false) }
+    var maskedPhoneLabel by remember { mutableStateOf(Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE) }
     var otpInput by remember { mutableStateOf("") }
     var resendSecondsLeft by remember { mutableIntStateOf(0) }
 
@@ -77,74 +94,42 @@ fun ForgotPasswordDialog(
     val passwordsMatch = confirmPassword.isNotEmpty() && newPassword == confirmPassword
 
     LaunchedEffect(step, resendSecondsLeft) {
-        if (step == ForgotPasswordStep.VERIFY_OTP && resendSecondsLeft > 0) {
+        if (step == ForgotPasswordStep.RESET_PASSWORD && resendSecondsLeft > 0) {
             delay(1000L)
             resendSecondsLeft -= 1
         }
     }
 
     fun sendOtpNow(isResend: Boolean = false) {
+        val cleanUser = operatorUsername.trim().lowercase().ifBlank { "oneclicknet" }
+        operatorUsername = cleanUser
         isBusy = true
         errorMessage = null
         infoMessage = null
         scope.launch {
-            val token = remoteTokenAuth ?: repository.fetchMsg91TokenAuthIfPresent().also {
-                remoteTokenAuth = it
-            }
-
-            val result = if (isResend && !activeReqId.isNullOrBlank()) {
-                Msg91OtpClient.retryOtp(activeReqId!!, token)
-            } else {
-                Msg91OtpClient.sendOtp(token)
-            }
-
+            val result = repository.sendOperatorPasswordResetOtp(cleanUser)
             isBusy = false
             when (result) {
-                is OtpApiResult.Success -> {
+                is OneClickRepository.OperatorOtpResult.Success -> {
                     activeReqId = result.reqId ?: activeReqId
-                    otpInput = ""
-                    otpVerified = false
+                    result.maskedPhone?.takeIf { it.isNotBlank() }?.let { maskedPhoneLabel = it }
+                    if (!isResend) otpInput = ""
                     resendSecondsLeft = 30
                     infoMessage = result.message
-                    step = ForgotPasswordStep.VERIFY_OTP
+                    step = ForgotPasswordStep.RESET_PASSWORD
                 }
-                is OtpApiResult.Error -> {
+                is OneClickRepository.OperatorOtpResult.Error -> {
                     errorMessage = result.message
                 }
             }
         }
     }
 
-    fun verifyOtpNow() {
-        val cleanOtp = otpInput.trim()
-        if (cleanOtp.length != 6 || cleanOtp.any { !it.isDigit() }) {
-            errorMessage = "Please enter the exact 6-digit OTP sent to ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE}."
-            return
-        }
-        val reqId = activeReqId.orEmpty()
-        isBusy = true
-        errorMessage = null
-        infoMessage = null
-        scope.launch {
-            when (val result = Msg91OtpClient.verifyOtp(reqId, cleanOtp, remoteTokenAuth)) {
-                is OtpApiResult.Success -> {
-                    isBusy = false
-                    otpVerified = true
-                    infoMessage = "OTP verified successfully. Create your strong new password."
-                    step = ForgotPasswordStep.SET_PASSWORD
-                }
-                is OtpApiResult.Error -> {
-                    isBusy = false
-                    errorMessage = result.message
-                }
-            }
-        }
-    }
-
-    fun saveNewPasswordNow() {
-        if (!otpVerified) {
-            errorMessage = "Please verify the 6-digit OTP first."
-            step = ForgotPasswordStep.SEND_OTP
+    fun resetPasswordNow() {
+        val cleanUser = operatorUsername.trim().lowercase().ifBlank { "oneclicknet" }
+        val cleanOtp = otpInput.filter { it.isDigit() }.trim()
+        if (cleanOtp.length != 6) {
+            errorMessage = "Please enter the exact 6-digit OTP sent to $maskedPhoneLabel."
             return
         }
         val ruleError = passwordRules.firstErrorMessage()
@@ -158,14 +143,23 @@ fun ForgotPasswordDialog(
         }
         isBusy = true
         errorMessage = null
+        infoMessage = null
         scope.launch {
-            val result = repository.updateOperatorPassword(newPassword)
+            val result = repository.resetOperatorPasswordWithOtp(
+                username = cleanUser,
+                otp = cleanOtp,
+                newPassword = newPassword,
+                reqId = activeReqId
+            )
             isBusy = false
-            if (result.isSuccess) {
-                step = ForgotPasswordStep.SUCCESS
-            } else {
-                errorMessage = result.exceptionOrNull()?.localizedMessage
-                    ?: "Failed to update password in Firestore. Please try again."
+            when (result) {
+                is OneClickRepository.OperatorResetPasswordResult.Success -> {
+                    infoMessage = result.message
+                    step = ForgotPasswordStep.SUCCESS
+                }
+                is OneClickRepository.OperatorResetPasswordResult.Error -> {
+                    errorMessage = result.message
+                }
             }
         }
     }
@@ -175,8 +169,7 @@ fun ForgotPasswordDialog(
             errorMessage = null
             infoMessage = null
             when (step) {
-                ForgotPasswordStep.VERIFY_OTP -> step = ForgotPasswordStep.SEND_OTP
-                ForgotPasswordStep.SET_PASSWORD -> step = ForgotPasswordStep.VERIFY_OTP
+                ForgotPasswordStep.RESET_PASSWORD -> step = ForgotPasswordStep.SEND_OTP
                 ForgotPasswordStep.SEND_OTP, ForgotPasswordStep.SUCCESS -> onDismiss()
             }
         }
@@ -235,8 +228,7 @@ fun ForgotPasswordDialog(
                         Icon(
                             imageVector = when (step) {
                                 ForgotPasswordStep.SEND_OTP -> Icons.Default.Key
-                                ForgotPasswordStep.VERIFY_OTP -> Icons.Default.Sms
-                                ForgotPasswordStep.SET_PASSWORD -> Icons.Default.VerifiedUser
+                                ForgotPasswordStep.RESET_PASSWORD -> Icons.Default.VerifiedUser
                                 ForgotPasswordStep.SUCCESS -> Icons.Default.CheckCircle
                             },
                             contentDescription = null,
@@ -255,8 +247,7 @@ fun ForgotPasswordDialog(
                 Text(
                     text = when (step) {
                         ForgotPasswordStep.SEND_OTP -> "Reset Operator Password"
-                        ForgotPasswordStep.VERIFY_OTP -> "Verify 6-Digit OTP"
-                        ForgotPasswordStep.SET_PASSWORD -> "Set Strong Password"
+                        ForgotPasswordStep.RESET_PASSWORD -> "Verify OTP & New Password"
                         ForgotPasswordStep.SUCCESS -> "Password Updated!"
                     },
                     style = MaterialTheme.typography.titleLarge,
@@ -268,10 +259,9 @@ fun ForgotPasswordDialog(
 
                 Text(
                     text = when (step) {
-                        ForgotPasswordStep.SEND_OTP -> "Account: oneclicknet • Synced with Firestore"
-                        ForgotPasswordStep.VERIFY_OTP -> "Enter the code sent to ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE}"
-                        ForgotPasswordStep.SET_PASSWORD -> "Verified for ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE}"
-                        ForgotPasswordStep.SUCCESS -> "Synced securely with server (/api/admin/operators)"
+                        ForgotPasswordStep.SEND_OTP -> "Account: $operatorUsername • Verified by OneClick Server"
+                        ForgotPasswordStep.RESET_PASSWORD -> "Enter the 6-digit OTP sent to $maskedPhoneLabel"
+                        ForgotPasswordStep.SUCCESS -> "Synced securely with OneClick Server"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -341,6 +331,27 @@ fun ForgotPasswordDialog(
                     ) {
                         when (current) {
                             ForgotPasswordStep.SEND_OTP -> {
+                                OutlinedTextField(
+                                    value = operatorUsername,
+                                    onValueChange = {
+                                        operatorUsername = it
+                                        errorMessage = null
+                                    },
+                                    enabled = !isBusy,
+                                    label = { Text("Operator Username") },
+                                    placeholder = { Text("oneclicknet") },
+                                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null) },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                    keyboardActions = KeyboardActions(onDone = { sendOtpNow(isResend = false) }),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("reset_username_input")
+                                )
+
+                                Spacer(modifier = Modifier.height(12.dp))
+
                                 Surface(
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                     shape = RoundedCornerShape(14.dp),
@@ -365,7 +376,7 @@ fun ForgotPasswordDialog(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             Text(
-                                                text = Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE,
+                                                text = maskedPhoneLabel,
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -383,7 +394,7 @@ fun ForgotPasswordDialog(
                                 Spacer(modifier = Modifier.height(12.dp))
 
                                 Text(
-                                    text = "A 6-digit verification OTP will be sent strictly to ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE} via MSG91 OTP Widget.",
+                                    text = "A 6-digit verification OTP will be dispatched securely by the OneClick server to the registered operator mobile.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -393,7 +404,7 @@ fun ForgotPasswordDialog(
 
                                 Button(
                                     onClick = { sendOtpNow(isResend = false) },
-                                    enabled = !isBusy,
+                                    enabled = !isBusy && operatorUsername.isNotBlank(),
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -415,30 +426,27 @@ fun ForgotPasswordDialog(
                                 }
                             }
 
-                            ForgotPasswordStep.VERIFY_OTP -> {
+                            ForgotPasswordStep.RESET_PASSWORD -> {
                                 OutlinedTextField(
                                     value = otpInput,
                                     onValueChange = { raw ->
-                                        val digits = raw.filter { it.isDigit() }.take(6)
-                                        otpInput = digits
+                                        otpInput = raw.filter { it.isDigit() }.take(6)
                                         errorMessage = null
                                     },
+                                    enabled = !isBusy,
                                     label = { Text("6-Digit OTP Code") },
                                     placeholder = { Text("Enter 6-digit OTP") },
                                     leadingIcon = { Icon(Icons.Default.Sms, contentDescription = null) },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(
                                         keyboardType = KeyboardType.NumberPassword,
-                                        imeAction = ImeAction.Done
+                                        imeAction = ImeAction.Next
                                     ),
-                                    keyboardActions = KeyboardActions(onDone = { verifyOtpNow() }),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("forgot_otp_input")
                                 )
-
-                                Spacer(modifier = Modifier.height(10.dp))
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -446,7 +454,7 @@ fun ForgotPasswordDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Sent to ${Msg91OtpClient.OPERATOR_OTP_DISPLAY_PHONE}",
+                                        text = "Sent to $maskedPhoneLabel",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -466,41 +474,17 @@ fun ForgotPasswordDialog(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
 
-                                Button(
-                                    onClick = { verifyOtpNow() },
-                                    enabled = !isBusy && otpInput.length == 6,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
-                                        .testTag("verify_otp_button")
-                                ) {
-                                    if (isBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(20.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "Verify OTP",
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            ForgotPasswordStep.SET_PASSWORD -> {
                                 OutlinedTextField(
                                     value = newPassword,
                                     onValueChange = {
                                         newPassword = it
                                         errorMessage = null
                                     },
+                                    enabled = !isBusy,
                                     label = { Text("New Strong Password") },
-                                    placeholder = { Text("e.g. OneClick@2026") },
+                                    placeholder = { Text("e.g. OneClick@2027") },
                                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                                     trailingIcon = {
                                         IconButton(onClick = { showNewPassword = !showNewPassword }) {
@@ -522,7 +506,7 @@ fun ForgotPasswordDialog(
                                         .testTag("new_password_input")
                                 )
 
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Spacer(modifier = Modifier.height(10.dp))
 
                                 OutlinedTextField(
                                     value = confirmPassword,
@@ -530,6 +514,7 @@ fun ForgotPasswordDialog(
                                         confirmPassword = it
                                         errorMessage = null
                                     },
+                                    enabled = !isBusy,
                                     label = { Text("Confirm New Password") },
                                     placeholder = { Text("Re-enter new password") },
                                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
@@ -547,7 +532,7 @@ fun ForgotPasswordDialog(
                                         keyboardType = KeyboardType.Password,
                                         imeAction = ImeAction.Done
                                     ),
-                                    keyboardActions = KeyboardActions(onDone = { saveNewPasswordNow() }),
+                                    keyboardActions = KeyboardActions(onDone = { resetPasswordNow() }),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -580,11 +565,11 @@ fun ForgotPasswordDialog(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(18.dp))
+                                Spacer(modifier = Modifier.height(16.dp))
 
                                 Button(
-                                    onClick = { saveNewPasswordNow() },
-                                    enabled = !isBusy && passwordRules.isAllValid && passwordsMatch,
+                                    onClick = { resetPasswordNow() },
+                                    enabled = !isBusy && otpInput.length == 6 && passwordRules.isAllValid && passwordsMatch,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -599,7 +584,7 @@ fun ForgotPasswordDialog(
                                         )
                                     } else {
                                         Text(
-                                            text = "Save New Password",
+                                            text = "Verify OTP & Reset Password",
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
@@ -613,7 +598,8 @@ fun ForgotPasswordDialog(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = "Your new strong password is now active across OneClickAdmin_Sync and the Website Operator Portal. Use it to sign in as oneclicknet.",
+                                        text = infoMessage
+                                            ?: "Your new strong password is now active across OneClickAdmin_Sync and the Website Operator Portal. Sign in as $operatorUsername.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = Color(0xFF166534),
                                         textAlign = TextAlign.Center,
@@ -624,7 +610,7 @@ fun ForgotPasswordDialog(
                                 Spacer(modifier = Modifier.height(18.dp))
 
                                 Button(
-                                    onClick = onPasswordResetSuccess,
+                                    onClick = { onPasswordResetSuccess(operatorUsername) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()

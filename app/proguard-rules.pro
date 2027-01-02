@@ -5,8 +5,10 @@
 # Preserve Kotlin reflection, serialization metadata, and generic signatures
 -keepattributes Signature,*Annotation*,EnclosingMethod,InnerClasses
 
-# Keep all OneClick classes & Firestore/Moshi models so R8 never strips fields or constructors
+# Keep all OneClick classes, Kotlin metadata & Firestore/Moshi models so R8 never strips fields or constructors
+-keep class kotlin.Metadata { *; }
 -keep class com.oneclick.** { *; }
+-keepclassmembers class com.oneclick.** { *; }
 
 # Keep Firebase Firestore, Messaging, Storage, and App Check classes
 -keep class com.google.firebase.** { *; }

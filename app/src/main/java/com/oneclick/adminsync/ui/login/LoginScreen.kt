@@ -100,11 +100,15 @@ fun LoginScreen(
         successMessage = null
 
         scope.launch {
+            val normalizedUsername = username.trim().lowercase()
             val credentialCheck = async {
                 try {
-                    repository.verifyOperatorCredentials(username, password)
-                } catch (_: Exception) {
-                    false
+                    repository.loginOperator(normalizedUsername, password)
+                } catch (e: Exception) {
+                    OneClickRepository.OperatorLoginResult.Error(
+                        e.localizedMessage?.takeIf { it.isNotBlank() }
+                            ?: "Unable to reach the login server. Please try again."
+                    )
                 }
             }
 
@@ -114,19 +118,27 @@ fun LoginScreen(
                 delay(1000L)
             }
 
-            val ok = credentialCheck.await()
+            val loginResult = credentialCheck.await()
             isLoading = false
 
-            if (ok) {
-                OperatorSessionManager.registerNewLoginSession(context, username.trim())
-                authState = LockAuthState.SUCCESS
-                successMessage = "Security verified! Opening dashboard..."
-                delay(900L)
-                onLoginSuccess()
-            } else {
-                authState = LockAuthState.FAILED
-                failedAttemptKey++
-                errorMessage = "Invalid Credentials. Please verify username and password."
+            when (loginResult) {
+                is OneClickRepository.OperatorLoginResult.Success -> {
+                    OperatorSessionManager.registerNewLoginSession(
+                        context = context,
+                        operatorId = loginResult.operatorId,
+                        serverToken = loginResult.sessionToken,
+                        serverSessionId = loginResult.sessionId
+                    )
+                    authState = LockAuthState.SUCCESS
+                    successMessage = "Security verified! Opening dashboard..."
+                    delay(900L)
+                    onLoginSuccess()
+                }
+                is OneClickRepository.OperatorLoginResult.Error -> {
+                    authState = LockAuthState.FAILED
+                    failedAttemptKey++
+                    errorMessage = loginResult.message
+                }
             }
         }
     }
@@ -449,14 +461,15 @@ fun LoginScreen(
     if (showForgotPasswordDialog) {
         ForgotPasswordDialog(
             repository = repository,
+            initialUsername = username.trim().lowercase().ifBlank { "oneclicknet" },
             onDismiss = { showForgotPasswordDialog = false },
-            onPasswordResetSuccess = {
+            onPasswordResetSuccess = { resetUsername ->
                 showForgotPasswordDialog = false
-                if (username.isBlank()) username = "oneclicknet"
+                username = resetUsername.trim().lowercase().ifBlank { "oneclicknet" }
                 password = ""
                 errorMessage = null
                 authState = LockAuthState.IDLE
-                successMessage = "Password reset successfully and synced with Firestore. Sign in with your new password."
+                successMessage = "Password reset successfully on server. Sign in with your new password."
             }
         )
     }

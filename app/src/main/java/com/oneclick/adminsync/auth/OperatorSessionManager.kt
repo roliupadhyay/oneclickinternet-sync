@@ -36,10 +36,14 @@ object OperatorSessionManager {
     private const val KEY_OPERATOR_ID = "operator_id"
     private const val KEY_SESSION_ID_ENC = "active_admin_session_id_enc"
     private const val KEY_SESSION_ID_FALLBACK = "active_admin_session_id"
+    private const val KEY_SERVER_TOKEN_ENC = "server_session_token_enc"
     private const val KEYSTORE_ALIAS = "oneclick_admin_session_aes_key"
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
     private const val GCM_TAG_LENGTH_BITS = 128
+
+    @Volatile
+    private var inMemoryServerToken: String? = null
 
     private const val CONFIG_COLLECTION = "app_config"
     private const val OPERATOR_AUTH_DOC = "operator_auth"
@@ -73,9 +77,40 @@ object OperatorSessionManager {
         return legacyFallback?.takeIf { it.isNotBlank() }
     }
 
+    fun saveServerSessionToken(context: Context, token: String?) {
+        val cleanToken = token?.trim().orEmpty()
+        inMemoryServerToken = cleanToken.ifBlank { null }
+        val securePrefs = context.applicationContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        if (cleanToken.isBlank()) {
+            securePrefs.edit().remove(KEY_SERVER_TOKEN_ENC).apply()
+            return
+        }
+        val encrypted = encryptWithKeystore(cleanToken)
+        if (!encrypted.isNullOrBlank()) {
+            securePrefs.edit().putString(KEY_SERVER_TOKEN_ENC, encrypted).apply()
+        } else {
+            // Never persist raw bearer tokens in plaintext if Keystore is unavailable.
+            securePrefs.edit().remove(KEY_SERVER_TOKEN_ENC).apply()
+        }
+    }
+
+    fun getServerSessionToken(context: Context): String? {
+        inMemoryServerToken?.takeIf { it.isNotBlank() }?.let { return it }
+        val securePrefs = context.applicationContext.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
+        val encrypted = securePrefs.getString(KEY_SERVER_TOKEN_ENC, null)
+        if (!encrypted.isNullOrBlank()) {
+            val decrypted = decryptWithKeystore(encrypted)
+            if (!decrypted.isNullOrBlank()) {
+                inMemoryServerToken = decrypted
+                return decrypted
+            }
+        }
+        return null
+    }
+
     fun saveLocalSession(context: Context, operatorId: String, sessionId: String) {
         val appCtx = context.applicationContext
-        val cleanOperatorId = operatorId.trim().ifBlank { "oneclicknet" }
+        val cleanOperatorId = operatorId.trim().lowercase().ifBlank { "oneclicknet" }
         val cleanSessionId = sessionId.trim()
 
         val securePrefs = appCtx.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
@@ -100,10 +135,12 @@ object OperatorSessionManager {
 
     fun clearLocalSession(context: Context) {
         val appCtx = context.applicationContext
+        inMemoryServerToken = null
         val securePrefs = appCtx.getSharedPreferences(SECURE_PREFS_NAME, Context.MODE_PRIVATE)
         securePrefs.edit()
             .remove(KEY_SESSION_ID_ENC)
             .remove(KEY_SESSION_ID_FALLBACK)
+            .remove(KEY_SERVER_TOKEN_ENC)
             .apply()
 
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -116,11 +153,17 @@ object OperatorSessionManager {
     }
 
     /**
-     * Generates a fresh UUID sessionId, persists it privately on this device, and syncs it to
-     * `app_config/operator_auth.activeAdminAppSessionId` so any older device is automatically signed out.
+     * Persists the server-issued operator session token (Keystore AES-GCM encrypted) and sessionId
+     * privately on this device, and syncs `activeAdminAppSessionId` to Firestore for single-device protection.
      */
-    suspend fun registerNewLoginSession(context: Context, operatorId: String): String {
-        val sessionId = generateSessionId()
+    suspend fun registerNewLoginSession(
+        context: Context,
+        operatorId: String,
+        serverToken: String? = null,
+        serverSessionId: String? = null
+    ): String {
+        val sessionId = serverSessionId?.trim()?.takeIf { it.isNotBlank() } ?: generateSessionId()
+        saveServerSessionToken(context, serverToken)
         saveLocalSession(context, operatorId, sessionId)
 
         withTimeoutOrNull(5000L) {

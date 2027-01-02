@@ -1414,13 +1414,136 @@ class OneClickRepository(context: Context) {
         val lastActiveMs: Long = 0L
     )
 
+    sealed interface OperatorLoginResult {
+        data class Success(
+            val operatorId: String,
+            val sessionToken: String? = null,
+            val sessionId: String? = null,
+            val message: String = "Authenticated"
+        ) : OperatorLoginResult
+
+        data class Error(
+            val message: String,
+            val httpCode: Int? = null
+        ) : OperatorLoginResult
+    }
+
+    sealed interface OperatorOtpResult {
+        data class Success(
+            val reqId: String? = null,
+            val maskedPhone: String? = null,
+            val message: String = "6-digit OTP sent to registered operator mobile"
+        ) : OperatorOtpResult
+
+        data class Error(val message: String) : OperatorOtpResult
+    }
+
+    sealed interface OperatorResetPasswordResult {
+        data class Success(val message: String = "Password updated successfully") : OperatorResetPasswordResult
+        data class Error(val message: String) : OperatorResetPasswordResult
+    }
+
     private fun operatorApiUrls(pathSuffix: String = ""): List<String> = listOf(
         "https://oneclickinternetbroadbandservices.com/api/admin/operators$pathSuffix",
         "https://www.oneclickinternetbroadbandservices.com/api/admin/operators$pathSuffix"
     )
 
-    private fun postOperatorApi(pathSuffix: String, jsonBody: JSONObject): Result<JSONObject> {
+    private fun authApiUrls(path: String): List<String> = listOf(
+        "https://oneclickinternetbroadbandservices.com/api/auth/$path",
+        "https://www.oneclickinternetbroadbandservices.com/api/auth/$path"
+    )
+
+    private fun extractServerErrorMessage(raw: String, httpCode: Int, fallback: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isNotBlank() && trimmed.startsWith("{")) {
+            val json = runCatching { JSONObject(trimmed) }.getOrNull()
+            if (json != null) {
+                val candidate = listOf(
+                    json.optString("error"),
+                    json.optString("message"),
+                    json.optString("detail"),
+                    json.optString("details"),
+                    json.optString("reason")
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+                if (!candidate.isNullOrBlank()) {
+                    return candidate.take(220)
+                }
+            }
+        }
+        return if (httpCode > 0) "$fallback (HTTP $httpCode)" else fallback
+    }
+
+    private fun isServerJsonError(json: JSONObject): Boolean {
+        if (json.has("ok") && !json.optBoolean("ok", true)) return true
+        if (json.has("success") && !json.optBoolean("success", true)) return true
+        if (json.has("valid") && !json.optBoolean("valid", true)) return true
+        if (json.has("authenticated") && !json.optBoolean("authenticated", true)) return true
+        if (json.optString("type").equals("error", ignoreCase = true)) return true
+        return false
+    }
+
+    private fun applyOperatorAuthHeaders(requestBuilder: Request.Builder) {
         val sessionId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalSessionId(appContext).orEmpty()
+        val serverToken = com.oneclick.adminsync.auth.OperatorSessionManager.getServerSessionToken(appContext).orEmpty()
+        if (serverToken.isNotBlank()) {
+            requestBuilder.header("Authorization", "Bearer $serverToken")
+        }
+        if (sessionId.isNotBlank()) {
+            requestBuilder.header("X-Operator-Session-Id", sessionId)
+        }
+    }
+
+    private fun postAuthApi(path: String, jsonBody: JSONObject, defaultError: String): Result<JSONObject> {
+        val body = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        var lastError: Exception? = null
+        var lastHttpCode: Int? = null
+        for (url in authApiUrls(path)) {
+            try {
+                val requestBuilder = Request.Builder()
+                    .url(url)
+                    .post(body)
+                    .header("Accept", "application/json")
+                    .header("Content-Type", "application/json; charset=utf-8")
+                    .header("Cache-Control", "no-cache")
+                notifyHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    lastHttpCode = response.code
+                    if (response.isSuccessful) {
+                        val json = if (raw.isNotBlank() && raw.trim().startsWith("{")) {
+                            runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+                        } else {
+                            return Result.failure(
+                                IllegalStateException(
+                                    extractServerErrorMessage(raw, response.code, defaultError)
+                                )
+                            )
+                        }
+                        if (isServerJsonError(json)) {
+                            val msg = extractServerErrorMessage(raw, response.code, defaultError)
+                            return Result.failure(AuthApiException(msg, response.code))
+                        }
+                        return Result.success(json)
+                    }
+                    val msg = extractServerErrorMessage(raw, response.code, defaultError)
+                    // Avoid retrying definitive 4xx auth/validation/rate-limit errors on the mirror host.
+                    if (response.code in 400..499 && response.code != 404) {
+                        return Result.failure(AuthApiException(msg, response.code))
+                    }
+                    lastError = AuthApiException(msg, response.code)
+                }
+            } catch (e: Exception) {
+                lastError = AuthApiException(
+                    "Network error while contacting server: ${e.localizedMessage?.take(120) ?: "Please check your internet connection."}",
+                    lastHttpCode
+                )
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException(defaultError))
+    }
+
+    private class AuthApiException(message: String, val httpCode: Int? = null) : IllegalStateException(message)
+
+    private fun postOperatorApi(pathSuffix: String, jsonBody: JSONObject): Result<JSONObject> {
         val body = jsonBody.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         var lastError: Exception? = null
         for (url in operatorApiUrls(pathSuffix)) {
@@ -1429,15 +1552,17 @@ class OneClickRepository(context: Context) {
                     .url(url)
                     .post(body)
                     .header("Accept", "application/json")
-                if (sessionId.isNotBlank()) {
-                    requestBuilder.header("X-Operator-Session-Id", sessionId)
-                }
+                applyOperatorAuthHeaders(requestBuilder)
                 notifyHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                     val raw = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
                         return Result.success(if (raw.isNotBlank()) JSONObject(raw) else JSONObject())
                     }
-                    lastError = IllegalStateException("Server returned HTTP ${response.code}")
+                    val msg = extractServerErrorMessage(raw, response.code, "Operator server error")
+                    if (response.code in 400..499 && response.code != 404) {
+                        return Result.failure(AuthApiException(msg, response.code))
+                    }
+                    lastError = AuthApiException(msg, response.code)
                 }
             } catch (e: Exception) {
                 lastError = e
@@ -1447,7 +1572,6 @@ class OneClickRepository(context: Context) {
     }
 
     private fun getOperatorApi(pathSuffix: String = ""): Result<JSONObject> {
-        val sessionId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalSessionId(appContext).orEmpty()
         var lastError: Exception? = null
         for (url in operatorApiUrls(pathSuffix)) {
             try {
@@ -1455,15 +1579,17 @@ class OneClickRepository(context: Context) {
                     .url(url)
                     .get()
                     .header("Accept", "application/json")
-                if (sessionId.isNotBlank()) {
-                    requestBuilder.header("X-Operator-Session-Id", sessionId)
-                }
+                applyOperatorAuthHeaders(requestBuilder)
                 notifyHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                     val raw = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
                         return Result.success(if (raw.isNotBlank()) JSONObject(raw) else JSONObject())
                     }
-                    lastError = IllegalStateException("Server returned HTTP ${response.code}")
+                    val msg = extractServerErrorMessage(raw, response.code, "Operator server error")
+                    if (response.code in 400..499 && response.code != 404) {
+                        return Result.failure(AuthApiException(msg, response.code))
+                    }
+                    lastError = AuthApiException(msg, response.code)
                 }
             } catch (e: Exception) {
                 lastError = e
@@ -1472,26 +1598,187 @@ class OneClickRepository(context: Context) {
         return Result.failure(lastError ?: IllegalStateException("Operator auth server unreachable."))
     }
 
-    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean = withContext(Dispatchers.IO) {
-        val inputUser = username.trim()
-        val inputPass = password
-        if (inputUser.isBlank() || inputPass.isBlank()) return@withContext false
+    suspend fun loginOperator(username: String, password: String): OperatorLoginResult = withContext(Dispatchers.IO) {
+        val normalizedUser = username.trim().lowercase()
+        if (normalizedUser.isBlank() || password.isBlank()) {
+            return@withContext OperatorLoginResult.Error("Please enter Operator Username and Password.")
+        }
 
         val payload = JSONObject().apply {
-            put("action", "verify")
-            put("username", inputUser)
-            put("password", inputPass)
+            put("username", normalizedUser)
+            put("password", password)
         }
-        postOperatorApi("/verify", payload).getOrNull()?.let { res ->
-            return@withContext res.optBoolean("valid", res.optBoolean("authenticated", false))
+
+        val result = postAuthApi(
+            path = "operator-login",
+            jsonBody = payload,
+            defaultError = "Invalid username or password"
+        )
+
+        result.fold(
+            onSuccess = { json ->
+                val dataObj = json.optJSONObject("data")
+                val sessionObj = json.optJSONObject("session")
+                val operatorObj = json.optJSONObject("operator") ?: json.optJSONObject("user")
+
+                val token = listOf(
+                    json.optString("token"),
+                    json.optString("sessionToken"),
+                    json.optString("accessToken"),
+                    json.optString("authToken"),
+                    json.optString("jwt"),
+                    dataObj?.optString("token").orEmpty(),
+                    dataObj?.optString("sessionToken").orEmpty(),
+                    dataObj?.optString("accessToken").orEmpty(),
+                    sessionObj?.optString("token").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
+                val sessionId = listOf(
+                    json.optString("sessionId"),
+                    json.optString("session_id"),
+                    dataObj?.optString("sessionId").orEmpty(),
+                    sessionObj?.optString("sessionId").orEmpty(),
+                    sessionObj?.optString("id").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
+                val operatorId = listOf(
+                    json.optString("operatorId"),
+                    json.optString("username"),
+                    operatorObj?.optString("operatorId").orEmpty(),
+                    operatorObj?.optString("username").orEmpty(),
+                    dataObj?.optString("operatorId").orEmpty(),
+                    dataObj?.optString("username").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?.trim()?.lowercase()
+                    ?: normalizedUser
+
+                val message = json.optString("message").takeIf { it.isNotBlank() } ?: "Authenticated"
+
+                OperatorLoginResult.Success(
+                    operatorId = operatorId,
+                    sessionToken = token,
+                    sessionId = sessionId,
+                    message = message
+                )
+            },
+            onFailure = { err ->
+                Log.w("OneClickRepo", "Operator login failed (status=${(err as? AuthApiException)?.httpCode ?: "network"})")
+                OperatorLoginResult.Error(
+                    message = err.message?.takeIf { it.isNotBlank() } ?: "Unable to verify credentials. Please try again.",
+                    httpCode = (err as? AuthApiException)?.httpCode
+                )
+            }
+        )
+    }
+
+    suspend fun verifyOperatorCredentials(username: String, password: String): Boolean = withContext(Dispatchers.IO) {
+        when (val result = loginOperator(username, password)) {
+            is OperatorLoginResult.Success -> {
+                if (!result.sessionToken.isNullOrBlank()) {
+                    com.oneclick.adminsync.auth.OperatorSessionManager.saveServerSessionToken(appContext, result.sessionToken)
+                }
+                true
+            }
+            is OperatorLoginResult.Error -> false
         }
-        Log.w("OneClickRepo", "Operator credential verification failed closed: /api/admin/operators/verify unreachable")
-        false
     }
 
     suspend fun verifyOperatorPassword(password: String): Boolean = withContext(Dispatchers.IO) {
         val operatorId = com.oneclick.adminsync.auth.OperatorSessionManager.getLocalOperatorId(appContext)
         verifyOperatorCredentials(operatorId, password)
+    }
+
+    suspend fun sendOperatorPasswordResetOtp(username: String = "oneclicknet"): OperatorOtpResult = withContext(Dispatchers.IO) {
+        val normalizedUser = username.trim().lowercase().ifBlank { "oneclicknet" }
+        val payload = JSONObject().apply {
+            put("username", normalizedUser)
+        }
+        val result = postAuthApi(
+            path = "operator-send-otp",
+            jsonBody = payload,
+            defaultError = "Could not send password reset OTP. Please try again."
+        )
+        result.fold(
+            onSuccess = { json ->
+                val dataObj = json.optJSONObject("data")
+                val reqId = listOf(
+                    json.optString("reqId"),
+                    json.optString("requestId"),
+                    json.optString("otpSessionId"),
+                    dataObj?.optString("reqId").orEmpty(),
+                    dataObj?.optString("requestId").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
+                val maskedPhone = listOf(
+                    json.optString("maskedPhone"),
+                    json.optString("phone"),
+                    json.optString("sentTo"),
+                    dataObj?.optString("maskedPhone").orEmpty()
+                ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }?.trim()
+
+                val message = json.optString("message").takeIf { it.isNotBlank() }
+                    ?: if (!maskedPhone.isNullOrBlank()) {
+                        "6-digit OTP sent to $maskedPhone"
+                    } else {
+                        "6-digit OTP sent to the registered operator mobile."
+                    }
+
+                OperatorOtpResult.Success(
+                    reqId = reqId,
+                    maskedPhone = maskedPhone,
+                    message = message
+                )
+            },
+            onFailure = { err ->
+                OperatorOtpResult.Error(
+                    err.message?.takeIf { it.isNotBlank() } ?: "Could not send OTP. Please check your connection."
+                )
+            }
+        )
+    }
+
+    suspend fun resetOperatorPasswordWithOtp(
+        username: String,
+        otp: String,
+        newPassword: String,
+        reqId: String? = null
+    ): OperatorResetPasswordResult = withContext(Dispatchers.IO) {
+        val normalizedUser = username.trim().lowercase().ifBlank { "oneclicknet" }
+        val cleanOtp = otp.filter { it.isDigit() }.trim()
+        if (cleanOtp.length != 6) {
+            return@withContext OperatorResetPasswordResult.Error("Please enter the valid 6-digit OTP.")
+        }
+        val policy = PasswordPolicy.validate(newPassword)
+        if (!policy.isAllValid) {
+            return@withContext OperatorResetPasswordResult.Error(
+                policy.firstErrorMessage() ?: "Password does not meet security requirements."
+            )
+        }
+        val payload = JSONObject().apply {
+            put("username", normalizedUser)
+            put("otp", cleanOtp)
+            put("newPassword", newPassword)
+            if (!reqId.isNullOrBlank()) {
+                put("reqId", reqId.trim())
+            }
+        }
+        val result = postAuthApi(
+            path = "operator-reset-password",
+            jsonBody = payload,
+            defaultError = "Failed to reset operator password. Please verify the OTP and try again."
+        )
+        result.fold(
+            onSuccess = { json ->
+                val message = json.optString("message").takeIf { it.isNotBlank() }
+                    ?: "Password updated successfully."
+                OperatorResetPasswordResult.Success(message)
+            },
+            onFailure = { err ->
+                OperatorResetPasswordResult.Error(
+                    err.message?.takeIf { it.isNotBlank() } ?: "Failed to reset operator password. Please try again."
+                )
+            }
+        )
     }
 
     suspend fun fetchMsg91TokenAuthIfPresent(): String? = null
@@ -1508,7 +1795,7 @@ class OneClickRepository(context: Context) {
             put("action", "update_password")
             put("username", operatorId)
             put("newPassword", newPassword)
-            put("resetChannel", "MSG91_WIDGET")
+            put("resetChannel", "SERVER_API")
         }
         postOperatorApi("/password", payload).map { Unit }
     }
