@@ -173,8 +173,27 @@ object InAppUpdater {
         UpdateCheckResult.Failed("Could not reach update server")
     }
 
+    fun resolveEffectiveVersionCode(
+        remoteVersionCode: Int = 0,
+        remoteBuildNumber: Int = 0,
+        versionLabel: String = ""
+    ): Int {
+        val fromBuildNum = if (remoteBuildNumber > 0) {
+            if (remoteBuildNumber < 100) 100 + remoteBuildNumber else remoteBuildNumber
+        } else 0
+        val labelDigits = Regex("\\d+").findAll(versionLabel).lastOrNull()?.value?.toIntOrNull() ?: 0
+        val fromLabel = if (labelDigits > 0) {
+            if (labelDigits < 100) 100 + labelDigits else labelDigits
+        } else 0
+        return maxOf(remoteVersionCode.coerceAtLeast(0), fromBuildNum, fromLabel)
+    }
+
     private fun fetchFromBackendApi(): AppUpdateInfo? {
-        val endpoints = listOf(PRIMARY_APP_UPDATE_API_URL, SECONDARY_APP_UPDATE_API_URL)
+        val cacheBuster = System.currentTimeMillis()
+        val endpoints = listOf(
+            "$PRIMARY_APP_UPDATE_API_URL&t=$cacheBuster",
+            "$SECONDARY_APP_UPDATE_API_URL&t=$cacheBuster"
+        )
         for (endpoint in endpoints) {
             val parsed = try {
                 val req = Request.Builder()
@@ -206,21 +225,32 @@ object InAppUpdater {
                         payload.optString("version")
                     ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty().trim()
 
-                    val explicitCode = listOf(
-                        payload.optInt("versionCode", -1),
-                        payload.optInt("version_code", -1),
-                        payload.optInt("buildIndex", -1),
-                        payload.optInt("build_index", -1),
-                        payload.optInt("runNumber", -1),
-                        payload.optInt("run_number", -1),
-                        payload.optInt("latestVersionCode", -1),
-                        payload.optString("versionCode").toIntOrNull() ?: -1,
-                        payload.optString("buildIndex").toIntOrNull() ?: -1
-                    ).firstOrNull { it > 0 }
-                    val parsedCode = explicitCode
-                        ?: Regex("\\d+").find(versionLabelRaw)?.value?.toIntOrNull()
-                            ?.let { if (it < 100) 100 + it else it }
-                        ?: return@use null
+                    val remoteVersionCode = listOf(
+                        payload.optInt("versionCode", 0),
+                        payload.optInt("version_code", 0),
+                        payload.optInt("buildIndex", 0),
+                        payload.optInt("build_index", 0),
+                        payload.optInt("latestVersionCode", 0),
+                        payload.optString("versionCode").toIntOrNull() ?: 0,
+                        payload.optString("buildIndex").toIntOrNull() ?: 0
+                    ).maxOrNull() ?: 0
+
+                    val remoteBuildNumber = listOf(
+                        payload.optInt("buildNumber", 0),
+                        payload.optInt("build_number", 0),
+                        payload.optInt("runNumber", 0),
+                        payload.optInt("run_number", 0),
+                        payload.optInt("build", 0),
+                        payload.optString("buildNumber").toIntOrNull() ?: 0,
+                        payload.optString("runNumber").toIntOrNull() ?: 0
+                    ).maxOrNull() ?: 0
+
+                    val parsedCode = resolveEffectiveVersionCode(
+                        remoteVersionCode = remoteVersionCode,
+                        remoteBuildNumber = remoteBuildNumber,
+                        versionLabel = versionLabelRaw
+                    )
+                    if (parsedCode <= 0) return@use null
 
                     val versionLabel = versionLabelRaw.ifBlank { "v$parsedCode" }
 
@@ -300,15 +330,25 @@ object InAppUpdater {
                     .get()
                     .await()
                 val data = snap?.data ?: return@withTimeoutOrNull null
-                val remoteIndex = (data["versionCode"] as? Number)?.toInt()
-                    ?: (data["buildIndex"] as? Number)?.toInt()
-                    ?: data["versionCode"]?.toString()?.toIntOrNull()
-                    ?: data["buildIndex"]?.toString()?.toIntOrNull()
-                    ?: return@withTimeoutOrNull null
-
-                val versionLabel = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
+                val rawVersionCode = maxOf(
+                    (data["versionCode"] as? Number)?.toInt() ?: data["versionCode"]?.toString()?.toIntOrNull() ?: 0,
+                    (data["buildIndex"] as? Number)?.toInt() ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
+                )
+                val rawBuildNumber = maxOf(
+                    (data["buildNumber"] as? Number)?.toInt() ?: data["buildNumber"]?.toString()?.toIntOrNull() ?: 0,
+                    (data["runNumber"] as? Number)?.toInt() ?: data["runNumber"]?.toString()?.toIntOrNull() ?: 0
+                )
+                val versionLabelRaw = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
                     ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
-                    ?: "v$remoteIndex"
+                    ?: ""
+                val remoteIndex = resolveEffectiveVersionCode(
+                    remoteVersionCode = rawVersionCode,
+                    remoteBuildNumber = rawBuildNumber,
+                    versionLabel = versionLabelRaw
+                )
+                if (remoteIndex <= 0) return@withTimeoutOrNull null
+
+                val versionLabel = versionLabelRaw.ifBlank { "v$remoteIndex" }
 
                 val fileName = (data["fileName"] as? String)?.takeIf { it.isNotBlank() }
                     ?: "OneClickAdmin_Sync-$versionLabel.apk"
@@ -349,15 +389,26 @@ object InAppUpdater {
                 val json = JSONObject(body)
                 val fields = json.optJSONObject("fields") ?: return null
 
-                val remoteIndex = fields.optJSONObject("versionCode")
-                    ?.optString("integerValue")?.toIntOrNull()
-                    ?: fields.optJSONObject("buildIndex")
-                        ?.optString("integerValue")?.toIntOrNull() ?: return null
-
-                val versionLabel = fields.optJSONObject("versionName")
+                val rawVersionCode = maxOf(
+                    fields.optJSONObject("versionCode")?.optString("integerValue")?.toIntOrNull() ?: 0,
+                    fields.optJSONObject("buildIndex")?.optString("integerValue")?.toIntOrNull() ?: 0
+                )
+                val rawBuildNumber = maxOf(
+                    fields.optJSONObject("buildNumber")?.optString("integerValue")?.toIntOrNull() ?: 0,
+                    fields.optJSONObject("runNumber")?.optString("integerValue")?.toIntOrNull() ?: 0
+                )
+                val versionLabelRaw = fields.optJSONObject("versionName")
                     ?.optString("stringValue")?.takeIf { it.isNotBlank() }
                     ?: fields.optJSONObject("versionLabel")
-                        ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: "v$remoteIndex"
+                        ?.optString("stringValue")?.takeIf { it.isNotBlank() } ?: ""
+                val remoteIndex = resolveEffectiveVersionCode(
+                    remoteVersionCode = rawVersionCode,
+                    remoteBuildNumber = rawBuildNumber,
+                    versionLabel = versionLabelRaw
+                )
+                if (remoteIndex <= 0) return null
+
+                val versionLabel = versionLabelRaw.ifBlank { "v$remoteIndex" }
 
                 val fileName = fields.optJSONObject("fileName")
                     ?.optString("stringValue")?.takeIf { it.isNotBlank() }
@@ -412,11 +463,14 @@ object InAppUpdater {
                 val versionLabel = tagName.ifBlank { "latest" }
                 val releaseNotes = json.optString("body").trim()
                 val bodyVersionCode = Regex("""versionCode\s*`?(\d+)`?""", RegexOption.IGNORE_CASE)
-                    .find(releaseNotes)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                val tagNumber = Regex("\\d+").find(tagName)?.value?.toIntOrNull()
-                val remoteCode = bodyVersionCode
-                    ?: tagNumber?.let { if (it < 100) 100 + it else it }
-                    ?: return null
+                    .find(releaseNotes)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+                val tagNumber = Regex("\\d+").find(tagName)?.value?.toIntOrNull() ?: 0
+                val remoteCode = resolveEffectiveVersionCode(
+                    remoteVersionCode = bodyVersionCode,
+                    remoteBuildNumber = tagNumber,
+                    versionLabel = versionLabel
+                )
+                if (remoteCode <= 0) return null
 
                 val assets = json.optJSONArray("assets")
                 var chosenUrl = ""

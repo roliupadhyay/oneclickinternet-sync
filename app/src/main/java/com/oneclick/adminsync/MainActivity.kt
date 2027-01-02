@@ -300,15 +300,25 @@ class MainActivity : ComponentActivity() {
               db.collection("app_config").document("admin_sync_update")
                 .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
                   val data = snap?.data ?: return@addSnapshotListener
-                  val remoteCode = (data["versionCode"] as? Number)?.toInt()
-                    ?: (data["buildIndex"] as? Number)?.toInt()
-                    ?: data["versionCode"]?.toString()?.toIntOrNull()
-                    ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
+                  val rawVersionCode = maxOf(
+                    (data["versionCode"] as? Number)?.toInt() ?: data["versionCode"]?.toString()?.toIntOrNull() ?: 0,
+                    (data["buildIndex"] as? Number)?.toInt() ?: data["buildIndex"]?.toString()?.toIntOrNull() ?: 0
+                  )
+                  val rawBuildNumber = maxOf(
+                    (data["buildNumber"] as? Number)?.toInt() ?: data["buildNumber"]?.toString()?.toIntOrNull() ?: 0,
+                    (data["runNumber"] as? Number)?.toInt() ?: data["runNumber"]?.toString()?.toIntOrNull() ?: 0
+                  )
+                  val versionNameRaw = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: ""
+                  val remoteCode = InAppUpdater.resolveEffectiveVersionCode(
+                    remoteVersionCode = rawVersionCode,
+                    remoteBuildNumber = rawBuildNumber,
+                    versionLabel = versionNameRaw
+                  )
 
                   if (remoteCode > BuildConfig.VERSION_CODE) {
-                    val versionName = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
-                      ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
-                      ?: "v$remoteCode"
+                    val versionName = versionNameRaw.ifBlank { "v$remoteCode" }
                     val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
                       ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
                       ?: InAppUpdater.DEFAULT_PROXY_DOWNLOAD_URL

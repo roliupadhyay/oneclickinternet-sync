@@ -76,14 +76,18 @@ jobs:
           echo "Release keystore SHA-256 fingerprint:"
           keytool -list -v -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -alias "$ALIAS_NAME" | grep -E "SHA256:|Alias name:|Owner:" || true
 
+          VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="v${GITHUB_RUN_NUMBER}"
+          echo "Building OneClickAdmin_Sync with versionCode=${VERSION_CODE}, versionName=${VERSION_NAME}"
+
           KEYSTORE_FILE="$KEYSTORE_FILE" \
           ANDROID_KEYSTORE_PATH="$ANDROID_KEYSTORE_PATH" \
           KEYSTORE_PASSWORD="$STORE_PASS" \
           KEY_ALIAS="$ALIAS_NAME" \
           KEY_PASSWORD="$KEY_PASS" \
           ./gradlew assembleRelease \
-            -PAPP_VERSION_CODE=${{ steps.version.outputs.version_code }} \
-            -PAPP_VERSION_NAME=${{ steps.version.outputs.version_name }} \
+            -PversionCode=$VERSION_CODE \
+            -PversionName=$VERSION_NAME \
             --no-daemon
 
       - name: Stage Versioned & Latest APKs
@@ -98,23 +102,23 @@ jobs:
             exit 1
           fi
           echo "Using APK: $APK_SOURCE"
-          cp "$APK_SOURCE" "release-output/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk"
+          cp "$APK_SOURCE" "release-output/OneClickAdmin_Sync-v${{ github.run_number }}.apk"
           cp "$APK_SOURCE" "release-output/OneClickAdmin_Sync-latest.apk"
-          cp "$APK_SOURCE" "release-output/AdminSync-${{ steps.version.outputs.version_name }}.apk"
+          cp "$APK_SOURCE" "release-output/AdminSync-v${{ github.run_number }}.apk"
           cp "$APK_SOURCE" "release-output/AdminSync-latest.apk"
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.version_name }}
-          name: OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}
+          tag_name: v${{ github.run_number }}
+          name: OneClickAdmin_Sync v${{ github.run_number }}
           body: |
-            Automated signed release build of **OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.version_code }}`).
-            Download `OneClickAdmin_Sync-latest.apk` or `AdminSync-latest.apk` or update directly inside the app.
+            Automated signed release build of **OneClickAdmin_Sync v${{ github.run_number }}** (versionCode `${{ steps.version.outputs.version_code }}`).
+            Download `OneClickAdmin_Sync-v${{ github.run_number }}.apk` or `OneClickAdmin_Sync-latest.apk`, or update directly inside the app.
           files: |
-            release-output/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk
+            release-output/OneClickAdmin_Sync-v${{ github.run_number }}.apk
             release-output/OneClickAdmin_Sync-latest.apk
-            release-output/AdminSync-${{ steps.version.outputs.version_name }}.apk
+            release-output/AdminSync-v${{ github.run_number }}.apk
             release-output/AdminSync-latest.apk
           make_latest: true
           draft: false

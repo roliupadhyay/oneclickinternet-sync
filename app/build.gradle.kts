@@ -16,11 +16,15 @@ android {
     applicationId = "com.oneclick.adminsync"
     minSdk = 24
     targetSdk = 37
-    val rawPropVersionCode = project.findProperty("APP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull()
     val envRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.trim()?.toIntOrNull()
-    val propVersionCode = (rawPropVersionCode ?: ((envRunNumber ?: 1) + 100)).coerceAtLeast(101)
+    val propVersionCode = project.findProperty("versionCode")?.toString()?.trim()?.toIntOrNull()
+      ?: project.findProperty("APP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull()
+      ?: envRunNumber?.let { 100 + it }
+      ?: 184
     val defaultVersionName = "v${envRunNumber ?: (propVersionCode - 100).coerceAtLeast(1)}"
-    val propVersionName = project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: defaultVersionName
+    val propVersionName = project.findProperty("versionName")?.toString()?.trim()?.takeIf { it.isNotBlank() }
+      ?: project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotBlank() }
+      ?: defaultVersionName
     versionCode = propVersionCode
     versionName = propVersionName
 
