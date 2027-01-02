@@ -526,22 +526,33 @@ fun DashboardScreen(
                 isDownloadingUpdate = false
                 result.fold(
                     onSuccess = { apkFile ->
-                        downloadProgress = 100
-                        downloadedApkFile = apkFile
-                        updateErrorText = null
                         if (InAppUpdater.isApkReadyToInstall(apkFile)) {
+                            downloadProgress = 100
+                            downloadedApkFile = apkFile
+                            updateErrorText = null
                             val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                             autoInstall.fold(
                                 onSuccess = { launched ->
                                     needsInstallPermissionHint = !launched
                                 },
                                 onFailure = { err ->
-                                    updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                                    if (!InAppUpdater.isApkReadyToInstall(apkFile)) {
+                                        downloadedApkFile = null
+                                        downloadProgress = 0
+                                    }
+                                    updateErrorText = err.message ?: "Installer could not start. Please retry."
                                 }
                             )
+                        } else {
+                            runCatching { if (apkFile.exists()) apkFile.delete() }
+                            downloadedApkFile = null
+                            downloadProgress = 0
+                            updateErrorText = "Downloaded update file is incomplete or invalid (expected a valid APK > 1 MB). Please tap Retry Download & Install."
                         }
                     },
                     onFailure = { err ->
+                        downloadedApkFile = null
+                        downloadProgress = 0
                         updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
                     }
                 )
@@ -4762,10 +4773,10 @@ fun DashboardScreen(
                     isDownloadingUpdate = false
                     result.fold(
                         onSuccess = { apkFile ->
-                            downloadProgress = 100
-                            downloadedApkFile = apkFile
-                            updateErrorText = null
                             if (InAppUpdater.isApkReadyToInstall(apkFile)) {
+                                downloadProgress = 100
+                                downloadedApkFile = apkFile
+                                updateErrorText = null
                                 val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                                 autoInstall.fold(
                                     onSuccess = { launched ->
@@ -4779,12 +4790,23 @@ fun DashboardScreen(
                                         }
                                     },
                                     onFailure = { err ->
-                                        updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                                        if (!InAppUpdater.isApkReadyToInstall(apkFile)) {
+                                            downloadedApkFile = null
+                                            downloadProgress = 0
+                                        }
+                                        updateErrorText = err.message ?: "Installer could not start. Please retry."
                                     }
                                 )
+                            } else {
+                                runCatching { if (apkFile.exists()) apkFile.delete() }
+                                downloadedApkFile = null
+                                downloadProgress = 0
+                                updateErrorText = "Downloaded update file is incomplete or invalid (expected a valid APK > 1 MB). Please tap Retry Download & Install."
                             }
                         },
                         onFailure = { err ->
+                            downloadedApkFile = null
+                            downloadProgress = 0
                             updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
                         }
                     )
@@ -4805,7 +4827,11 @@ fun DashboardScreen(
                         }
                     },
                     onFailure = { err ->
-                        updateErrorText = "Installer error: ${err.message ?: "Unable to launch package installer"}"
+                        if (!InAppUpdater.isApkReadyToInstall(apkFile)) {
+                            downloadedApkFile = null
+                            downloadProgress = 0
+                        }
+                        updateErrorText = err.message ?: "Unable to launch package installer. Please retry."
                     }
                 )
             },

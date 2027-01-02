@@ -122,7 +122,9 @@ object InAppUpdater {
     private const val BUFFER_SIZE_BYTES = 65_536 // 64 KB buffer
     private const val PROGRESS_TICK_MS = 150L
     private const val MIN_PARALLEL_SIZE_BYTES = 1_048_576L // 1 MB threshold for multi-range split
-    private const val MIN_VALID_APK_SIZE_BYTES = 1_000_000L
+    private const val MIN_VALID_APK_SIZE_BYTES = 1_048_576L // Strictly > 1 MB (1 MiB)
+    private const val INVALID_APK_ERROR_MESSAGE =
+        "Downloaded update file is incomplete or invalid (expected a valid APK > 1 MB). Please tap Retry Download & Install."
 
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -204,7 +206,7 @@ object InAppUpdater {
                         payload.optString("version")
                     ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty().trim()
 
-                    val parsedCode = listOf(
+                    val explicitCode = listOf(
                         payload.optInt("versionCode", -1),
                         payload.optInt("version_code", -1),
                         payload.optInt("buildIndex", -1),
@@ -213,9 +215,12 @@ object InAppUpdater {
                         payload.optInt("run_number", -1),
                         payload.optInt("latestVersionCode", -1),
                         payload.optString("versionCode").toIntOrNull() ?: -1,
-                        payload.optString("buildIndex").toIntOrNull() ?: -1,
-                        Regex("\\d+").find(versionLabelRaw)?.value?.toIntOrNull() ?: -1
-                    ).firstOrNull { it > 0 } ?: return@use null
+                        payload.optString("buildIndex").toIntOrNull() ?: -1
+                    ).firstOrNull { it > 0 }
+                    val parsedCode = explicitCode
+                        ?: Regex("\\d+").find(versionLabelRaw)?.value?.toIntOrNull()
+                            ?.let { if (it < 100) 100 + it else it }
+                        ?: return@use null
 
                     val versionLabel = versionLabelRaw.ifBlank { "v$parsedCode" }
 
@@ -404,9 +409,14 @@ object InAppUpdater {
 
                 val json = JSONObject(body)
                 val tagName = json.optString("tag_name").trim()
-                val remoteCode = Regex("\\d+").find(tagName)?.value?.toIntOrNull() ?: return null
-                val versionLabel = tagName.ifBlank { "v$remoteCode" }
+                val versionLabel = tagName.ifBlank { "latest" }
                 val releaseNotes = json.optString("body").trim()
+                val bodyVersionCode = Regex("""versionCode\s*`?(\d+)`?""", RegexOption.IGNORE_CASE)
+                    .find(releaseNotes)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val tagNumber = Regex("\\d+").find(tagName)?.value?.toIntOrNull()
+                val remoteCode = bodyVersionCode
+                    ?: tagNumber?.let { if (it < 100) 100 + it else it }
+                    ?: return null
 
                 val assets = json.optJSONArray("assets")
                 var chosenUrl = ""
@@ -497,23 +507,28 @@ object InAppUpdater {
                             onProgress = onProgress
                         )
                     }
-                    if (turboResult.isSuccess && isValidApkFile(apkFile, probe.contentLength)) {
-                        emitProgressMain(
-                            onProgress,
-                            DownloadProgressSnapshot(
-                                progressPercent = 100,
-                                downloadedBytes = apkFile.length(),
-                                totalBytes = apkFile.length(),
-                                speedBytesPerSec = 0.0,
-                                activeThreads = TURBO_THREAD_COUNT,
-                                modeLabel = "4-Thread Turbo"
+                    if (turboResult.isSuccess) {
+                        if (isValidApkFile(apkFile, probe.contentLength)) {
+                            emitProgressMain(
+                                onProgress,
+                                DownloadProgressSnapshot(
+                                    progressPercent = 100,
+                                    downloadedBytes = apkFile.length(),
+                                    totalBytes = apkFile.length(),
+                                    speedBytesPerSec = 0.0,
+                                    activeThreads = TURBO_THREAD_COUNT,
+                                    modeLabel = "4-Thread Turbo"
+                                )
                             )
-                        )
-                        return@withContext Result.success(apkFile)
+                            return@withContext Result.success(apkFile)
+                        } else {
+                            lastError = IllegalStateException(INVALID_APK_ERROR_MESSAGE)
+                        }
+                    } else {
+                        val err = turboResult.exceptionOrNull()
+                        if (err is CancellationException) throw err
+                        if (err != null) lastError = err
                     }
-                    val err = turboResult.exceptionOrNull()
-                    if (err is CancellationException) throw err
-                    if (err != null) lastError = err
                 }
 
                 // 2. Fallback Engine A: High-Speed 64 KB Single-Stream HTTP Download
@@ -527,37 +542,8 @@ object InAppUpdater {
                         onProgress = onProgress
                     )
                 }
-                if (singleResult.isSuccess && isValidApkFile(apkFile, -1L)) {
-                    val finalSize = apkFile.length()
-                    emitProgressMain(
-                        onProgress,
-                        DownloadProgressSnapshot(
-                            progressPercent = 100,
-                            downloadedBytes = finalSize,
-                            totalBytes = finalSize,
-                            speedBytesPerSec = 0.0,
-                            activeThreads = 1,
-                            modeLabel = "Fast Stream"
-                        )
-                    )
-                    return@withContext Result.success(apkFile)
-                }
-                val singleErr = singleResult.exceptionOrNull()
-                if (singleErr is CancellationException) throw singleErr
-                if (singleErr != null) lastError = singleErr
-
-                // If probe.resolvedUrl differed (e.g. short-lived redirect), retry candidateUrl directly before DM
-                if (streamTargetUrl != candidateUrl) {
-                    if (apkFile.exists()) apkFile.delete()
-                    val directResult = runCatching {
-                        downloadSingleStream(
-                            url = candidateUrl,
-                            knownTotalBytes = -1L,
-                            targetFile = apkFile,
-                            onProgress = onProgress
-                        )
-                    }
-                    if (directResult.isSuccess && isValidApkFile(apkFile, -1L)) {
+                if (singleResult.isSuccess) {
+                    if (isValidApkFile(apkFile, -1L)) {
                         val finalSize = apkFile.length()
                         emitProgressMain(
                             onProgress,
@@ -571,10 +557,49 @@ object InAppUpdater {
                             )
                         )
                         return@withContext Result.success(apkFile)
+                    } else {
+                        lastError = IllegalStateException(INVALID_APK_ERROR_MESSAGE)
                     }
-                    val directErr = directResult.exceptionOrNull()
-                    if (directErr is CancellationException) throw directErr
-                    if (directErr != null) lastError = directErr
+                } else {
+                    val singleErr = singleResult.exceptionOrNull()
+                    if (singleErr is CancellationException) throw singleErr
+                    if (singleErr != null) lastError = singleErr
+                }
+
+                // If probe.resolvedUrl differed (e.g. short-lived redirect), retry candidateUrl directly before DM
+                if (streamTargetUrl != candidateUrl) {
+                    if (apkFile.exists()) apkFile.delete()
+                    val directResult = runCatching {
+                        downloadSingleStream(
+                            url = candidateUrl,
+                            knownTotalBytes = -1L,
+                            targetFile = apkFile,
+                            onProgress = onProgress
+                        )
+                    }
+                    if (directResult.isSuccess) {
+                        if (isValidApkFile(apkFile, -1L)) {
+                            val finalSize = apkFile.length()
+                            emitProgressMain(
+                                onProgress,
+                                DownloadProgressSnapshot(
+                                    progressPercent = 100,
+                                    downloadedBytes = finalSize,
+                                    totalBytes = finalSize,
+                                    speedBytesPerSec = 0.0,
+                                    activeThreads = 1,
+                                    modeLabel = "Fast Stream"
+                                )
+                            )
+                            return@withContext Result.success(apkFile)
+                        } else {
+                            lastError = IllegalStateException(INVALID_APK_ERROR_MESSAGE)
+                        }
+                    } else {
+                        val directErr = directResult.exceptionOrNull()
+                        if (directErr is CancellationException) throw directErr
+                        if (directErr != null) lastError = directErr
+                    }
                 }
 
                 // 3. Fallback Engine B: Android System DownloadManager
@@ -586,29 +611,34 @@ object InAppUpdater {
                     targetCacheFile = apkFile,
                     onProgress = onProgress
                 )
-                if (dmResult.isSuccess && isValidApkFile(apkFile, -1L)) {
-                    val finalSize = apkFile.length()
-                    emitProgressMain(
-                        onProgress,
-                        DownloadProgressSnapshot(
-                            progressPercent = 100,
-                            downloadedBytes = finalSize,
-                            totalBytes = finalSize,
-                            speedBytesPerSec = 0.0,
-                            activeThreads = 1,
-                            modeLabel = "System DownloadManager"
+                if (dmResult.isSuccess) {
+                    if (isValidApkFile(apkFile, -1L)) {
+                        val finalSize = apkFile.length()
+                        emitProgressMain(
+                            onProgress,
+                            DownloadProgressSnapshot(
+                                progressPercent = 100,
+                                downloadedBytes = finalSize,
+                                totalBytes = finalSize,
+                                speedBytesPerSec = 0.0,
+                                activeThreads = 1,
+                                modeLabel = "System DownloadManager"
+                            )
                         )
-                    )
-                    return@withContext Result.success(apkFile)
+                        return@withContext Result.success(apkFile)
+                    } else {
+                        lastError = IllegalStateException(INVALID_APK_ERROR_MESSAGE)
+                    }
+                } else {
+                    val dmErr = dmResult.exceptionOrNull()
+                    if (dmErr is CancellationException) throw dmErr
+                    if (dmErr != null) lastError = dmErr
                 }
-                val dmErr = dmResult.exceptionOrNull()
-                if (dmErr is CancellationException) throw dmErr
-                if (dmErr != null) lastError = dmErr
             }
 
             if (apkFile.exists()) apkFile.delete()
             Result.failure(
-                lastError ?: IllegalStateException("Downloaded update file is incomplete. Please retry.")
+                lastError ?: IllegalStateException(INVALID_APK_ERROR_MESSAGE)
             )
         } catch (e: CancellationException) {
             if (apkFile.exists()) apkFile.delete()
@@ -1006,6 +1036,7 @@ object InAppUpdater {
                                         input.copyTo(output, BUFFER_SIZE_BYTES)
                                     }
                                 }
+                                if (extFile.exists()) extFile.delete()
                             }
                             return@withContext Result.success(targetCacheFile)
                         }
@@ -1082,6 +1113,13 @@ object InAppUpdater {
      */
     fun installDownloadedApk(context: Context, apkFile: File): Result<Boolean> {
         return try {
+            if (!isApkReadyToInstall(apkFile)) {
+                if (apkFile.exists()) {
+                    runCatching { apkFile.delete() }
+                }
+                return Result.failure(IllegalStateException(INVALID_APK_ERROR_MESSAGE))
+            }
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                 !context.packageManager.canRequestPackageInstalls()
             ) {

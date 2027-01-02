@@ -18,8 +18,9 @@ android {
     targetSdk = 37
     val rawPropVersionCode = project.findProperty("APP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull()
     val envRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.trim()?.toIntOrNull()
-    val propVersionCode = (rawPropVersionCode ?: envRunNumber ?: 1).coerceAtLeast(1)
-    val propVersionName = project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "v$propVersionCode"
+    val propVersionCode = (rawPropVersionCode ?: ((envRunNumber ?: 1) + 100)).coerceAtLeast(101)
+    val defaultVersionName = "v${envRunNumber ?: (propVersionCode - 100).coerceAtLeast(1)}"
+    val propVersionName = project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: defaultVersionName
     versionCode = propVersionCode
     versionName = propVersionName
 

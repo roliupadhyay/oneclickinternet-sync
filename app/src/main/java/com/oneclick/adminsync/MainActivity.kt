@@ -289,7 +289,13 @@ class MainActivity : ComponentActivity() {
                 (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
               ) {
                 needsInstallPermissionHint = false
-                InAppUpdater.installDownloadedApk(context, downloadedApkFile!!)
+                InAppUpdater.installDownloadedApk(context, downloadedApkFile!!).onFailure { err ->
+                  if (!InAppUpdater.isApkReadyToInstall(downloadedApkFile!!)) {
+                    downloadedApkFile = null
+                    downloadProgress = 0
+                  }
+                  updateErrorText = err.message ?: "Downloaded APK is incomplete. Please tap Retry Download & Install."
+                }
               }
             }
             rootLifecycleOwner.lifecycle.addObserver(observer)
@@ -390,22 +396,33 @@ class MainActivity : ComponentActivity() {
                 isDownloadingUpdate = false
                 result.fold(
                   onSuccess = { apkFile ->
-                    downloadProgress = 100
-                    downloadedApkFile = apkFile
-                    updateErrorText = null
                     if (InAppUpdater.isApkReadyToInstall(apkFile)) {
+                      downloadProgress = 100
+                      downloadedApkFile = apkFile
+                      updateErrorText = null
                       val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                       autoInstall.fold(
                         onSuccess = { launched ->
                           needsInstallPermissionHint = !launched
                         },
                         onFailure = { err ->
-                          updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                          if (!InAppUpdater.isApkReadyToInstall(apkFile)) {
+                            downloadedApkFile = null
+                            downloadProgress = 0
+                          }
+                          updateErrorText = err.message ?: "Installer could not start. Please retry."
                         }
                       )
+                    } else {
+                      runCatching { if (apkFile.exists()) apkFile.delete() }
+                      downloadedApkFile = null
+                      downloadProgress = 0
+                      updateErrorText = "Downloaded update file is incomplete or invalid (expected a valid APK > 1 MB). Please tap Retry Download & Install."
                     }
                   },
                   onFailure = { err ->
+                    downloadedApkFile = null
+                    downloadProgress = 0
                     updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
                   }
                 )
@@ -477,10 +494,10 @@ class MainActivity : ComponentActivity() {
                   isDownloadingUpdate = false
                   result.fold(
                     onSuccess = { apkFile ->
-                      downloadProgress = 100
-                      downloadedApkFile = apkFile
-                      updateErrorText = null
                       if (InAppUpdater.isApkReadyToInstall(apkFile)) {
+                        downloadProgress = 100
+                        downloadedApkFile = apkFile
+                        updateErrorText = null
                         val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                         autoInstall.fold(
                           onSuccess = { launched ->
@@ -494,12 +511,23 @@ class MainActivity : ComponentActivity() {
                             }
                           },
                           onFailure = { err ->
-                            updateErrorText = "Tap Install Now: ${err.message ?: "Installer could not start"}"
+                            if (!InAppUpdater.isApkReadyToInstall(apkFile)) {
+                              downloadedApkFile = null
+                              downloadProgress = 0
+                            }
+                            updateErrorText = err.message ?: "Installer could not start. Please retry."
                           }
                         )
+                      } else {
+                        runCatching { if (apkFile.exists()) apkFile.delete() }
+                        downloadedApkFile = null
+                        downloadProgress = 0
+                        updateErrorText = "Downloaded update file is incomplete or invalid (expected a valid APK > 1 MB). Please tap Retry Download & Install."
                       }
                     },
                     onFailure = { err ->
+                      downloadedApkFile = null
+                      downloadProgress = 0
                       updateErrorText = "Download failed: ${err.message ?: "Check network connection"}"
                     }
                   )
@@ -520,7 +548,11 @@ class MainActivity : ComponentActivity() {
                     }
                   },
                   onFailure = { err ->
-                    updateErrorText = "Installer error: ${err.message ?: "Unable to launch package installer"}"
+                    if (!InAppUpdater.isApkReadyToInstall(apkFile)) {
+                      downloadedApkFile = null
+                      downloadProgress = 0
+                    }
+                    updateErrorText = err.message ?: "Unable to launch package installer. Please retry."
                   }
                 )
               },
