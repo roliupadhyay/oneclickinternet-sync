@@ -249,7 +249,13 @@ fun CreateCustomBillDialog(
         mutableStateOf(if (editingBill != null) editingBill.utrId else "")
     }
     var baseMonths by remember(seedBill?.id) {
-        mutableIntStateOf((seedBill?.baseMonths ?: 0).takeIf { it > 0 } ?: ((initialValidityDaysInt / 30).coerceIn(1, 12)))
+        val inferred = when {
+            (seedBill?.baseMonths ?: 0) > 0 -> seedBill!!.baseMonths
+            initialValidityDaysInt >= 720 -> 24
+            initialValidityDaysInt in 360..370 -> 12
+            else -> (initialValidityDaysInt / 30).coerceIn(1, 24)
+        }
+        mutableIntStateOf(if (inferred in BroadbandPlanCatalog.BASE_DURATION_MONTHS) inferred else inferred.coerceIn(1, 12))
     }
     var extraFreeMonths by remember(seedBill?.id) {
         mutableIntStateOf((seedBill?.extraFreeMonths ?: 0).coerceIn(0, 12))
@@ -266,6 +272,8 @@ fun CreateCustomBillDialog(
     }
     var promiseDate by remember(seedBill?.id) { mutableStateOf(seedBill?.promiseDate.orEmpty()) }
     var speedChipExpanded by remember { mutableStateOf(false) }
+    var baseDurationExpanded by remember { mutableStateOf(false) }
+    var extraFreeExpanded by remember { mutableStateOf(false) }
 
     var status by remember(seedBill?.id) {
         mutableStateOf(
@@ -570,7 +578,7 @@ fun CreateCustomBillDialog(
                         .testTag("custom_bill_address")
                 )
 
-                // Broadband Plan Dropdown (all 20 plans: 50/100/200/300/500 Mbps x 30/180/365/730 days)
+                // Broadband Plan Dropdown (official 35 tariff plans: 50/100/150/200/300/500 Mbps & 1 Gbps)
                 Text(
                     text = "Broadband Plan (${activePlans.size} Plans)",
                     style = MaterialTheme.typography.labelMedium,
@@ -596,7 +604,7 @@ fun CreateCustomBillDialog(
                             Text(
                                 text = selectedPlan?.let {
                                     "${it.speed} • ${it.validityDays} Days • ₹${it.amount.toInt()}"
-                                } ?: "Tap to pick from all 20 active plans",
+                                } ?: "Tap to pick from ${activePlans.size} official tariff plans",
                                 fontSize = 10.5.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -630,13 +638,20 @@ fun CreateCustomBillDialog(
                                 onClick = {
                                     selectedPlan = plan
                                     selectedPreset = "Broadband Plan"
+                                    val planBaseM = when {
+                                        plan.validityDays >= 720 -> 24
+                                        plan.validityDays in 360..370 -> 12
+                                        else -> (plan.validityDays / 30).coerceIn(1, 12)
+                                    }
+                                    baseMonths = planBaseM
+                                    val totalDays = BroadbandPlanCatalog.calculateTotalValidityDays(planBaseM, extraFreeMonths)
                                     itemTitle = plan.name
                                     amount = plan.amount.toLong().toString()
-                                    validityDays = plan.validityDays.toString()
+                                    validityDays = totalDays.toString()
                                     speedLabel = plan.speed
                                     expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(
                                         activationDateIso,
-                                        plan.validityDays
+                                        totalDays
                                     )
                                     errorText = null
                                     planDropdownExpanded = false
@@ -910,13 +925,20 @@ fun CreateCustomBillDialog(
                                             val p = selectedPlan ?: activePlans.firstOrNull()
                                             selectedPlan = p
                                             p?.let {
+                                                val planBaseM = when {
+                                                    it.validityDays >= 720 -> 24
+                                                    it.validityDays in 360..370 -> 12
+                                                    else -> (it.validityDays / 30).coerceIn(1, 12)
+                                                }
+                                                baseMonths = planBaseM
+                                                val totalDays = BroadbandPlanCatalog.calculateTotalValidityDays(planBaseM, extraFreeMonths)
                                                 itemTitle = it.name
                                                 amount = it.amount.toLong().toString()
-                                                validityDays = it.validityDays.toString()
+                                                validityDays = totalDays.toString()
                                                 speedLabel = it.speed
                                                 expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(
                                                     activationDateIso,
-                                                    it.validityDays
+                                                    totalDays
                                                 )
                                             }
                                         }
@@ -1004,20 +1026,50 @@ fun CreateCustomBillDialog(
                     )
                 }
 
-                // Unified Speed-Only Plan + Base Months + Adjacent Extra Free Months
-                val speedChoices = remember {
-                    listOf("20 Mbps", "30 Mbps", "40 Mbps", "50 Mbps", "100 Mbps", "150 Mbps", "200 Mbps", "300 Mbps", "500 Mbps", "1 Gbps")
+                // Official OneClick Internet Tariff Matrix: Speed + Base Duration (1M-24M) + Extra Free Months (+0 to +12)
+                val speedChoices = BroadbandPlanCatalog.TARIFF_SPEED_OPTIONS
+                val matchedTariffAmount = BroadbandPlanCatalog.lookupTariffAmount(speedLabel, baseMonths)
+                val totalCombinedMonths = baseMonths + extraFreeMonths
+                val computedTotalDays = BroadbandPlanCatalog.calculateTotalValidityDays(baseMonths, extraFreeMonths)
+
+                fun applyTariffSelection(newSpeed: String, newBaseMonths: Int, newExtraMonths: Int, updateAmount: Boolean) {
+                    speedLabel = newSpeed
+                    baseMonths = newBaseMonths
+                    extraFreeMonths = newExtraMonths
+                    val totalDays = BroadbandPlanCatalog.calculateTotalValidityDays(newBaseMonths, newExtraMonths)
+                    if (newSpeed.isNotBlank() && selectedPreset == "Broadband Plan") {
+                        itemTitle = "$newSpeed Unlimited Fiber - ${BroadbandPlanCatalog.formatMonthLabel(newBaseMonths)}"
+                    }
+                    if (updateAmount) {
+                        val tariffPrice = BroadbandPlanCatalog.lookupTariffAmount(newSpeed, newBaseMonths)
+                        if (tariffPrice != null) {
+                            amount = tariffPrice.toString()
+                        }
+                    }
+                    selectedPlan = activePlans.firstOrNull {
+                        it.speed.equals(newSpeed, ignoreCase = true) &&
+                            it.validityDays == BroadbandPlanCatalog.calculateMonthsToDays(newBaseMonths)
+                    }
+                    validityDays = totalDays.toString()
+                    expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, totalDays)
+                    errorText = null
                 }
+
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { if (!isSaving) speedChipExpanded = true },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("custom_bill_speed_dropdown")
                     ) {
                         Text(
                             text = "Speed: ${speedLabel.ifBlank { "Select Speed" }}",
                             fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(Icons.Default.ArrowDropDown, contentDescription = "Pick Speed")
                     }
@@ -1026,11 +1078,33 @@ fun CreateCustomBillDialog(
                         onDismissRequest = { speedChipExpanded = false }
                     ) {
                         speedChoices.forEach { spd ->
+                            val rateHint = BroadbandPlanCatalog.lookupTariffAmount(spd, baseMonths)
                             DropdownMenuItem(
-                                text = { Text(spd, fontWeight = FontWeight.Medium) },
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(spd, fontWeight = FontWeight.Medium)
+                                        if (rateHint != null) {
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = "₹$rateHint",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF0D9488),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                },
                                 onClick = {
-                                    speedLabel = spd
-                                    if (selectedPreset == "Broadband Plan") itemTitle = "$spd Unlimited Fiber"
+                                    applyTariffSelection(
+                                        newSpeed = spd,
+                                        newBaseMonths = baseMonths,
+                                        newExtraMonths = extraFreeMonths,
+                                        updateAmount = true
+                                    )
                                     speedChipExpanded = false
                                 }
                             )
@@ -1038,43 +1112,170 @@ fun CreateCustomBillDialog(
                     }
                 }
 
+                // Side-by-side Base Duration (1M-24M) & + Extra Free Month (+0 to +12) Dropdowns
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Base Months ($baseMonths M)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items((1..12).toList()) { m ->
-                                FilterChip(
-                                    selected = baseMonths == m,
-                                    onClick = {
-                                        baseMonths = m
-                                        val totalDays = (baseMonths + extraFreeMonths) * 30
-                                        validityDays = totalDays.toString()
-                                        expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, totalDays)
-                                    },
-                                    label = { Text("${m}M", fontSize = 11.sp) }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Base Duration",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { if (!isSaving) baseDurationExpanded = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("custom_bill_base_duration_dropdown")
+                            ) {
+                                Text(
+                                    text = BroadbandPlanCatalog.formatMonthLabel(baseMonths),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Pick Base Duration", modifier = Modifier.size(18.dp))
+                            }
+                            DropdownMenu(
+                                expanded = baseDurationExpanded,
+                                onDismissRequest = { baseDurationExpanded = false }
+                            ) {
+                                BroadbandPlanCatalog.BASE_DURATION_MONTHS.forEach { m ->
+                                    val rateHint = BroadbandPlanCatalog.lookupTariffAmount(speedLabel, m)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(BroadbandPlanCatalog.formatMonthLabel(m), fontWeight = FontWeight.Medium)
+                                                if (rateHint != null) {
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Text(
+                                                        text = "₹$rateHint",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color(0xFF0D9488),
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            applyTariffSelection(
+                                                newSpeed = speedLabel,
+                                                newBaseMonths = m,
+                                                newExtraMonths = extraFreeMonths,
+                                                updateAmount = true
+                                            )
+                                            baseDurationExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("+ Extra Free (+$extraFreeMonths M)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D9488))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items((0..12).toList()) { fm ->
-                                FilterChip(
-                                    selected = extraFreeMonths == fm,
-                                    onClick = {
-                                        extraFreeMonths = fm
-                                        val totalDays = (baseMonths + extraFreeMonths) * 30
-                                        validityDays = totalDays.toString()
-                                        expiryDateIso = BroadbandPlanCatalog.calculateExpiryDate(activationDateIso, totalDays)
-                                    },
-                                    label = { Text("+$fm", fontSize = 11.sp) }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "+ Extra Free Month",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF0D9488)
+                        )
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { if (!isSaving) extraFreeExpanded = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("custom_bill_extra_free_dropdown")
+                            ) {
+                                Text(
+                                    text = BroadbandPlanCatalog.formatExtraMonthLabel(extraFreeMonths),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF0F766E),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = "Pick Extra Free Months",
+                                    tint = Color(0xFF0D9488),
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
+                            DropdownMenu(
+                                expanded = extraFreeExpanded,
+                                onDismissRequest = { extraFreeExpanded = false }
+                            ) {
+                                BroadbandPlanCatalog.EXTRA_FREE_MONTHS.forEach { fm ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (fm == 0) "+ 0 Month (No Bonus)" else BroadbandPlanCatalog.formatExtraMonthLabel(fm),
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (fm > 0) Color(0xFF0F766E) else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            applyTariffSelection(
+                                                newSpeed = speedLabel,
+                                                newBaseMonths = baseMonths,
+                                                newExtraMonths = fm,
+                                                updateAmount = false
+                                            )
+                                            extraFreeExpanded = false
+                                        }
+                                    )
+                                }
+                            }
                         }
+                    }
+                }
+
+                // Live Total Validity & Tariff Summary
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = Color(0xFF0D9488).copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Total Validity: ${baseMonths}M Base + ${extraFreeMonths}M Free = $totalCombinedMonths ${if (totalCombinedMonths == 1) "Month" else "Months"} ($computedTotalDays Days)",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F766E)
+                        )
+                        Text(
+                            text = buildString {
+                                if (expiryDateIso.isNotBlank()) {
+                                    append("Expires: ${BroadbandPlanCatalog.formatDisplayDate(expiryDateIso)} • ")
+                                }
+                                if (matchedTariffAmount != null) {
+                                    append("Official Tariff: ₹$matchedTariffAmount (editable)")
+                                } else {
+                                    append("Custom Rate (enter Amount manually)")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
@@ -1247,9 +1448,14 @@ fun CreateCustomBillDialog(
                         errorText = "Online/UPI payments require a strict 12-digit numeric UTR."
                         return@Button
                     }
-                    val resolvedPaidAmount = paidNow.toDoubleOrNull()?.coerceIn(0.0, parsedAmount) ?: parsedAmount
+                    val resolvedPaidAmount = paidNow.toDoubleOrNull()?.coerceIn(0.0, parsedAmount)
+                        ?: if (status.equals("Pending", ignoreCase = true)) 0.0 else parsedAmount
                     val resolvedPendingBalance = (parsedAmount - resolvedPaidAmount).coerceAtLeast(0.0)
-                    val resolvedStatus = if (resolvedPendingBalance > 0.0) "Partial" else status
+                    val resolvedStatus = when {
+                        resolvedPendingBalance <= 0.0 -> "Paid"
+                        resolvedPaidAmount > 0.0 -> "Partial"
+                        else -> "Pending"
+                    }
 
                     val resultingBill = if (editingBill != null) {
                         editingBill.copy(

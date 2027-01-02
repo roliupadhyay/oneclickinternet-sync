@@ -1191,7 +1191,8 @@ object InvoicePdfHelper {
             }
         )
         val extraMonthsLabel = if (item.baseMonths > 0 || item.extraFreeMonths > 0) {
-            "  •  Validity: ${item.baseMonths}M + ${item.extraFreeMonths}M Free"
+            val totalM = item.baseMonths + item.extraFreeMonths
+            "  •  Validity: ${item.baseMonths}M + ${item.extraFreeMonths}M Free (${totalM}M)"
         } else {
             ""
         }

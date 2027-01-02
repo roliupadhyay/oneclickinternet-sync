@@ -52,37 +52,83 @@ object BroadbandPlanCatalog {
         "Credit Card"
     )
 
-    /**
-     * Exact 20 broadband plans: 50 / 100 / 200 / 300 / 500 Mbps across
-     * 30 (1 Month), 180 (6 Months), 365 (12 Months), and 730 (24 Months) days.
-     */
-    val DEFAULT_PLANS: List<BroadbandPlanOption> = listOf(
-        // 50 Mbps
-        BroadbandPlanOption("50mbps_30d", "50 Mbps Unlimited Fiber - 1 Month", "50 Mbps", 30, 499.0),
-        BroadbandPlanOption("50mbps_180d", "50 Mbps Unlimited Fiber - 6 Months", "50 Mbps", 180, 2994.0),
-        BroadbandPlanOption("50mbps_365d", "50 Mbps Unlimited Fiber - 12 Months", "50 Mbps", 365, 5499.0),
-        BroadbandPlanOption("50mbps_730d", "50 Mbps Unlimited Fiber - 24 Months", "50 Mbps", 730, 9999.0),
-        // 100 Mbps
-        BroadbandPlanOption("100mbps_30d", "100 Mbps Unlimited Fiber - 1 Month", "100 Mbps", 30, 699.0),
-        BroadbandPlanOption("100mbps_180d", "100 Mbps Unlimited Fiber - 6 Months", "100 Mbps", 180, 3899.0),
-        BroadbandPlanOption("100mbps_365d", "100 Mbps Unlimited Fiber - 12 Months", "100 Mbps", 365, 6999.0),
-        BroadbandPlanOption("100mbps_730d", "100 Mbps Unlimited Fiber - 24 Months", "100 Mbps", 730, 12999.0),
-        // 200 Mbps
-        BroadbandPlanOption("200mbps_30d", "200 Mbps Unlimited Fiber - 1 Month", "200 Mbps", 30, 999.0),
-        BroadbandPlanOption("200mbps_180d", "200 Mbps Unlimited Fiber - 6 Months", "200 Mbps", 180, 5499.0),
-        BroadbandPlanOption("200mbps_365d", "200 Mbps Unlimited Fiber - 12 Months", "200 Mbps", 365, 9999.0),
-        BroadbandPlanOption("200mbps_730d", "200 Mbps Unlimited Fiber - 24 Months", "200 Mbps", 730, 18999.0),
-        // 300 Mbps
-        BroadbandPlanOption("300mbps_30d", "300 Mbps Unlimited Fiber - 1 Month", "300 Mbps", 30, 1299.0),
-        BroadbandPlanOption("300mbps_180d", "300 Mbps Unlimited Fiber - 6 Months", "300 Mbps", 180, 7199.0),
-        BroadbandPlanOption("300mbps_365d", "300 Mbps Unlimited Fiber - 12 Months", "300 Mbps", 365, 13499.0),
-        BroadbandPlanOption("300mbps_730d", "300 Mbps Unlimited Fiber - 24 Months", "300 Mbps", 730, 24999.0),
-        // 500 Mbps
-        BroadbandPlanOption("500mbps_30d", "500 Mbps Unlimited Fiber - 1 Month", "500 Mbps", 30, 1999.0),
-        BroadbandPlanOption("500mbps_180d", "500 Mbps Unlimited Fiber - 6 Months", "500 Mbps", 180, 10999.0),
-        BroadbandPlanOption("500mbps_365d", "500 Mbps Unlimited Fiber - 12 Months", "500 Mbps", 365, 19999.0),
-        BroadbandPlanOption("500mbps_730d", "500 Mbps Unlimited Fiber - 24 Months", "500 Mbps", 730, 36999.0)
+    val TARIFF_SPEED_OPTIONS: List<String> = listOf(
+        "20 Mbps",
+        "30 Mbps",
+        "40 Mbps",
+        "50 Mbps",
+        "100 Mbps",
+        "150 Mbps",
+        "200 Mbps",
+        "300 Mbps",
+        "500 Mbps",
+        "1 Gbps"
     )
+
+    val BASE_DURATION_MONTHS: List<Int> = listOf(
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 24
+    )
+
+    val EXTRA_FREE_MONTHS: List<Int> = (0..12).toList()
+
+    /**
+     * Official OneClick Internet Broadband tariff matrix (₹ all-inclusive).
+     * Speeds 20/30/40 Mbps and intermediate month counts (2,4,5,7-11) are left open
+     * for manual rate entry / custom discounts.
+     */
+    val TARIFF_RATE_MATRIX: Map<String, Map<Int, Int>> = linkedMapOf(
+        "50 Mbps" to mapOf(1 to 500, 3 to 1500, 6 to 2800, 12 to 5000, 24 to 9120),
+        "100 Mbps" to mapOf(1 to 600, 3 to 1800, 6 to 3300, 12 to 6000, 24 to 11400),
+        "150 Mbps" to mapOf(1 to 700, 3 to 2100, 6 to 3900, 12 to 7200, 24 to 13680),
+        "200 Mbps" to mapOf(1 to 1000, 3 to 3000, 6 to 5550, 12 to 10200, 24 to 19380),
+        "300 Mbps" to mapOf(1 to 1400, 3 to 4200, 6 to 7800, 12 to 14400, 24 to 27360),
+        "500 Mbps" to mapOf(1 to 2500, 3 to 7500, 6 to 14100, 12 to 26400, 24 to 50160),
+        "1 Gbps" to mapOf(1 to 3600, 3 to 10800, 6 to 19800, 12 to 36040, 24 to 68476)
+    )
+
+    fun lookupTariffAmount(speed: String, baseMonths: Int): Int? {
+        val normalized = speed.trim().replace(Regex("\\s+"), " ")
+        val entry = TARIFF_RATE_MATRIX.entries.firstOrNull {
+            it.key.equals(normalized, ignoreCase = true)
+        } ?: return null
+        return entry.value[baseMonths]
+    }
+
+    fun calculateMonthsToDays(months: Int): Int = when {
+        months <= 0 -> 0
+        months == 12 -> 365
+        months == 24 -> 730
+        else -> months * 30
+    }
+
+    fun calculateTotalValidityDays(baseMonths: Int, extraFreeMonths: Int): Int =
+        calculateMonthsToDays(baseMonths.coerceAtLeast(0)) +
+            calculateMonthsToDays(extraFreeMonths.coerceAtLeast(0))
+
+    fun formatMonthLabel(months: Int): String =
+        if (months == 1) "1 Month" else "$months Months"
+
+    fun formatExtraMonthLabel(months: Int): String =
+        if (months <= 1) "+ $months Month" else "+ $months Months"
+
+    /**
+     * Official 35 broadband tariff plans across 50 / 100 / 150 / 200 / 300 / 500 Mbps & 1 Gbps
+     * for 1M (30d), 3M (90d), 6M (180d), 12M (365d), and 24M (730d).
+     */
+    val DEFAULT_PLANS: List<BroadbandPlanOption> = TARIFF_RATE_MATRIX.flatMap { (speed, rates) ->
+        val slug = speed.lowercase(Locale.ROOT).replace(" ", "")
+        rates.entries.sortedBy { it.key }.map { (months, price) ->
+            val days = calculateMonthsToDays(months)
+            val label = formatMonthLabel(months)
+            BroadbandPlanOption(
+                id = "${slug}_${days}d",
+                name = "$speed Unlimited Fiber - $label",
+                speed = speed,
+                validityDays = days,
+                amount = price.toDouble()
+            )
+        }
+    }
 
     fun todayIsoDate(): String {
         return SimpleDateFormat(ISO_DATE_PATTERN, Locale.US).format(Calendar.getInstance().time)

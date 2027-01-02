@@ -40,10 +40,7 @@ private data class LedgerCustomerPick(
     val address: String
 )
 
-private val SPEED_OPTIONS = listOf(
-    "20 Mbps", "30 Mbps", "40 Mbps", "50 Mbps", "100 Mbps",
-    "150 Mbps", "200 Mbps", "300 Mbps", "500 Mbps", "1 Gbps"
-)
+private val SPEED_OPTIONS = BroadbandPlanCatalog.TARIFF_SPEED_OPTIONS
 
 @Composable
 fun CreateBillingLedgerDialog(
@@ -78,6 +75,8 @@ fun CreateBillingLedgerDialog(
 
     var customerDropdownExpanded by remember { mutableStateOf(false) }
     var speedDropdownExpanded by remember { mutableStateOf(false) }
+    var baseDurationDropdownExpanded by remember { mutableStateOf(false) }
+    var extraFreeDropdownExpanded by remember { mutableStateOf(false) }
     var modeDropdownExpanded by remember { mutableStateOf(false) }
 
     var customerName by remember { mutableStateOf("") }
@@ -86,19 +85,23 @@ fun CreateBillingLedgerDialog(
     var address by remember { mutableStateOf("") }
 
     var selectedSpeed by remember { mutableStateOf("100 Mbps") }
-    var baseMonths by remember { mutableStateOf("1") }
-    var extraFreeMonths by remember { mutableStateOf("0") }
+    var baseMonths by remember { mutableIntStateOf(1) }
+    var extraFreeMonths by remember { mutableIntStateOf(0) }
 
-    var totalAmount by remember { mutableStateOf("699") }
-    var paidAmount by remember { mutableStateOf("699") }
+    var totalAmount by remember {
+        mutableStateOf(BroadbandPlanCatalog.lookupTariffAmount("100 Mbps", 1)?.toString() ?: "600")
+    }
+    var paidAmount by remember {
+        mutableStateOf(BroadbandPlanCatalog.lookupTariffAmount("100 Mbps", 1)?.toString() ?: "600")
+    }
     var paymentMode by remember { mutableStateOf("Cash") }
     var promiseDateIso by remember { mutableStateOf("") }
 
     val activationIso = remember { BroadbandPlanCatalog.todayIsoDate() }
 
-    val bMonths = baseMonths.toIntOrNull()?.coerceIn(1, 12) ?: 1
-    val eMonths = extraFreeMonths.toIntOrNull()?.coerceIn(0, 12) ?: 0
-    val totalValDays = (bMonths + eMonths) * 30
+    val bMonths = baseMonths
+    val eMonths = extraFreeMonths.coerceIn(0, 12)
+    val totalValDays = BroadbandPlanCatalog.calculateTotalValidityDays(bMonths, eMonths)
 
     val computedExpiryIso = remember(activationIso, totalValDays) {
         BroadbandPlanCatalog.calculateExpiryDate(activationIso, totalValDays)
@@ -246,18 +249,26 @@ fun CreateBillingLedgerDialog(
                     modifier = Modifier.fillMaxWidth().testTag("ledger_address")
                 )
 
+                val matchedTariffAmount = BroadbandPlanCatalog.lookupTariffAmount(selectedSpeed, bMonths)
+                val totalCombinedMonths = bMonths + eMonths
+
                 // Plan Speed Dropdown
                 Text("Plan Speed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Box(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = { if (!isSaving) speedDropdownExpanded = true },
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("ledger_speed_dropdown")
                     ) {
                         Text(
                             text = "Speed: $selectedSpeed",
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Speed")
                     }
@@ -266,10 +277,35 @@ fun CreateBillingLedgerDialog(
                         onDismissRequest = { speedDropdownExpanded = false }
                     ) {
                         SPEED_OPTIONS.forEach { spd ->
+                            val rateHint = BroadbandPlanCatalog.lookupTariffAmount(spd, bMonths)
                             DropdownMenuItem(
-                                text = { Text(spd, fontWeight = FontWeight.Medium) },
+                                text = {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(spd, fontWeight = FontWeight.Medium)
+                                        if (rateHint != null) {
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = "₹$rateHint",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF0D9488),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                },
                                 onClick = {
+                                    val prevTariff = BroadbandPlanCatalog.lookupTariffAmount(selectedSpeed, bMonths)?.toString()
                                     selectedSpeed = spd
+                                    val nextTariff = BroadbandPlanCatalog.lookupTariffAmount(spd, bMonths)
+                                    if (nextTariff != null) {
+                                        val shouldSyncPaid = paidAmount == totalAmount || paidAmount == prevTariff
+                                        totalAmount = nextTariff.toString()
+                                        if (shouldSyncPaid) paidAmount = nextTariff.toString()
+                                    }
                                     speedDropdownExpanded = false
                                 }
                             )
@@ -277,32 +313,122 @@ fun CreateBillingLedgerDialog(
                     }
                 }
 
-                // Base Month + Extra Free Month Side-by-Side Selectors
+                // Base Duration (1M-24M) + Extra Free Month (+0 to +12) Side-by-Side Dropdowns
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Base Duration", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items((1..12).toList()) { m ->
-                                FilterChip(
-                                    selected = bMonths == m,
-                                    onClick = { if (!isSaving) baseMonths = m.toString() },
-                                    label = { Text("${m}M") }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { if (!isSaving) baseDurationDropdownExpanded = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("ledger_base_duration_dropdown")
+                            ) {
+                                Text(
+                                    text = BroadbandPlanCatalog.formatMonthLabel(bMonths),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Icon(Icons.Default.ArrowDropDown, contentDescription = "Select Base Duration", modifier = Modifier.size(18.dp))
+                            }
+                            DropdownMenu(
+                                expanded = baseDurationDropdownExpanded,
+                                onDismissRequest = { baseDurationDropdownExpanded = false }
+                            ) {
+                                BroadbandPlanCatalog.BASE_DURATION_MONTHS.forEach { m ->
+                                    val rateHint = BroadbandPlanCatalog.lookupTariffAmount(selectedSpeed, m)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(BroadbandPlanCatalog.formatMonthLabel(m), fontWeight = FontWeight.Medium)
+                                                if (rateHint != null) {
+                                                    Spacer(modifier = Modifier.width(12.dp))
+                                                    Text(
+                                                        text = "₹$rateHint",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = Color(0xFF0D9488),
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            val prevTariff = BroadbandPlanCatalog.lookupTariffAmount(selectedSpeed, bMonths)?.toString()
+                                            baseMonths = m
+                                            val nextTariff = BroadbandPlanCatalog.lookupTariffAmount(selectedSpeed, m)
+                                            if (nextTariff != null) {
+                                                val shouldSyncPaid = paidAmount == totalAmount || paidAmount == prevTariff
+                                                totalAmount = nextTariff.toString()
+                                                if (shouldSyncPaid) paidAmount = nextTariff.toString()
+                                            }
+                                            baseDurationDropdownExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
+
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("+ Extra Free", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D9488))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            items((0..12).toList()) { m ->
-                                FilterChip(
-                                    selected = eMonths == m,
-                                    onClick = { if (!isSaving) extraFreeMonths = m.toString() },
-                                    label = { Text("+${m}M") }
+                        Text("+ Extra Free Month", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D9488))
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { if (!isSaving) extraFreeDropdownExpanded = true },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("ledger_extra_free_dropdown")
+                            ) {
+                                Text(
+                                    text = BroadbandPlanCatalog.formatExtraMonthLabel(eMonths),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF0F766E),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                Icon(
+                                    Icons.Default.ArrowDropDown,
+                                    contentDescription = "Select Extra Free Months",
+                                    tint = Color(0xFF0D9488),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = extraFreeDropdownExpanded,
+                                onDismissRequest = { extraFreeDropdownExpanded = false }
+                            ) {
+                                BroadbandPlanCatalog.EXTRA_FREE_MONTHS.forEach { fm ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (fm == 0) "+ 0 Month (No Bonus)" else BroadbandPlanCatalog.formatExtraMonthLabel(fm),
+                                                fontWeight = FontWeight.Medium,
+                                                color = if (fm > 0) Color(0xFF0F766E) else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        },
+                                        onClick = {
+                                            extraFreeMonths = fm
+                                            extraFreeDropdownExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -313,13 +439,29 @@ fun CreateBillingLedgerDialog(
                     color = Color(0xFF0D9488).copy(alpha = 0.08f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = "Total Validity: ${bMonths}M Base + ${eMonths}M Free = $totalValDays Days ($computedExpiryIso)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF0F766E),
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(8.dp)
-                    )
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Total Validity: ${bMonths}M Base + ${eMonths}M Free = $totalCombinedMonths ${if (totalCombinedMonths == 1) "Month" else "Months"} ($totalValDays Days)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF0F766E),
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = buildString {
+                                append("Expires: ${BroadbandPlanCatalog.formatDisplayDate(computedExpiryIso)} • ")
+                                if (matchedTariffAmount != null) {
+                                    append("Official Tariff: ₹$matchedTariffAmount (editable)")
+                                } else {
+                                    append("Custom Rate (enter Total Bill manually)")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
 
                 // Amounts & Pending Balance
