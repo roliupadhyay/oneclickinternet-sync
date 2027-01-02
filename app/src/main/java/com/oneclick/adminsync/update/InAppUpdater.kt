@@ -16,6 +16,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -97,6 +98,18 @@ object InAppUpdater {
         "Unique Official A4 Bill & ₹10 Gateway Live Test"
     )
 
+    private const val PRIMARY_APP_UPDATE_API_URL =
+        "https://oneclickinternetbroadbandservices.com/api/app-update?app=adminsync"
+
+    private const val SECONDARY_APP_UPDATE_API_URL =
+        "https://www.oneclickinternetbroadbandservices.com/api/app-update?app=adminsync"
+
+    const val DEFAULT_PROXY_DOWNLOAD_URL =
+        "https://oneclickinternetbroadbandservices.com/api/app-update?app=adminsync&download=1"
+
+    private const val SECONDARY_PROXY_DOWNLOAD_URL =
+        "https://www.oneclickinternetbroadbandservices.com/api/app-update?app=adminsync&download=1"
+
     private const val GITHUB_LATEST_RELEASE_URL =
         "https://api.github.com/repos/roliupadhyay/oneclickinternet-sync/releases/latest"
 
@@ -109,7 +122,7 @@ object InAppUpdater {
     private const val BUFFER_SIZE_BYTES = 65_536 // 64 KB buffer
     private const val PROGRESS_TICK_MS = 150L
     private const val MIN_PARALLEL_SIZE_BYTES = 1_048_576L // 1 MB threshold for multi-range split
-    private const val MIN_VALID_APK_SIZE_BYTES = 5_000_000L
+    private const val MIN_VALID_APK_SIZE_BYTES = 1_000_000L
 
     private val httpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -129,17 +142,23 @@ object InAppUpdater {
     }
 
     suspend fun checkForUpdate(): UpdateCheckResult = withContext(Dispatchers.IO) {
-        // Check Firestore first so live whatsNew highlights and versionCode are always authoritative
-        val firestoreInfo = fetchFromFirestore()
-        if (firestoreInfo != null) {
-            return@withContext if (firestoreInfo.buildIndex > installedBuildIndex) {
-                UpdateCheckResult.UpdateAvailable(firestoreInfo)
-            } else {
-                UpdateCheckResult.UpToDate(installedVersionLabel, installedBuildIndex)
-            }
+        // 1. Primary OTA metadata endpoint (works even when GitHub repositories are Private)
+        val apiInfo = fetchFromBackendApi()
+        if (apiInfo != null && apiInfo.buildIndex > installedBuildIndex) {
+            return@withContext UpdateCheckResult.UpdateAvailable(apiInfo)
         }
 
-        // Fallback to GitHub Releases
+        // 2. Fallback to Firestore app_config/admin_sync_update (SDK + REST)
+        val firestoreInfo = fetchFromFirestore()
+        if (firestoreInfo != null && firestoreInfo.buildIndex > installedBuildIndex) {
+            return@withContext UpdateCheckResult.UpdateAvailable(firestoreInfo)
+        }
+
+        if (apiInfo != null || firestoreInfo != null) {
+            return@withContext UpdateCheckResult.UpToDate(installedVersionLabel, installedBuildIndex)
+        }
+
+        // 3. Final fallback to public GitHub Releases API (if repo happens to be public)
         val githubInfo = fetchFromGitHubReleases()
         if (githubInfo != null) {
             return@withContext if (githubInfo.buildIndex > installedBuildIndex) {
@@ -152,7 +171,166 @@ object InAppUpdater {
         UpdateCheckResult.Failed("Could not reach update server")
     }
 
-    private fun fetchFromFirestore(): AppUpdateInfo? {
+    private fun fetchFromBackendApi(): AppUpdateInfo? {
+        val endpoints = listOf(PRIMARY_APP_UPDATE_API_URL, SECONDARY_APP_UPDATE_API_URL)
+        for (endpoint in endpoints) {
+            val parsed = try {
+                val req = Request.Builder()
+                    .url(endpoint)
+                    .header("Accept", "application/json")
+                    .header("Cache-Control", "no-cache, no-store, must-revalidate")
+                    .header("Pragma", "no-cache")
+                    .header("User-Agent", "OneClickAdmin_Sync-Android/${BuildConfig.VERSION_CODE}")
+                    .get()
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val body = resp.body?.string().orEmpty().trim()
+                    if (body.isBlank() || !body.startsWith("{")) return@use null
+
+                    val root = JSONObject(body)
+                    val payload = root.optJSONObject("data")
+                        ?: root.optJSONObject("update")
+                        ?: root.optJSONObject("latest")
+                        ?: root
+
+                    val versionLabelRaw = listOf(
+                        payload.optString("versionName"),
+                        payload.optString("version_name"),
+                        payload.optString("versionLabel"),
+                        payload.optString("tagName"),
+                        payload.optString("tag_name"),
+                        payload.optString("version")
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty().trim()
+
+                    val parsedCode = listOf(
+                        payload.optInt("versionCode", -1),
+                        payload.optInt("version_code", -1),
+                        payload.optInt("buildIndex", -1),
+                        payload.optInt("build_index", -1),
+                        payload.optInt("runNumber", -1),
+                        payload.optInt("run_number", -1),
+                        payload.optInt("latestVersionCode", -1),
+                        payload.optString("versionCode").toIntOrNull() ?: -1,
+                        payload.optString("buildIndex").toIntOrNull() ?: -1,
+                        Regex("\\d+").find(versionLabelRaw)?.value?.toIntOrNull() ?: -1
+                    ).firstOrNull { it > 0 } ?: return@use null
+
+                    val versionLabel = versionLabelRaw.ifBlank { "v$parsedCode" }
+
+                    val rawDownloadUrl = listOf(
+                        payload.optString("proxyDownloadUrl"),
+                        payload.optString("downloadUrl"),
+                        payload.optString("download_url"),
+                        payload.optString("apkUrl"),
+                        payload.optString("apk_url"),
+                        payload.optString("browser_download_url"),
+                        payload.optString("url")
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty().trim()
+
+                    val resolvedUrl = when {
+                        rawDownloadUrl.startsWith("http://", ignoreCase = true) ||
+                            rawDownloadUrl.startsWith("https://", ignoreCase = true) -> rawDownloadUrl
+                        rawDownloadUrl.startsWith("/") -> "https://oneclickinternetbroadbandservices.com$rawDownloadUrl"
+                        else -> DEFAULT_PROXY_DOWNLOAD_URL
+                    }
+
+                    val fileName = listOf(
+                        payload.optString("fileName"),
+                        payload.optString("file_name"),
+                        payload.optString("assetName")
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                        ?.trim()
+                        ?: "OneClickAdmin_Sync-$versionLabel.apk"
+
+                    val releaseNotes = listOf(
+                        payload.optString("releaseNotes"),
+                        payload.optString("release_notes"),
+                        payload.optString("body"),
+                        payload.optString("notes")
+                    ).firstOrNull { it.isNotBlank() && !it.equals("null", ignoreCase = true) }.orEmpty().trim()
+
+                    val whatsNewList = mutableListOf<String>()
+                    val whatsNewArr = payload.optJSONArray("whatsNew") ?: payload.optJSONArray("whats_new")
+                    if (whatsNewArr != null) {
+                        for (i in 0 until whatsNewArr.length()) {
+                            val line = whatsNewArr.optString(i).trim()
+                            if (line.isNotBlank() && !line.equals("null", ignoreCase = true)) {
+                                whatsNewList.add(line)
+                            }
+                        }
+                    } else if (releaseNotes.isNotBlank()) {
+                        releaseNotes.lines()
+                            .map { it.trim().removePrefix("-").removePrefix("*").removePrefix("•").trim() }
+                            .filter { it.isNotBlank() }
+                            .take(4)
+                            .forEach { whatsNewList.add(it) }
+                    }
+
+                    AppUpdateInfo(
+                        buildIndex = parsedCode,
+                        versionLabel = versionLabel,
+                        fileName = fileName,
+                        apkUrl = resolvedUrl,
+                        releaseNotes = releaseNotes,
+                        whatsNew = whatsNewList.ifEmpty { DEFAULT_WHATS_NEW }
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
+    private suspend fun fetchFromFirestore(): AppUpdateInfo? {
+        // First try authenticated Firebase Firestore SDK (with short timeout so offline cache or slow DNS never stalls)
+        val sdkInfo = try {
+            kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                val snap = com.google.firebase.firestore.FirebaseFirestore.getInstance()
+                    .collection("app_config")
+                    .document("admin_sync_update")
+                    .get()
+                    .await()
+                val data = snap?.data ?: return@withTimeoutOrNull null
+                val remoteIndex = (data["versionCode"] as? Number)?.toInt()
+                    ?: (data["buildIndex"] as? Number)?.toInt()
+                    ?: data["versionCode"]?.toString()?.toIntOrNull()
+                    ?: data["buildIndex"]?.toString()?.toIntOrNull()
+                    ?: return@withTimeoutOrNull null
+
+                val versionLabel = (data["versionName"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: (data["versionLabel"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: "v$remoteIndex"
+
+                val fileName = (data["fileName"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: "OneClickAdmin_Sync-$versionLabel.apk"
+
+                val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
+                    ?: DEFAULT_PROXY_DOWNLOAD_URL
+
+                val whatsNewList = (data["whatsNew"] as? List<*>)
+                    ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: DEFAULT_WHATS_NEW
+
+                AppUpdateInfo(
+                    buildIndex = remoteIndex,
+                    versionLabel = versionLabel,
+                    fileName = fileName,
+                    apkUrl = apkUrl,
+                    whatsNew = whatsNewList
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (sdkInfo != null) return sdkInfo
+
+        // Fallback to Firestore REST API
         return try {
             val req = Request.Builder()
                 .url("$FIRESTORE_UPDATE_URL?t=${System.currentTimeMillis()}")
@@ -184,7 +362,7 @@ object InAppUpdater {
                     ?.optString("stringValue")?.takeIf { it.isNotBlank() }
                     ?: fields.optJSONObject("apkUrl")
                         ?.optString("stringValue")?.takeIf { it.isNotBlank() }
-                    ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionLabel/OneClickAdmin_Sync-$versionLabel.apk"
+                    ?: DEFAULT_PROXY_DOWNLOAD_URL
 
                 val whatsNewList = mutableListOf<String>()
                 val valuesArr = fields.optJSONObject("whatsNew")
@@ -264,7 +442,7 @@ object InAppUpdater {
                 }
 
                 if (chosenUrl.isBlank()) {
-                    chosenUrl = "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$tagName/OneClickAdmin_Sync-$versionLabel.apk"
+                    chosenUrl = DEFAULT_PROXY_DOWNLOAD_URL
                 }
 
                 AppUpdateInfo(
@@ -281,6 +459,8 @@ object InAppUpdater {
         }
     }
 
+    fun isApkReadyToInstall(file: File): Boolean = isValidApkFile(file, -1L)
+
     suspend fun downloadUpdateApk(
         context: Context,
         updateInfo: AppUpdateInfo,
@@ -295,95 +475,141 @@ object InAppUpdater {
             apkFile.delete()
         }
 
-        try {
-            val probe = probeRemoteApk(updateInfo.apkUrl)
+        val candidateUrls = listOf(
+            updateInfo.apkUrl.trim(),
+            DEFAULT_PROXY_DOWNLOAD_URL,
+            SECONDARY_PROXY_DOWNLOAD_URL
+        ).filter { it.isNotBlank() }.distinct()
 
-            // 1. Primary Engine: 4-Thread Parallel HTTP Range Turbo Downloader (IDM-style)
-            if (probe.supportsRanges && probe.contentLength >= MIN_PARALLEL_SIZE_BYTES) {
-                val turboResult = runCatching {
-                    downloadParallelFourThreads(
-                        url = probe.resolvedUrl,
-                        totalBytes = probe.contentLength,
+        var lastError: Throwable? = null
+
+        try {
+            for (candidateUrl in candidateUrls) {
+                val probe = probeRemoteApk(candidateUrl)
+
+                // 1. Primary Engine: 4-Thread Parallel HTTP Range Turbo Downloader (IDM-style)
+                if (probe.supportsRanges && probe.contentLength >= MIN_PARALLEL_SIZE_BYTES) {
+                    val turboResult = runCatching {
+                        downloadParallelFourThreads(
+                            url = probe.resolvedUrl,
+                            totalBytes = probe.contentLength,
+                            targetFile = apkFile,
+                            onProgress = onProgress
+                        )
+                    }
+                    if (turboResult.isSuccess && isValidApkFile(apkFile, probe.contentLength)) {
+                        emitProgressMain(
+                            onProgress,
+                            DownloadProgressSnapshot(
+                                progressPercent = 100,
+                                downloadedBytes = apkFile.length(),
+                                totalBytes = apkFile.length(),
+                                speedBytesPerSec = 0.0,
+                                activeThreads = TURBO_THREAD_COUNT,
+                                modeLabel = "4-Thread Turbo"
+                            )
+                        )
+                        return@withContext Result.success(apkFile)
+                    }
+                    val err = turboResult.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    if (err != null) lastError = err
+                }
+
+                // 2. Fallback Engine A: High-Speed 64 KB Single-Stream HTTP Download
+                if (apkFile.exists()) apkFile.delete()
+                val streamTargetUrl = probe.resolvedUrl.ifBlank { candidateUrl }
+                val singleResult = runCatching {
+                    downloadSingleStream(
+                        url = streamTargetUrl,
+                        knownTotalBytes = probe.contentLength,
                         targetFile = apkFile,
                         onProgress = onProgress
                     )
                 }
-                if (turboResult.isSuccess && isValidApkFile(apkFile, probe.contentLength)) {
+                if (singleResult.isSuccess && isValidApkFile(apkFile, -1L)) {
+                    val finalSize = apkFile.length()
                     emitProgressMain(
                         onProgress,
                         DownloadProgressSnapshot(
                             progressPercent = 100,
-                            downloadedBytes = apkFile.length(),
-                            totalBytes = apkFile.length(),
+                            downloadedBytes = finalSize,
+                            totalBytes = finalSize,
                             speedBytesPerSec = 0.0,
-                            activeThreads = TURBO_THREAD_COUNT,
-                            modeLabel = "4-Thread Turbo"
+                            activeThreads = 1,
+                            modeLabel = "Fast Stream"
                         )
                     )
                     return@withContext Result.success(apkFile)
                 }
-                val err = turboResult.exceptionOrNull()
-                if (err is CancellationException) throw err
-            }
+                val singleErr = singleResult.exceptionOrNull()
+                if (singleErr is CancellationException) throw singleErr
+                if (singleErr != null) lastError = singleErr
 
-            // 2. Fallback Engine A: High-Speed 64 KB Single-Stream HTTP Download
-            if (apkFile.exists()) apkFile.delete()
-            val singleResult = runCatching {
-                downloadSingleStream(
-                    url = probe.resolvedUrl.ifBlank { updateInfo.apkUrl },
-                    knownTotalBytes = probe.contentLength,
-                    targetFile = apkFile,
+                // If probe.resolvedUrl differed (e.g. short-lived redirect), retry candidateUrl directly before DM
+                if (streamTargetUrl != candidateUrl) {
+                    if (apkFile.exists()) apkFile.delete()
+                    val directResult = runCatching {
+                        downloadSingleStream(
+                            url = candidateUrl,
+                            knownTotalBytes = -1L,
+                            targetFile = apkFile,
+                            onProgress = onProgress
+                        )
+                    }
+                    if (directResult.isSuccess && isValidApkFile(apkFile, -1L)) {
+                        val finalSize = apkFile.length()
+                        emitProgressMain(
+                            onProgress,
+                            DownloadProgressSnapshot(
+                                progressPercent = 100,
+                                downloadedBytes = finalSize,
+                                totalBytes = finalSize,
+                                speedBytesPerSec = 0.0,
+                                activeThreads = 1,
+                                modeLabel = "Fast Stream"
+                            )
+                        )
+                        return@withContext Result.success(apkFile)
+                    }
+                    val directErr = directResult.exceptionOrNull()
+                    if (directErr is CancellationException) throw directErr
+                    if (directErr != null) lastError = directErr
+                }
+
+                // 3. Fallback Engine B: Android System DownloadManager
+                if (apkFile.exists()) apkFile.delete()
+                val dmResult = downloadViaDownloadManager(
+                    context = context,
+                    url = candidateUrl,
+                    updateInfo = updateInfo,
+                    targetCacheFile = apkFile,
                     onProgress = onProgress
                 )
-            }
-            if (singleResult.isSuccess && isValidApkFile(apkFile, -1L)) {
-                val finalSize = apkFile.length()
-                emitProgressMain(
-                    onProgress,
-                    DownloadProgressSnapshot(
-                        progressPercent = 100,
-                        downloadedBytes = finalSize,
-                        totalBytes = finalSize,
-                        speedBytesPerSec = 0.0,
-                        activeThreads = 1,
-                        modeLabel = "Fast Stream"
+                if (dmResult.isSuccess && isValidApkFile(apkFile, -1L)) {
+                    val finalSize = apkFile.length()
+                    emitProgressMain(
+                        onProgress,
+                        DownloadProgressSnapshot(
+                            progressPercent = 100,
+                            downloadedBytes = finalSize,
+                            totalBytes = finalSize,
+                            speedBytesPerSec = 0.0,
+                            activeThreads = 1,
+                            modeLabel = "System DownloadManager"
+                        )
                     )
-                )
-                return@withContext Result.success(apkFile)
+                    return@withContext Result.success(apkFile)
+                }
+                val dmErr = dmResult.exceptionOrNull()
+                if (dmErr is CancellationException) throw dmErr
+                if (dmErr != null) lastError = dmErr
             }
-            val singleErr = singleResult.exceptionOrNull()
-            if (singleErr is CancellationException) throw singleErr
 
-            // 3. Fallback Engine B: Android System DownloadManager
             if (apkFile.exists()) apkFile.delete()
-            val dmResult = downloadViaDownloadManager(
-                context = context,
-                url = probe.resolvedUrl.ifBlank { updateInfo.apkUrl },
-                updateInfo = updateInfo,
-                targetCacheFile = apkFile,
-                onProgress = onProgress
+            Result.failure(
+                lastError ?: IllegalStateException("Downloaded update file is incomplete. Please retry.")
             )
-            if (dmResult.isSuccess && isValidApkFile(apkFile, -1L)) {
-                val finalSize = apkFile.length()
-                emitProgressMain(
-                    onProgress,
-                    DownloadProgressSnapshot(
-                        progressPercent = 100,
-                        downloadedBytes = finalSize,
-                        totalBytes = finalSize,
-                        speedBytesPerSec = 0.0,
-                        activeThreads = 1,
-                        modeLabel = "System DownloadManager"
-                    )
-                )
-                return@withContext Result.success(apkFile)
-            }
-
-            if (apkFile.exists()) apkFile.delete()
-            val rootCause = dmResult.exceptionOrNull()
-                ?: singleErr
-                ?: IllegalStateException("Downloaded update file is incomplete. Please retry.")
-            Result.failure(rootCause)
         } catch (e: CancellationException) {
             if (apkFile.exists()) apkFile.delete()
             throw e

@@ -23,39 +23,14 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Compute Auto-Incrementing Version from GitHub Releases
+      - name: Set Build Version from GitHub Run Number
         id: version
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          MAX_TAG=$(curl -sSfL \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            "https://api.github.com/repos/${{ github.repository }}/releases?per_page=100" \
-            | jq -r '.[].tag_name' \
-            | grep -E '^v?[0-9]+$' \
-            | sed 's/^v//' \
-            | sort -n \
-            | tail -n 1 || true)
-
-          # Fallback to local git tags if no releases exist yet
-          if [ -z "$MAX_TAG" ]; then
-            MAX_TAG=$(git tag --list 'v*' | grep -E '^v[0-9]+$' | sed 's/^v//' | sort -n | tail -n 1 || true)
-          fi
-
-          if [ -z "$MAX_TAG" ]; then
-            MAX_TAG=0
-          fi
-
-          NEXT_INDEX=$((MAX_TAG + 1))
-          APK_VERSION_CODE=$((NEXT_INDEX + 100))
-          VERSION_NAME="v${NEXT_INDEX}"
-          echo "MAX_TAG=${MAX_TAG}"
-          echo "NEXT_INDEX=${NEXT_INDEX}"
-          echo "APK_VERSION_CODE=${APK_VERSION_CODE}"
+          VERSION_CODE="${{ github.run_number }}"
+          VERSION_NAME="v${{ github.run_number }}"
+          echo "VERSION_CODE=${VERSION_CODE}"
           echo "VERSION_NAME=${VERSION_NAME}"
-          echo "next_index=${NEXT_INDEX}" >> "$GITHUB_OUTPUT"
-          echo "apk_version_code=${APK_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Make Gradlew Executable
@@ -107,7 +82,7 @@ jobs:
           KEY_ALIAS="$ALIAS_NAME" \
           KEY_PASSWORD="$KEY_PASS" \
           ./gradlew assembleRelease \
-            -PAPP_VERSION_CODE=${{ steps.version.outputs.next_index }} \
+            -PAPP_VERSION_CODE=${{ steps.version.outputs.version_code }} \
             -PAPP_VERSION_NAME=${{ steps.version.outputs.version_name }} \
             --no-daemon
 
@@ -134,7 +109,7 @@ jobs:
           tag_name: ${{ steps.version.outputs.version_name }}
           name: OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}
           body: |
-            Automated signed release build of **OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.apk_version_code }}`).
+            Automated signed release build of **OneClickAdmin_Sync ${{ steps.version.outputs.version_name }}** (versionCode `${{ steps.version.outputs.version_code }}`).
             Download `OneClickAdmin_Sync-latest.apk` or `AdminSync-latest.apk` or update directly inside the app.
           files: |
             release-output/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk
@@ -149,25 +124,27 @@ jobs:
 
       - name: Sync Latest Version to Firestore (app_config/admin_sync_update)
         run: |
-          LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${{ steps.version.outputs.version_name }}/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk"
+          API_DOWNLOAD_URL="https://oneclickinternetbroadbandservices.com/api/app-update?app=adminsync&download=1"
+          GITHUB_RELEASE_URL="https://github.com/${{ github.repository }}/releases/download/${{ steps.version.outputs.version_name }}/OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk"
           curl -sSfL -X PATCH \
-            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl&updateMask.fieldPaths=whatsNew&updateMask.fieldPaths=updatedAt" \
+            "https://firestore.googleapis.com/v1/projects/oneclick-internet/databases/(default)/documents/app_config/admin_sync_update?updateMask.fieldPaths=buildIndex&updateMask.fieldPaths=versionCode&updateMask.fieldPaths=versionLabel&updateMask.fieldPaths=versionName&updateMask.fieldPaths=fileName&updateMask.fieldPaths=downloadUrl&updateMask.fieldPaths=apkUrl&updateMask.fieldPaths=releaseUrl&updateMask.fieldPaths=whatsNew&updateMask.fieldPaths=updatedAt" \
             -H "Content-Type: application/json" \
             -d "{
               \"fields\": {
-                \"buildIndex\": { \"integerValue\": \"${{ steps.version.outputs.apk_version_code }}\" },
-                \"versionCode\": { \"integerValue\": \"${{ steps.version.outputs.apk_version_code }}\" },
+                \"buildIndex\": { \"integerValue\": \"${{ steps.version.outputs.version_code }}\" },
+                \"versionCode\": { \"integerValue\": \"${{ steps.version.outputs.version_code }}\" },
                 \"versionLabel\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
                 \"versionName\": { \"stringValue\": \"${{ steps.version.outputs.version_name }}\" },
                 \"fileName\": { \"stringValue\": \"OneClickAdmin_Sync-${{ steps.version.outputs.version_name }}.apk\" },
-                \"downloadUrl\": { \"stringValue\": \"${LATEST_URL}\" },
-                \"apkUrl\": { \"stringValue\": \"${LATEST_URL}\" },
+                \"downloadUrl\": { \"stringValue\": \"${API_DOWNLOAD_URL}\" },
+                \"apkUrl\": { \"stringValue\": \"${API_DOWNLOAD_URL}\" },
+                \"releaseUrl\": { \"stringValue\": \"${GITHUB_RELEASE_URL}\" },
                 \"whatsNew\": {
                   \"arrayValue\": {
                     \"values\": [
                       { \"stringValue\": \"Instant Lock-Screen & In-App Payment Alerts\" },
-                      { \"stringValue\": \"Compact Home Grid with Direct Back & Home Buttons\" },
-                      { \"stringValue\": \"Unique Official A4 Bill & ₹10 Gateway Live Test\" }
+                      { \"stringValue\": \"Private-Repo Ready OTA Auto-Updater\" },
+                      { \"stringValue\": \"Official Tariff Matrix & Unified Billing Ledger\" }
                     ]
                   }
                 },
@@ -177,14 +154,14 @@ jobs:
 
       - name: Send Admin Push Notification (OneClickAdmin_Sync Update Ready)
         env:
-          APK_VERSION_CODE: ${{ steps.version.outputs.apk_version_code }}
+          APK_VERSION_CODE: ${{ steps.version.outputs.version_code }}
           VERSION_NAME: ${{ steps.version.outputs.version_name }}
         run: |
-          LATEST_URL="https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/${VERSION_NAME}/OneClickAdmin_Sync-${VERSION_NAME}.apk"
+          LATEST_URL="https://oneclickinternetbroadbandservices.com/api/app-update?app=adminsync&download=1"
           PAYLOAD=$(jq -n \
             --arg topic "admin_alerts" \
             --arg title "🚀 OneClickAdmin_Sync Update Ready (${VERSION_NAME})" \
-            --arg body "Tap Download Now to install the latest features!" \
+            --arg body "Tap Download & Install to update to ${VERSION_NAME}!" \
             --arg type "app_update" \
             --arg versionCode "${APK_VERSION_CODE}" \
             --arg versionName "${VERSION_NAME}" \

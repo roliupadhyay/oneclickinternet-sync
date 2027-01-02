@@ -138,7 +138,7 @@ fun DashboardScreen(
     intentUpdateInfo: AppUpdateInfo? = null,
     onAutoStartUpdateHandled: () -> Unit = {},
     externalAvailableUpdate: AppUpdateInfo? = null,
-    onRequestShowUpdateDialog: (() -> Unit)? = null
+    onRequestShowUpdateDialog: ((AppUpdateInfo?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val repository = remember { OneClickRepository(context) }
@@ -453,7 +453,7 @@ fun DashboardScreen(
                             ?: "v$remoteCode"
                         val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
                             ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
-                            ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
+                            ?: InAppUpdater.DEFAULT_PROXY_DOWNLOAD_URL
 
                         val whatsNewList = (data["whatsNew"] as? List<*>)
                             ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
@@ -529,7 +529,7 @@ fun DashboardScreen(
                         downloadProgress = 100
                         downloadedApkFile = apkFile
                         updateErrorText = null
-                        if (apkFile.length() > 5_000_000L) {
+                        if (InAppUpdater.isApkReadyToInstall(apkFile)) {
                             val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                             autoInstall.fold(
                                 onSuccess = { launched ->
@@ -567,7 +567,7 @@ fun DashboardScreen(
                         needsInstallPermissionHint = false
                     }
                     if (onRequestShowUpdateDialog != null) {
-                        onRequestShowUpdateDialog()
+                        onRequestShowUpdateDialog(result.info)
                     } else {
                         showUpdateDialog = true
                     }
@@ -1785,7 +1785,7 @@ fun DashboardScreen(
                                                 modifier = Modifier
                                                     .clickable {
                                                         if (onRequestShowUpdateDialog != null) {
-                                                            onRequestShowUpdateDialog()
+                                                            onRequestShowUpdateDialog(availableUpdate)
                                                         } else {
                                                             showUpdateDialog = true
                                                         }
@@ -4765,7 +4765,7 @@ fun DashboardScreen(
                             downloadProgress = 100
                             downloadedApkFile = apkFile
                             updateErrorText = null
-                            if (apkFile.length() > 5_000_000L) {
+                            if (InAppUpdater.isApkReadyToInstall(apkFile)) {
                                 val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                                 autoInstall.fold(
                                     onSuccess = { launched ->

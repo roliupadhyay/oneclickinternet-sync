@@ -17,7 +17,8 @@ android {
     minSdk = 24
     targetSdk = 37
     val rawPropVersionCode = project.findProperty("APP_VERSION_CODE")?.toString()?.trim()?.toIntOrNull()
-    val propVersionCode = if (rawPropVersionCode != null) rawPropVersionCode + 100 else 100
+    val envRunNumber = System.getenv("GITHUB_RUN_NUMBER")?.trim()?.toIntOrNull()
+    val propVersionCode = (rawPropVersionCode ?: envRunNumber ?: 1).coerceAtLeast(1)
     val propVersionName = project.findProperty("APP_VERSION_NAME")?.toString()?.trim()?.takeIf { it.isNotBlank() } ?: "v$propVersionCode"
     versionCode = propVersionCode
     versionName = propVersionName

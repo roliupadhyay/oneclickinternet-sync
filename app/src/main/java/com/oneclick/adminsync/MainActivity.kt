@@ -21,6 +21,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
@@ -37,6 +40,7 @@ import com.oneclick.adminsync.ui.dashboard.InAppUpdateDialog
 import com.oneclick.adminsync.ui.theme.MyApplicationTheme
 import com.oneclick.adminsync.update.AppUpdateInfo
 import com.oneclick.adminsync.update.InAppUpdater
+import com.oneclick.adminsync.update.UpdateCheckResult
 import com.oneclick.adminsync.ai.configureAppCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -60,7 +64,7 @@ class MainActivity : ComponentActivity() {
     val resolvedCode = if (vCode > 0) vCode else BuildConfig.VERSION_CODE + 1
     val resolvedName = vName.ifBlank { "v$resolvedCode" }
     val resolvedUrl = dlUrl.ifBlank {
-      "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$resolvedName/OneClickAdmin_Sync-$resolvedName.apk"
+      InAppUpdater.DEFAULT_PROXY_DOWNLOAD_URL
     }
     return AppUpdateInfo(
       buildIndex = resolvedCode,
@@ -257,6 +261,41 @@ class MainActivity : ComponentActivity() {
           var updateErrorText by remember { mutableStateOf<String?>(null) }
           var showUpdateDialog by remember { mutableStateOf(false) }
 
+          // Launch OTA check immediately: queries /api/app-update?app=adminsync with Firestore app_config fallback
+          LaunchedEffect(Unit) {
+            val result = InAppUpdater.checkForUpdate()
+            if (result is UpdateCheckResult.UpdateAvailable &&
+              result.info.buildIndex > BuildConfig.VERSION_CODE
+            ) {
+              val isDifferentVersion = availableUpdate?.buildIndex != result.info.buildIndex
+              availableUpdate = result.info
+              updateErrorText = null
+              if (isDifferentVersion) {
+                downloadedApkFile = null
+                downloadProgress = 0
+                needsInstallPermissionHint = false
+              }
+              showUpdateDialog = true
+            }
+          }
+
+          // Re-check install-unknown-apps permission on resume so installer opens seamlessly after Settings
+          val rootLifecycleOwner = LocalLifecycleOwner.current
+          DisposableEffect(rootLifecycleOwner, downloadedApkFile, needsInstallPermissionHint) {
+            val observer = LifecycleEventObserver { _, event ->
+              if (event == Lifecycle.Event.ON_RESUME &&
+                needsInstallPermissionHint &&
+                downloadedApkFile != null &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || context.packageManager.canRequestPackageInstalls())
+              ) {
+                needsInstallPermissionHint = false
+                InAppUpdater.installDownloadedApk(context, downloadedApkFile!!)
+              }
+            }
+            rootLifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { rootLifecycleOwner.lifecycle.removeObserver(observer) }
+          }
+
           // Real-time Firestore snapshot listener for app_config/admin_sync_update at root level
           DisposableEffect(Unit) {
             val registration = try {
@@ -276,7 +315,7 @@ class MainActivity : ComponentActivity() {
                       ?: "v$remoteCode"
                     val apkUrl = (data["downloadUrl"] as? String)?.takeIf { it.isNotBlank() }
                       ?: (data["apkUrl"] as? String)?.takeIf { it.isNotBlank() }
-                      ?: "https://github.com/roliupadhyay/oneclickinternet-sync/releases/download/$versionName/OneClickAdmin_Sync-$versionName.apk"
+                      ?: InAppUpdater.DEFAULT_PROXY_DOWNLOAD_URL
 
                     val whatsNewList = (data["whatsNew"] as? List<*>)
                       ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
@@ -354,7 +393,7 @@ class MainActivity : ComponentActivity() {
                     downloadProgress = 100
                     downloadedApkFile = apkFile
                     updateErrorText = null
-                    if (apkFile.length() > 5_000_000L) {
+                    if (InAppUpdater.isApkReadyToInstall(apkFile)) {
                       val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                       autoInstall.fold(
                         onSuccess = { launched ->
@@ -441,7 +480,7 @@ class MainActivity : ComponentActivity() {
                       downloadProgress = 100
                       downloadedApkFile = apkFile
                       updateErrorText = null
-                      if (apkFile.length() > 5_000_000L) {
+                      if (InAppUpdater.isApkReadyToInstall(apkFile)) {
                         val autoInstall = InAppUpdater.installDownloadedApk(context, apkFile)
                         autoInstall.fold(
                           onSuccess = { launched ->
@@ -523,7 +562,19 @@ class MainActivity : ComponentActivity() {
                 intentUpdateInfoState.value = null
               },
               availableUpdate = availableUpdate,
-              onRequestShowUpdateDialog = { showUpdateDialog = true }
+              onRequestShowUpdateDialog = { updatedInfo ->
+                if (updatedInfo != null && updatedInfo.buildIndex > BuildConfig.VERSION_CODE) {
+                  val isDifferentVersion = availableUpdate?.buildIndex != updatedInfo.buildIndex
+                  availableUpdate = updatedInfo
+                  updateErrorText = null
+                  if (isDifferentVersion) {
+                    downloadedApkFile = null
+                    downloadProgress = 0
+                    needsInstallPermissionHint = false
+                  }
+                }
+                showUpdateDialog = true
+              }
             )
           }
         }

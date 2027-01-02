@@ -17,7 +17,7 @@ fun HomeDashboard(
     intentUpdateInfo: AppUpdateInfo? = null,
     onAutoStartUpdateHandled: () -> Unit = {},
     availableUpdate: AppUpdateInfo? = null,
-    onRequestShowUpdateDialog: (() -> Unit)? = null
+    onRequestShowUpdateDialog: ((AppUpdateInfo?) -> Unit)? = null
 ) {
     DashboardScreen(
         initialTab = initialTab,

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -507,29 +508,36 @@ fun InAppUpdateDialog(
                                             }
 
                                             // Smooth Animated Royal Blue -> Electric Cyan Gradient Progress Bar
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(12.dp)
-                                                    .clip(RoundedCornerShape(999.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                    .testTag("update_progress_bar")
-                                            ) {
-                                                val fillFraction = if (downloadProgress in 0..100) {
-                                                    animatedProgress.coerceIn(0.03f, 1f)
-                                                } else {
-                                                    0.35f
-                                                }
+                                            if (downloadProgress in 0..100) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .fillMaxHeight()
-                                                        .fillMaxWidth(fillFraction)
+                                                        .fillMaxWidth()
+                                                        .height(12.dp)
                                                         .clip(RoundedCornerShape(999.dp))
-                                                        .background(
-                                                            Brush.horizontalGradient(
-                                                                listOf(RoyalBlue, ElectricCyan, BrightCyan)
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                        .testTag("update_progress_bar")
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxHeight()
+                                                            .fillMaxWidth(animatedProgress.coerceIn(0.03f, 1f))
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(
+                                                                Brush.horizontalGradient(
+                                                                    listOf(RoyalBlue, ElectricCyan, BrightCyan)
+                                                                )
                                                             )
-                                                        )
+                                                    )
+                                                }
+                                            } else {
+                                                LinearProgressIndicator(
+                                                    color = RoyalBlue,
+                                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(12.dp)
+                                                        .clip(RoundedCornerShape(999.dp))
+                                                        .testTag("update_progress_bar")
                                                 )
                                             }
                                         }
@@ -724,7 +732,7 @@ fun InAppUpdateDialog(
                                                             modifier = Modifier.size(18.dp)
                                                         )
                                                         Text(
-                                                            text = if (errorText != null) "Retry Download" else "⬇️ Download Now",
+                                                            text = if (errorText != null) "Retry Download & Install" else "Download & Install",
                                                             fontWeight = FontWeight.ExtraBold,
                                                             color = Color.White
                                                         )
